@@ -1,0 +1,280 @@
+import Foundation
+import XCTest
+@testable import CrowApp
+import CrowCore
+
+final class CrowStoreTests: XCTestCase {
+    @MainActor func testMultipleVaultsAndIndividualFileSurviveRestartWithoutModifyingNotes() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let a = base.appendingPathComponent("A"), b = base.appendingPathComponent("B")
+        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let first = a.appendingPathComponent("Note.md"), second = b.appendingPathComponent("Note.md"), standalone = base.appendingPathComponent("Standalone.md")
+        for url in [first, second, standalone] { try "## Fixture\n- [ ] Task\n".write(to: url, atomically: true, encoding: .utf8) }
+        let location = base.appendingPathComponent("workspace.json")
+        let store = CrowStore(storage: location, lockProvider: UnlockedProvider())
+        await store.waitForFileOperations()
+        store.addVault(a); store.addVault(b); store.importFiles([standalone])
+        await store.waitForFileOperations(); await store.waitForVaultIndex()
+        XCTAssertEqual(store.workspace.vaults.count, 2)
+        XCTAssertEqual(store.workspace.files.count, 1)
+        XCTAssertEqual(Set(store.vaultURLs.map(\.lastPathComponent)), ["Note.md"])
+        XCTAssertEqual(store.vaultURLs.count, 2)
+        let indexedFirst = try XCTUnwrap(store.vaultURLs.first(where: { $0.path.contains("/A/") }))
+        store.ensureVaultNote(indexedFirst)
+        for _ in 0..<100 where store.linkedCards[indexedFirst] == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        let linked = try XCTUnwrap(store.linkedCards[indexedFirst])
+        XCTAssertEqual(linked.snapshot?.text, "## Fixture\n- [ ] Task\n")
+        XCTAssertEqual(store.workspace.files.count, 1)
+        let restored = CrowStore(storage: location, lockProvider: UnlockedProvider())
+        await restored.waitForFileOperations(); await restored.waitForVaultIndex()
+        XCTAssertEqual(restored.workspace.vaults.count, 2)
+        XCTAssertEqual(restored.workspace.files.count, 1)
+        XCTAssertEqual(restored.vaultURLs.count, 2)
+        restored.removeVault(restored.workspace.vaults[0].id); await restored.waitForVaultIndex()
+        XCTAssertEqual(restored.workspace.vaults.count, 1)
+        XCTAssertEqual(restored.workspace.files.count, 1)
+        for url in [first, second, standalone] { XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "## Fixture\n- [ ] Task\n") }
+    }
+    private final class ReadGate: @unchecked Sendable {
+        let lock = NSLock()
+        let resume = DispatchSemaphore(value: 0)
+        var count = 0
+        func next() -> Int { lock.lock(); defer { lock.unlock() }; count += 1; return count }
+    }
+    private final class ReadPolicy: @unchecked Sendable {
+        private let lock = NSLock()
+        private var blocked = true
+        func allow() { lock.lock(); defer { lock.unlock() }; blocked = false }
+        func shouldBlock() -> Bool { lock.lock(); defer { lock.unlock() }; return blocked }
+    }
+    @MainActor func testBoardMoveProtectsExternalEditsAndLocks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("board.md"), locks = root.appendingPathComponent("locks.json")
+        let original = "## One\n- [ ] Item\n## Two\n"
+        try Data(original.utf8).write(to: note); try Data("[]".utf8).write(to: locks)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: FixtureLockProvider(url: locks))
+        await store.waitForFileOperations(); store.importFiles([note]); await store.waitForFileOperations()
+        let card = try XCTUnwrap(store.cards.first), snapshot = try XCTUnwrap(card.snapshot)
+        let board = KanbanBoard(markdown: original)
+        try Data("external edit".utf8).write(to: note, options: .atomic)
+        XCTAssertFalse(store.moveKanbanItem(boardID: card.id, itemID: board.columns[0].cards[0].id, destinationID: board.columns[1].id, expected: snapshot.revision))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "external edit")
+        await store.waitForFileOperations()
+        try Data(original.utf8).write(to: note, options: .atomic); store.refresh(); await store.waitForFileOperations()
+        let refreshed = try XCTUnwrap(store.cards.first?.snapshot)
+        try JSONEncoder().encode([FileLock(path: note.path, owner: "fixture", updated: "now")]).write(to: locks)
+        XCTAssertFalse(store.moveKanbanItem(boardID: card.id, itemID: board.columns[0].cards[0].id, destinationID: board.columns[1].id, expected: refreshed.revision))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), original)
+    }
+    @MainActor func testWorkspaceKeyboardMovesPersistWithoutEditingNotes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = (1...3).map { root.appendingPathComponent("\($0).md") }
+        let bytes = Data("---\nstatus: backlog\n---\n# Fixture\n".utf8)
+        for url in urls { try bytes.write(to: url) }
+        let location = root.appendingPathComponent("workspace.json")
+        let store = CrowStore(storage: location, lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles(urls); await store.waitForFileOperations()
+        let original = store.cards.map(\.id)
+        store.selected = original[1]
+        XCTAssertTrue(store.moveWorkspaceSelection("moveUp"))
+        XCTAssertEqual(store.cards.map(\.id), [original[1], original[0], original[2]])
+        XCTAssertTrue(store.moveWorkspaceSelection("moveRight"))
+        XCTAssertEqual(store.status(try XCTUnwrap(store.cards.first(where: { $0.id == original[1] }))), .work)
+        let restored = CrowStore(storage: location, lockProvider: UnlockedProvider()); await restored.waitForFileOperations()
+        XCTAssertEqual(restored.workspace.files.map(\.id), store.workspace.files.map(\.id))
+        XCTAssertEqual(restored.status(try XCTUnwrap(restored.cards.first(where: { $0.id == original[1] }))), .work)
+        for url in urls { XCTAssertEqual(try Data(contentsOf: url), bytes) }
+    }
+    @MainActor func testImportKeepsDistinctFilesAndReportsUnsupportedSelection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")
+        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = a.appendingPathComponent("same.md"), second = b.appendingPathComponent("same.md")
+        let alias = root.appendingPathComponent("alias.md"), invalid = root.appendingPathComponent("bad.txt")
+        let bytes = Data("# Fixture\nBody\n".utf8)
+        try bytes.write(to: first); try bytes.write(to: second); try bytes.write(to: invalid)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: first)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations()
+        store.importFiles([first, second, alias, invalid])
+        await store.waitForFileOperations()
+        XCTAssertEqual(store.workspace.files.count, 2)
+        XCTAssertEqual(store.cards.count, 2)
+        XCTAssertEqual(store.importFailures.count, 1)
+        XCTAssertEqual(try Data(contentsOf: first), bytes)
+        XCTAssertEqual(try Data(contentsOf: second), bytes)
+        store.importFiles([first])
+        await store.waitForFileOperations()
+        XCTAssertEqual(store.workspace.files.count, 2)
+    }
+
+    @MainActor func testCorruptWorkspaceIsNotOverwrittenByImport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = root.appendingPathComponent("workspace.json"), note = root.appendingPathComponent("note.md")
+        let corrupt = Data("not json".utf8)
+        try corrupt.write(to: state); try Data("# note".utf8).write(to: note)
+        let store = CrowStore(storage: state, lockProvider: UnlockedProvider())
+        await store.waitForFileOperations()
+        XCTAssertNotNil(store.workspaceError)
+        store.importFiles([note])
+        await store.waitForFileOperations()
+        XCTAssertEqual(try Data(contentsOf: state), corrupt)
+        XCTAssertTrue(store.workspace.files.isEmpty)
+    }
+    @MainActor func testDirtyDraftSurvivesExternalEditAndSaveIsBlocked() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("note.md")
+        try Data("# Original\n".utf8).write(to: note)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles([note]); await store.waitForFileOperations()
+        let card = try XCTUnwrap(store.cards.first)
+        store.open(card); store.beginEdit(); store.draft = "# Draft\n"
+        try Data("# External\n".utf8).write(to: note, options: .atomic)
+        XCTAssertFalse(store.save())
+        XCTAssertEqual(store.draft, "# Draft\n")
+        XCTAssertEqual(store.conflict?.text, "# External\n")
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "# External\n")
+    }
+    @MainActor func testFixtureLockBlocksDirtySaveAndReleaseRechecksDisk() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("note.md"), locks = root.appendingPathComponent("locks.json")
+        try Data("# Original\n".utf8).write(to: note); try Data("[]".utf8).write(to: locks)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: FixtureLockProvider(url: locks))
+        await store.waitForFileOperations(); store.importFiles([note]); await store.waitForFileOperations()
+        let card = try XCTUnwrap(store.cards.first)
+        store.open(card); store.beginEdit(); store.draft = "# Draft\n"
+        let fixture = [FileLock(path: note.path, owner: "Fixture", updated: "now")]
+        try JSONEncoder().encode(fixture).write(to: locks)
+        XCTAssertFalse(store.save())
+        XCTAssertEqual(store.draft, "# Draft\n")
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "# Original\n")
+        try Data("# External\n".utf8).write(to: note, options: .atomic)
+        try Data("[]".utf8).write(to: locks)
+        store.poll(); await store.waitForFileOperations()
+        XCTAssertFalse(store.save())
+        XCTAssertEqual(store.conflict?.text, "# External\n")
+        XCTAssertEqual(store.draft, "# Draft\n")
+    }
+    @MainActor func testUnavailableLockProviderBlocksSaveAndPreservesDraft() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("note.md"), locks = root.appendingPathComponent("locks.json")
+        try Data("# Original\n".utf8).write(to: note); try Data("[]".utf8).write(to: locks)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: FixtureLockProvider(url: locks))
+        await store.waitForFileOperations(); store.importFiles([note]); await store.waitForFileOperations()
+        store.open(try XCTUnwrap(store.cards.first)); store.beginEdit(); store.draft = "# Draft\n"
+        try Data("invalid json".utf8).write(to: locks)
+        XCTAssertFalse(store.save())
+        XCTAssertNotNil(store.lockProviderError)
+        XCTAssertEqual(store.draft, "# Draft\n")
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "# Original\n")
+    }
+    @MainActor func testCancellingBatchRetainsLoadedCardsAndLeavesFilesUntouched() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let bytes = Data("# Fixture\n".utf8)
+        let files = try (0..<20).map { index -> URL in
+            let url = root.appendingPathComponent("\(index).md"); try bytes.write(to: url); return url
+        }
+        let entered = expectation(description: "Tenth read reached")
+        let gate = ReadGate()
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider()) { url in
+            if gate.next() == 10 { entered.fulfill(); gate.resume.wait() }
+            return try FileRepository.read(url)
+        }
+        await store.waitForFileOperations(); store.importFiles(files)
+        await fulfillment(of: [entered], timeout: 5)
+        store.cancelReads(); gate.resume.signal(); await store.waitForFileOperations()
+        XCTAssertEqual(store.workspace.files.count, 20)
+        XCTAssertEqual(store.cards.filter { $0.snapshot != nil }.count, 10)
+        XCTAssertEqual(store.cards.filter { $0.error?.contains("cancelled") == true }.count, 10)
+        for file in files { XCTAssertEqual(try Data(contentsOf: file), bytes) }
+    }
+    @MainActor func testPartialReadFailureKeepsOtherCardsAndRetryRecovers() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let good = root.appendingPathComponent("good.md"), denied = root.appendingPathComponent("denied.md")
+        try Data("# Good".utf8).write(to: good); try Data("# Denied".utf8).write(to: denied)
+        let policy = ReadPolicy()
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider()) { url in
+            if url.lastPathComponent == "denied.md" && policy.shouldBlock() { throw CocoaError(.fileReadNoPermission) }
+            return try FileRepository.read(url)
+        }
+        await store.waitForFileOperations(); store.importFiles([good, denied]); await store.waitForFileOperations()
+        XCTAssertEqual(store.cards.filter { $0.snapshot != nil }.count, 1)
+        XCTAssertNotNil(store.cards.first { $0.url.lastPathComponent == "denied.md" }?.error)
+        policy.allow(); store.refresh(); await store.waitForFileOperations()
+        XCTAssertEqual(store.cards.filter { $0.snapshot != nil }.count, 2)
+    }
+    @MainActor func testDeletedTargetDoesNotGetRecreatedByDirtySave() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("note.md")
+        try Data("# Original\n".utf8).write(to: note)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles([note]); await store.waitForFileOperations()
+        store.open(try XCTUnwrap(store.cards.first)); store.beginEdit(); store.draft = "# Draft\n"
+        try FileManager.default.removeItem(at: note)
+        store.refresh(); await store.waitForFileOperations()
+        XCTAssertFalse(store.save())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.path))
+        XCTAssertEqual(store.draft, "# Draft\n")
+    }
+    @MainActor func testViewSelectionAndPlacementSurviveSwitchesAndRelaunch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backlog = root.appendingPathComponent("backlog.md"), triage = root.appendingPathComponent("triage.md")
+        let original = Data("---\nstatus: backlog\n---\n# Backlog\n".utf8)
+        try original.write(to: backlog); try Data("# Triage\n".utf8).write(to: triage)
+        let state = root.appendingPathComponent("workspace.json")
+        let store = CrowStore(storage: state, lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles([backlog, triage]); await store.waitForFileOperations()
+        let a = try XCTUnwrap(store.cards.first { $0.url.lastPathComponent == "backlog.md" })
+        let b = try XCTUnwrap(store.cards.first { $0.url.lastPathComponent == "triage.md" })
+        store.selected = a.id; store.switchView("Triage"); XCTAssertEqual(store.selected, b.id)
+        store.switchView("All work"); XCTAssertEqual(store.selected, a.id)
+        store.move(a.id, to: .work); await store.waitForFileOperations(); store.switchView("Work")
+        let restored = CrowStore(storage: state, lockProvider: UnlockedProvider())
+        await restored.waitForFileOperations()
+        XCTAssertEqual(restored.view, "Work")
+        XCTAssertEqual(restored.status(try XCTUnwrap(restored.cards.first { $0.id == a.id })), .work)
+        XCTAssertEqual(try Data(contentsOf: backlog), original)
+    }
+    @MainActor func testFiveHundredFilesStaySeparateAndKeepTheirWorkflowProjection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let statuses = Workflow.allCases
+        let files = try (0..<500).map { index -> URL in
+            let file = root.appendingPathComponent("fixture-\(index).md")
+            let body = "---\nstatus: \(statuses[index % statuses.count].rawValue)\ntags: [load]\n---\n# Fixture \(index)\nTemporary data.\n"
+            try Data(body.utf8).write(to: file); return file
+        }
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles(files); await store.waitForFileOperations()
+        XCTAssertEqual(store.cards.count, 500)
+        for status in statuses { XCTAssertEqual(store.cards.filter { store.status($0) == status }.count, 100) }
+        store.importFiles([files[0]]); await store.waitForFileOperations()
+        XCTAssertEqual(store.workspace.files.count, 500)
+        XCTAssertEqual(try String(contentsOf: files[0], encoding: .utf8), "---\nstatus: triage\ntags: [load]\n---\n# Fixture 0\nTemporary data.\n")
+    }
+}

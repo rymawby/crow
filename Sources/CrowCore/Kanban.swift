@@ -1,0 +1,133 @@
+import Foundation
+
+/// A read-only projection: source Markdown remains authoritative.
+public struct KanbanBoard {
+    public struct Column: Identifiable {
+        public let id: Int
+        public let title: String
+        public var cards: [Item]
+    }
+    public struct Item: Identifiable {
+        public let id: Int
+        public let text: String
+        public let checked: Bool
+        public var details: [String]
+    }
+    public let columns: [Column]
+
+    public init(markdown: String) {
+        var columns: [Column] = []
+        var fenced = false
+        for (lineNumber, raw) in KanbanText.split(markdown).enumerated() {
+            let raw = raw.text
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("```") || line.hasPrefix("~~~") { fenced.toggle(); continue }
+            guard !fenced else { continue }
+            if line.hasPrefix("## ") {
+                columns.append(Column(id: lineNumber, title: String(line.dropFirst(3)), cards: []))
+            } else if !columns.isEmpty, (raw.hasPrefix("- [") || raw.hasPrefix("* [")) {
+                let chars = Array(raw)
+                guard chars.count >= 6, chars[4] == "]", chars[5] == " ", [" ", "x", "X"].contains(chars[3]) else { continue }
+                columns[columns.count - 1].cards.append(Item(id: lineNumber, text: String(chars.dropFirst(6)), checked: chars[3] != " ", details: []))
+            } else if !columns.isEmpty, !columns[columns.count - 1].cards.isEmpty, !line.isEmpty, raw.first?.isWhitespace == true {
+                columns[columns.count - 1].cards[columns[columns.count - 1].cards.count - 1].details.append(line)
+            }
+        }
+        self.columns = columns
+    }
+}
+
+private enum KanbanText {
+    struct Line { var text: String; var ending: String }
+    static func split(_ text: String) -> [Line] {
+        var result: [Line] = [], current = ""
+        for char in text {
+            let s = String(char)
+            if s == "\n" || s == "\r\n" || s == "\r" { result.append(Line(text: current, ending: s)); current = "" }
+            else { current.append(char) }
+        }
+        if !current.isEmpty || result.isEmpty { result.append(Line(text: current, ending: "")) }
+        return result
+    }
+}
+
+public enum KanbanMoveError: Error { case invalidTarget, unsafeContent }
+
+public enum KanbanEditor {
+    public static func editText(markdown: String, itemID: Int, text: String) throws -> String {
+        guard !text.contains("\n"), !text.contains("\r"), KanbanBoard(markdown: markdown).columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else { throw KanbanMoveError.invalidTarget }
+        var lines = KanbanText.split(markdown)
+        lines[itemID].text = String(lines[itemID].text.prefix(6)) + text
+        return lines.map { $0.text + $0.ending }.joined()
+    }
+
+    public static func remove(markdown: String, itemID: Int) throws -> String {
+        let board = KanbanBoard(markdown: markdown)
+        guard board.columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else { throw KanbanMoveError.invalidTarget }
+        var lines = KanbanText.split(markdown)
+        var end = itemID + 1
+        while end < lines.count {
+            let line = lines[end].text
+            if line.first?.isWhitespace == true && !line.trimmingCharacters(in: .whitespaces).isEmpty { end += 1; continue }
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                var next = end
+                while next < lines.count && lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { next += 1 }
+                if next < lines.count && lines[next].text.first?.isWhitespace == true && !lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { end = next; continue }
+            }
+            break
+        }
+        lines.removeSubrange(itemID..<end)
+        return lines.map { $0.text + $0.ending }.joined()
+    }
+
+    /// Moves one complete top-level task, preserving other lines and duplicate headings.
+    public static func move(markdown: String, itemID: Int, destinationID: Int, vertical: Int = 0) throws -> String {
+        let board = KanbanBoard(markdown: markdown)
+        guard let sourceColumn = board.columns.firstIndex(where: { $0.cards.contains(where: { $0.id == itemID }) }),
+              let destinationColumn = board.columns.firstIndex(where: { $0.id == destinationID }), (sourceColumn != destinationColumn || vertical != 0) else { throw KanbanMoveError.invalidTarget }
+        var lines = KanbanText.split(markdown)
+        guard lines.indices.contains(itemID) else { throw KanbanMoveError.invalidTarget }
+        var end = itemID + 1
+        while end < lines.count {
+            let line = lines[end].text
+            if line.first?.isWhitespace == true && !line.trimmingCharacters(in: .whitespaces).isEmpty { end += 1; continue }
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                var next = end
+                while next < lines.count && lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { next += 1 }
+                if next < lines.count && lines[next].text.first?.isWhitespace == true && !lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { end = next; continue }
+            }
+            break
+        }
+        let dest = board.columns[destinationColumn]
+        var insertion = dest.id + 1
+        if sourceColumn == destinationColumn {
+            guard let index = dest.cards.firstIndex(where: { $0.id == itemID }) else { throw KanbanMoveError.invalidTarget }
+            let neighbor = index + (vertical < 0 ? -1 : 1)
+            guard dest.cards.indices.contains(neighbor) else { throw KanbanMoveError.invalidTarget }
+            if vertical < 0 { insertion = dest.cards[neighbor].id }
+            else {
+                insertion = dest.cards[neighbor].id + 1
+                while insertion < lines.count {
+                    let value = lines[insertion].text
+                    if value.first?.isWhitespace == true && !value.trimmingCharacters(in: .whitespaces).isEmpty { insertion += 1; continue }
+                    if value.trimmingCharacters(in: .whitespaces).isEmpty {
+                        var next = insertion
+                        while next < lines.count && lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { next += 1 }
+                        if next < lines.count && lines[next].text.first?.isWhitespace == true && !lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { insertion = next; continue }
+                    }
+                    break
+                }
+            }
+        }
+        guard insertion <= lines.count, !(itemID..<end).contains(insertion) else { throw KanbanMoveError.unsafeContent }
+        let preferred = lines.first(where: { !$0.ending.isEmpty })?.ending ?? "\n"
+        let hadFinalNewline = lines.last?.ending.isEmpty == false
+        var moving = Array(lines[itemID..<end]); lines.removeSubrange(itemID..<end)
+        if insertion > itemID { insertion -= end - itemID }
+        if insertion > 0 && lines[insertion - 1].ending.isEmpty { lines[insertion - 1].ending = preferred }
+        if insertion < lines.count && moving.last?.ending.isEmpty == true { moving[moving.count - 1].ending = preferred }
+        lines.insert(contentsOf: moving, at: insertion)
+        if !hadFinalNewline, !lines.isEmpty { lines[lines.count - 1].ending = "" }
+        return lines.map { $0.text + $0.ending }.joined()
+    }
+}

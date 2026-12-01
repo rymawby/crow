@@ -1,0 +1,482 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3AD13503F2972803EEDAA415 /* CrowCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1EE52D23C764E6E6F2E3CA2D /* CrowCore */; };
+		5641AB7AEF53A42000C96FC8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 88E6A1A4DAE8C6B9A3DBEFE1 /* Assets.xcassets */; };
+		890075C4D8ECC2C02BF9F8F3 /* CrowApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7646DBA4712DDCE91AA28C9 /* CrowApp.swift */; };
+		9006CA662BCD83AA9E1AC980 /* CrowMark.png in Resources */ = {isa = PBXBuildFile; fileRef = C339BF9093F829DCB2041C60 /* CrowMark.png */; };
+		A17203FD4CB3544C3A7A7C93 /* CrowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4193825892ACFF1B6BE93078 /* CrowUITests.swift */; };
+		A2004023721B8C36615FBF3B /* CrowTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08A2621743B0CEE02DA32D16 /* CrowTheme.swift */; };
+		EAEF6A7446CBC090BBCBCF51 /* Slack.svg in Resources */ = {isa = PBXBuildFile; fileRef = 74F6C400B1F4D207C61D7188 /* Slack.svg */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		003E9FA2F6C8FF113BA9C7D4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B7BA9CDB1952F5FD7709BBAC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C843E7D7344766BB2E1003B4;
+			remoteInfo = CrowMac;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		08A2621743B0CEE02DA32D16 /* CrowTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrowTheme.swift; sourceTree = "<group>"; };
+		15675E3C3C6CCA01C5A6CC6A /* crow */ = {isa = PBXFileReference; lastKnownFileType = folder; name = crow; path = .; sourceTree = SOURCE_ROOT; };
+		2A462A5734C58DBBC1D9E032 /* CrowUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CrowUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		4193825892ACFF1B6BE93078 /* CrowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrowUITests.swift; sourceTree = "<group>"; };
+		74F6C400B1F4D207C61D7188 /* Slack.svg */ = {isa = PBXFileReference; path = Slack.svg; sourceTree = "<group>"; };
+		88E6A1A4DAE8C6B9A3DBEFE1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C339BF9093F829DCB2041C60 /* CrowMark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = CrowMark.png; sourceTree = "<group>"; };
+		F247082BC35BA110E4730A14 /* CrowMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CrowMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F7646DBA4712DDCE91AA28C9 /* CrowApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrowApp.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		FD4D819469A9E4F81BD35D7E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3AD13503F2972803EEDAA415 /* CrowCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		19496BAFC18CA285F1D341DB = {
+			isa = PBXGroup;
+			children = (
+				3DA91FB3EDFBB3A1B94992E7 /* crow-macos-design */,
+				F17C700B7BB915B7CCD935E3 /* CrowApp */,
+				832656DAA145E0E84BD7553C /* CrowUITests */,
+				9318993AA5D14FAD4678BCE4 /* Packages */,
+				7192C6F0C5E9E71DFC3FC140 /* Resources */,
+				7A6C0BA32DD62D2969069501 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3DA91FB3EDFBB3A1B94992E7 /* crow-macos-design */ = {
+			isa = PBXGroup;
+			children = (
+				88E6A1A4DAE8C6B9A3DBEFE1 /* Assets.xcassets */,
+			);
+			name = "crow-macos-design";
+			path = "exports/crow-macos-design";
+			sourceTree = "<group>";
+		};
+		7192C6F0C5E9E71DFC3FC140 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				C339BF9093F829DCB2041C60 /* CrowMark.png */,
+				74F6C400B1F4D207C61D7188 /* Slack.svg */,
+			);
+			name = Resources;
+			path = Sources/CrowApp/Resources;
+			sourceTree = "<group>";
+		};
+		7A6C0BA32DD62D2969069501 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				F247082BC35BA110E4730A14 /* CrowMac.app */,
+				2A462A5734C58DBBC1D9E032 /* CrowUITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		832656DAA145E0E84BD7553C /* CrowUITests */ = {
+			isa = PBXGroup;
+			children = (
+				4193825892ACFF1B6BE93078 /* CrowUITests.swift */,
+			);
+			name = CrowUITests;
+			path = Tests/CrowUITests;
+			sourceTree = "<group>";
+		};
+		9318993AA5D14FAD4678BCE4 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				15675E3C3C6CCA01C5A6CC6A /* crow */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		F17C700B7BB915B7CCD935E3 /* CrowApp */ = {
+			isa = PBXGroup;
+			children = (
+				F7646DBA4712DDCE91AA28C9 /* CrowApp.swift */,
+				08A2621743B0CEE02DA32D16 /* CrowTheme.swift */,
+			);
+			name = CrowApp;
+			path = Sources/CrowApp;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		C843E7D7344766BB2E1003B4 /* CrowMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FC0FA30AB141BA79A3B2CF94 /* Build configuration list for PBXNativeTarget "CrowMac" */;
+			buildPhases = (
+				21BE2B5360C066DBDCB38DDB /* Sources */,
+				E46C58FDD0B63D74B072451B /* Resources */,
+				FD4D819469A9E4F81BD35D7E /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CrowMac;
+			packageProductDependencies = (
+				1EE52D23C764E6E6F2E3CA2D /* CrowCore */,
+			);
+			productName = CrowMac;
+			productReference = F247082BC35BA110E4730A14 /* CrowMac.app */;
+			productType = "com.apple.product-type.application";
+		};
+		F3C979561FD129E153A2BEAB /* CrowUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0AD4A770CC85AE868AD0773E /* Build configuration list for PBXNativeTarget "CrowUITests" */;
+			buildPhases = (
+				58FB269910CF1850ED41E456 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				5B71DC7A73C80317BF8CFADC /* PBXTargetDependency */,
+			);
+			name = CrowUITests;
+			packageProductDependencies = (
+			);
+			productName = CrowUITests;
+			productReference = 2A462A5734C58DBBC1D9E032 /* CrowUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B7BA9CDB1952F5FD7709BBAC /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					F3C979561FD129E153A2BEAB = {
+						TestTargetID = C843E7D7344766BB2E1003B4;
+					};
+				};
+			};
+			buildConfigurationList = B682C1620F6EAE7A1E66AC71 /* Build configuration list for PBXProject "Crow" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 19496BAFC18CA285F1D341DB;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				6073FCC4FCF0E8E9B5564ED7 /* XCLocalSwiftPackageReference "." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 7A6C0BA32DD62D2969069501 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C843E7D7344766BB2E1003B4 /* CrowMac */,
+				F3C979561FD129E153A2BEAB /* CrowUITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		E46C58FDD0B63D74B072451B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5641AB7AEF53A42000C96FC8 /* Assets.xcassets in Resources */,
+				9006CA662BCD83AA9E1AC980 /* CrowMark.png in Resources */,
+				EAEF6A7446CBC090BBCBCF51 /* Slack.svg in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		21BE2B5360C066DBDCB38DDB /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				890075C4D8ECC2C02BF9F8F3 /* CrowApp.swift in Sources */,
+				A2004023721B8C36615FBF3B /* CrowTheme.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		58FB269910CF1850ED41E456 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A17203FD4CB3544C3A7A7C93 /* CrowUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		5B71DC7A73C80317BF8CFADC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C843E7D7344766BB2E1003B4 /* CrowMac */;
+			targetProxy = 003E9FA2F6C8FF113BA9C7D4 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1C48117B3B48B4BEBE7131EE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGNING_ALLOWED = NO;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.crow.development.xcode;
+				PRODUCT_NAME = Crow;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		1D78661617194255008A1065 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.crow.development.uitests;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = CrowMac;
+			};
+			name = Release;
+		};
+		6CD2EC3749CC916EDD5507AB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		A9A91870D1D5A4F545557E8A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 13.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		C1E5303A8BBFBA4035495E8C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				PRODUCT_BUNDLE_IDENTIFIER = local.crow.development.uitests;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = CrowMac;
+			};
+			name = Debug;
+		};
+		CC00F08D38C9CAD85E32DA26 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGNING_ALLOWED = NO;
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.crow.development.xcode;
+				PRODUCT_NAME = Crow;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0AD4A770CC85AE868AD0773E /* Build configuration list for PBXNativeTarget "CrowUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C1E5303A8BBFBA4035495E8C /* Debug */,
+				1D78661617194255008A1065 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		B682C1620F6EAE7A1E66AC71 /* Build configuration list for PBXProject "Crow" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6CD2EC3749CC916EDD5507AB /* Debug */,
+				A9A91870D1D5A4F545557E8A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		FC0FA30AB141BA79A3B2CF94 /* Build configuration list for PBXNativeTarget "CrowMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1C48117B3B48B4BEBE7131EE /* Debug */,
+				CC00F08D38C9CAD85E32DA26 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		6073FCC4FCF0E8E9B5564ED7 /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		1EE52D23C764E6E6F2E3CA2D /* CrowCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CrowCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = B7BA9CDB1952F5FD7709BBAC /* Project object */;
+}

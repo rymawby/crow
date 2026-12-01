@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "units": "points",
+  "color": {
+    "deepWater": "#172D43",
+    "slateGlass": "#30495F",
+    "paper": "#EDF5FA",
+    "secondary": "#BACBD7",
+    "seafoam": "#A9DED3",
+    "violet": "#D2C6ED",
+    "amber": "#F5D49A",
+    "focusInk": "#20394A",
+    "focusSecondary": "#456074",
+    "focusSurface": "#DFEAF3"
+  },
+  "spacing": [
+    4,
+    8,
+    12,
+    16,
+    24,
+    32
+  ],
+  "radius": {
+    "card": 16,
+    "control": 8,
+    "window": 14,
+    "focusedCard": 20
+  },
+  "layout": {
+    "columnWidth": 264,
+    "sidebarWidth": 184,
+    "columnGap": 16,
+    "titlebarHeight": 44,
+    "referenceWindowHeight": 720
+  },
+  "typography": {
+    "family": "system",
+    "body": 13,
+    "cardTitle": 15,
+    "viewTitle": 25,
+    "focusedTitle": 26,
+    "metadata": 11,
+    "lineHeight": 1.5
+  },
+  "motion": {
+    "expandMilliseconds": 180,
+    "dismissMilliseconds": 140,
+    "reducedCrossfadeMilliseconds": 80
+  },
+  "material": {
+    "cardOpacity": 0.91,
+    "neutralBorderOpacity": 0.19,
+    "sidebarOpacity": 0.4
+  }
+}
