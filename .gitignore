@@ -1,3 +1,22 @@
+# Swift Package Manager
 .build/
+.swiftpm/configuration/
+.swiftpm/security/
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+
+# Xcode build products and per-user settings
 build/
+DerivedData/
+*.xcresult
+*.xcuserstate
+xcuserdata/
+*.xccheckout
+*.xcscmblueprint
+
+# macOS
 .DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
