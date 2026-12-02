@@ -229,7 +229,7 @@ V1 must implement this presentation and state handling behind a lock-provider in
 | Return | Open focused card |
 | `E` | Edit focused/selected unlocked file |
 | `/` | Open filter controls |
-| `⌘K` | Search cards and available commands |
+| `⌘⇧P` | Open the [Command Palette](docs/specs/2026-12-02-command-palette.md) |
 | `⌘S` | Save the current resolved editable draft |
 | Escape | Dismiss the top layer, guarding unsaved edits, and restore origin focus |
 
@@ -293,7 +293,7 @@ Board-mode acceptance: select a root board and its linked board as separate file
 
 ## 15. Board keyboard movement
 
-On workspace and Obsidian boards, Command plus arrow keys or H/J/K/L moves the selected card horizontally between columns or vertically within its current column. Command-Shift-K opens command search, leaving Command-K for moving up. Workspace moves persist presentation state without changing source notes; Obsidian-board moves write the board document with revision and lock checks. Cross-column moves enter at the top; vertical moves exchange order with the next card. Animate selection and displaced cards, follow offscreen targets, and honor Reduce Motion.
+On workspace and Obsidian boards, Command plus arrow keys or H/J/K/L moves the selected card horizontally between columns or vertically within its current column. Command-K moves up. Command-Shift-P opens the [Command Palette](docs/specs/2026-12-02-command-palette.md). Workspace moves persist presentation state without changing source notes; Obsidian-board moves write the board document with revision and lock checks. Cross-column moves enter at the top; vertical moves exchange order with the next card. Animate selection and displaced cards, follow offscreen targets, and honor Reduce Motion.
 
 
 ### Vault link resolution update
