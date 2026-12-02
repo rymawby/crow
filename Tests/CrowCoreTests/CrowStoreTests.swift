@@ -259,6 +259,168 @@ final class CrowStoreTests: XCTestCase {
         XCTAssertEqual(restored.status(try XCTUnwrap(restored.cards.first { $0.id == a.id })), .work)
         XCTAssertEqual(try Data(contentsOf: backlog), original)
     }
+    @MainActor func testExternalBoardOpenRecordsRecentsAndPreservesMembership() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("First.md"), second = root.appendingPathComponent("Second.md")
+        let board = KanbanMarker.newBoardContents + "## Do\n- [ ] Alpha\n"
+        try Data(board.utf8).write(to: first); try Data(board.utf8).write(to: second)
+        let state = root.appendingPathComponent("workspace.json")
+        let store = CrowStore(storage: state, lockProvider: UnlockedProvider())
+        await store.waitForFileOperations()
+        let firstID = await store.openBoard(url: first)
+        XCTAssertNotNil(firstID)
+        XCTAssertTrue(store.workspace.files.isEmpty)
+        XCTAssertEqual(store.workspace.recentBoards.map(\.path), [first.path])
+        XCTAssertEqual(store.allCards.count, 1)
+        XCTAssertEqual(store.boardFilter(for: first), "")
+        store.setBoardFilter("alpha", for: first)
+        XCTAssertEqual(store.boardFilter(for: first), "alpha")
+        store.setBoardFilter("beta", for: first)
+        _ = await store.openBoard(url: second)
+        _ = await store.openBoard(url: first)
+        XCTAssertEqual(store.workspace.recentBoards.map(\.path), [first.path, second.path])
+        let beforeExternal = store.card(id: try XCTUnwrap(firstID))?.snapshot?.text
+        XCTAssertEqual(beforeExternal, board)
+        try Data((board + "## Later\n- [ ] New task\n").utf8).write(to: first, options: .atomic)
+        let reopened = await store.openBoard(url: first)
+        XCTAssertEqual(reopened, firstID)
+        XCTAssertTrue(store.card(id: try XCTUnwrap(firstID))?.snapshot?.text.contains("New task") == true)
+        XCTAssertEqual(store.workspace.recentBoards.map(\.path), [first.path, second.path])
+        let restored = CrowStore(storage: state, lockProvider: UnlockedProvider())
+        await restored.waitForFileOperations()
+        XCTAssertEqual(restored.workspace.recentBoards.map(\.path), [first.path, second.path])
+        XCTAssertEqual(restored.boardFilter(for: first), "")
+        let recentID = try XCTUnwrap(restored.workspace.recentBoards.first { $0.path == second.path }?.id)
+        restored.removeRecentBoard(recentID)
+        XCTAssertEqual(restored.workspace.recentBoards.map(\.path), [first.path])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
+    }
+
+    @MainActor func testBoardDiscoverySpansVaultsMembersAndRecentsAndDeduplicates() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let vault = root.appendingPathComponent("Vault"), nested = vault.appendingPathComponent("Nested")
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vaultBoard = vault.appendingPathComponent("VaultBoard.md")
+        let nestedBoard = nested.appendingPathComponent("NestedBoard.md")
+        let unmarked = vault.appendingPathComponent("NotABoard.md")
+        let member = root.appendingPathComponent("MemberBoard.md")
+        let recent = root.appendingPathComponent("RecentBoard.md")
+        let marked = KanbanMarker.newBoardContents
+        try Data(marked.utf8).write(to: vaultBoard)
+        try Data((KanbanMarker.newBoardContents + "## Do\n").utf8).write(to: nestedBoard)
+        try Data("# Note\n## Do\n- [ ] Task\n".utf8).write(to: unmarked)
+        try Data(marked.utf8).write(to: member)
+        try Data(marked.utf8).write(to: recent)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations()
+        store.addVault(vault); await store.waitForVaultIndex()
+        store.importFiles([member, vaultBoard]); await store.waitForFileOperations()
+        _ = await store.openBoard(url: recent)
+        await store.discoverBoards()
+        let names = Set(store.discoveredBoards.map(\.name))
+        XCTAssertTrue(names.contains("VaultBoard"))
+        XCTAssertTrue(names.contains("NestedBoard"))
+        XCTAssertTrue(names.contains("MemberBoard"))
+        XCTAssertTrue(names.contains("RecentBoard"))
+        XCTAssertFalse(names.contains("NotABoard"))
+        XCTAssertEqual(store.discoveredBoards.filter { $0.url.standardizedFileURL == vaultBoard.standardizedFileURL }.count, 1)
+        XCTAssertTrue(store.discoveredBoards.contains { $0.url.standardizedFileURL == recent.standardizedFileURL })
+    }
+
+    @MainActor func testAddColumnUsesRevisionAndLockChecksAndPreservesSourceOnFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let boardURL = root.appendingPathComponent("Board.md"), locks = root.appendingPathComponent("locks.json")
+        let original = "---\nkanban-plugin: board\n---\n## One\n- [ ] A\n"
+        try Data(original.utf8).write(to: boardURL); try Data("[]".utf8).write(to: locks)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: FixtureLockProvider(url: locks))
+        await store.waitForFileOperations()
+        let loadedBoardID = await store.openBoard(url: boardURL)
+        let boardID = try XCTUnwrap(loadedBoardID)
+        let card = try XCTUnwrap(store.card(id: boardID))
+        let expected = try XCTUnwrap(card.snapshot).revision
+        try Data("external\n".utf8).write(to: boardURL, options: .atomic)
+        XCTAssertFalse(store.addColumn(boardID: boardID, title: "Two", expected: expected))
+        XCTAssertEqual(try String(contentsOf: boardURL, encoding: .utf8), "external\n")
+        try Data(original.utf8).write(to: boardURL, options: .atomic)
+        store.reloadLinked(try XCTUnwrap(store.card(id: boardID)))
+        XCTAssertTrue(store.addColumn(boardID: boardID, title: "Two", expected: try XCTUnwrap(store.card(id: boardID)?.snapshot).revision))
+        XCTAssertEqual(try String(contentsOf: boardURL, encoding: .utf8), "---\nkanban-plugin: board\n---\n## One\n- [ ] A\n## Two\n")
+        XCTAssertTrue(store.addColumn(boardID: boardID, title: "Two", expected: try XCTUnwrap(store.card(id: boardID)?.snapshot).revision))
+        XCTAssertEqual(KanbanBoard(markdown: try String(contentsOf: boardURL, encoding: .utf8)).columns.map(\.title), ["One", "Two", "Two"])
+        try JSONEncoder().encode([FileLock(path: boardURL.path, owner: "fixture", updated: "now")]).write(to: locks)
+        let before = try String(contentsOf: boardURL, encoding: .utf8)
+        XCTAssertFalse(store.addColumn(boardID: boardID, title: "Three", expected: try XCTUnwrap(store.card(id: boardID)?.snapshot).revision))
+        XCTAssertEqual(try String(contentsOf: boardURL, encoding: .utf8), before)
+    }
+
+    @MainActor func testCreateBoardWritesTemplateAndRequiresFreshDecisionAfterExternalChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("New Board.md")
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations()
+        try store.createBoard(at: target, contents: KanbanMarker.newBoardContents, replacing: nil)
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), KanbanMarker.newBoardContents)
+        XCTAssertThrowsError(try store.createBoard(at: target, contents: "replacement", replacing: nil))
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), KanbanMarker.newBoardContents)
+        let atConfirmation = try FileRepository.read(target)
+        try Data("newer external contents\n".utf8).write(to: target, options: .atomic)
+        XCTAssertThrowsError(try store.createBoard(at: target, contents: "replacement", replacing: atConfirmation.revision))
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "newer external contents\n")
+        let current = try FileRepository.read(target)
+        try store.createBoard(at: target, contents: "replacement", replacing: current.revision)
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "replacement")
+    }
+
+    @MainActor func testStandaloneViewAppliesSavedTextWithoutWritingTheBoard() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let boardURL = root.appendingPathComponent("Board.md")
+        let bytes = Data((KanbanMarker.newBoardContents + "## Do\n- [ ] Alpha\n- [ ] Beta\n").utf8)
+        try bytes.write(to: boardURL)
+        let state = root.appendingPathComponent("workspace.json")
+        let store = CrowStore(storage: state, lockProvider: UnlockedProvider())
+        await store.waitForFileOperations()
+        let loadedBoardID = await store.openBoard(url: boardURL)
+        let boardID = try XCTUnwrap(loadedBoardID)
+        let card = try XCTUnwrap(store.card(id: boardID))
+        let reference = store.boardReference(for: card)
+        let view = StandaloneView(name: "Alpha only", text: "alpha", board: reference)
+        store.workspace.standaloneViews = [view]
+        store.persist()
+        store.setBoardFilter("beta", for: boardURL)
+        let opened = await store.openStandaloneView(view)
+        XCTAssertEqual(opened, boardID)
+        XCTAssertEqual(store.boardFilter(for: boardURL), "alpha")
+        XCTAssertEqual(try Data(contentsOf: boardURL), bytes)
+        let restored = CrowStore(storage: state, lockProvider: UnlockedProvider())
+        await restored.waitForFileOperations()
+        XCTAssertEqual(restored.workspace.standaloneViews.map(\.name), ["Alpha only"])
+        XCTAssertEqual(restored.workspace.standaloneViews.first?.text, "alpha")
+    }
+
+    @MainActor func testUnmarkedFileCannotBeOpenedAsBoard() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("Note.md")
+        try Data("# Note\n## Do\n- [ ] Task\n".utf8).write(to: note)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations()
+        let id = await store.openBoard(url: note)
+        XCTAssertNil(id)
+        XCTAssertTrue(store.workspace.recentBoards.isEmpty)
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "# Note\n## Do\n- [ ] Task\n")
+    }
+
     @MainActor func testFiveHundredFilesStaySeparateAndKeepTheirWorkflowProjection() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

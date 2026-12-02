@@ -1,7 +1,32 @@
 import Foundation
 
-public struct KanbanCursor: Equatable {
-    public private(set) var column = 0
+/// Maps physical navigation keys to directions. Key codes are checked before
+/// characters so H/J/K/L continue to work when a keyboard layout would produce
+/// a different character for the same physical key.
+public enum BoardKeyRouter {
+    public static func direction(keyCode: UInt16, characters: String?) -> String? {
+        switch Int(keyCode) {
+        case 123: return "left"
+        case 124: return "right"
+        case 125: return "down"
+        case 126: return "up"
+        case 4: return "left"
+        case 38: return "down"
+        case 40: return "up"
+        case 37: return "right"
+        default:
+            switch characters?.lowercased() {
+            case "h": return "left"
+            case "j": return "down"
+            case "k": return "up"
+            case "l": return "right"
+            default: return nil
+            }
+        }
+    }
+}
+
+public struct KanbanCursor: Equatable {    public private(set) var column = 0
     public private(set) var row = 0
     public init() {}
     public mutating func select(column: Int, row: Int) { self.column = column; self.row = row }

@@ -12,14 +12,28 @@ final class CrowUITests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         note = root.appendingPathComponent("fixture.md")
         var fixture = "---\ntitle: UI Fixture\nstatus: backlog\n---\n# UI Fixture\nOriginal body.\n"
-        if name.contains("testKanbanCardsAndOffscreenColumnsAreAccessible") || name.contains("testDragCardBetweenColumns") {
+        if name.contains("testKanbanCardsAndOffscreenColumnsAreAccessible") || name.contains("testDragCardBetweenColumns") || name.contains("testMoveCardUpShortcutStillMovesSelectedCard") || name.contains("testCommandKDoesNotOpenPalette") || name.contains("testMoveCardRightMenuAndArrow") {
             fixture = "---\ntitle: UI Fixture\nkanban-plugin: board\n---\n"
             for column in 1...7 {
                 fixture += "## Column \(column)\n"
                 for row in 1...25 { fixture += "- [ ] Card \(column)-\(row)\n" }
             }
         }
+        if name.contains("testAddColumnOnEmptyBoard") {
+            fixture = "---\ntitle: UI Fixture\nkanban-plugin: board\n---\n"
+        }
+        if name.contains("testRecentBoardRemovalKeepsSourceFile") || name.contains("testStandaloneViewRenameAndRemoval") {
+            fixture = "---\ntitle: Board Fixture\nkanban-plugin: board\n---\n## Backlog\n- [ ] Recent card\n  Alpha detail\n"
+        }
         try Data(fixture.utf8).write(to: note)
+        if name.contains("testRecentBoardLocateRecovery") {
+            let missing = root.appendingPathComponent("Moved Board.md")
+            let actual = root.appendingPathComponent("Actual Board.md")
+            try Data("---\ntitle: Actual Board\nkanban-plugin: board\n---\n## Backlog\n- [ ] Recovered card\n".utf8).write(to: actual)
+            let reference: [String: Any] = ["id": UUID().uuidString, "bookmark": "", "path": missing.path, "name": "Moved Board"]
+            let workspaceJSON: [String: Any] = ["recentBoards": [["reference": reference, "lastOpened": 786_000_000]]]
+            try JSONSerialization.data(withJSONObject: workspaceJSON).write(to: root.appendingPathComponent("workspace.json"))
+        }
         let workspace = root.appendingPathComponent("workspace.json")
         app = XCUIApplication()
         app.launchEnvironment["CROW_WORKSPACE_PATH"] = workspace.path
@@ -71,20 +85,206 @@ final class CrowUITests: XCTestCase {
         XCTAssertTrue((editor.value as? String ?? "").contains("Unsaved draft"))
     }
 
-    func testCommandSearchOpensMatchingCard() {
+    func testCommandPaletteOpensAndRunsViewCommand() {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch.waitForExistence(timeout: 10))
-        let capture = XCTAttachment(screenshot: app.screenshot())
-        capture.name = "Small board"; capture.lifetime = .keepAlways; add(capture)
-        app.typeKey("k", modifierFlags: [.command, .shift])
-        let palette = app.sheets.firstMatch
-        XCTAssertTrue(palette.waitForExistence(timeout: 5))
-        let search = palette.textFields["Search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        search.click(); search.typeText("UI Fixture")
-        let match = palette.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch
-        XCTAssertTrue(match.waitForExistence(timeout: 5)); match.click()
-        XCTAssertTrue(app.buttons["Edit Markdown"].waitForExistence(timeout: 5), app.debugDescription)
+        app.typeKey("p", modifierFlags: [.command, .shift])
+        let search = app.textFields["Search commands, boards and views"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
+        search.typeText("Backlog")
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Backlog"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(search.exists)
     }
+
+    func testCommandPaletteCancelRestoresEditorCaretAndDraft() throws {
+        openFixture()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.click(); editor.typeKey("a", modifierFlags: .command); editor.typeText("# Draft line")
+        app.typeKey("p", modifierFlags: [.command, .shift])
+        let search = app.textFields["Search commands, boards and views"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertFalse(search.exists)
+        app.typeText("X")
+        XCTAssertTrue((editor.value as? String ?? "").hasSuffix("# Draft lineX"), editor.value as? String ?? "")
+        XCTAssertTrue(try String(contentsOf: note, encoding: .utf8).contains("Original body."))
+        app.buttons["Close"].firstMatch.click()
+        let discard = app.buttons["Discard draft"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5)); discard.click()
+    }
+
+    func testCommandShiftKNoLongerOpensPalette() {
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("k", modifierFlags: [.command, .shift])
+        XCTAssertFalse(app.textFields["Search commands, boards and views"].waitForExistence(timeout: 1))
+    }
+
+    func testCommandKDoesNotOpenPalette() {
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10))
+        let search = app.textFields["Search commands, boards and views"]
+        app.typeKey("k", modifierFlags: [.command])
+        XCTAssertFalse(search.waitForExistence(timeout: 1))
+        fixture.click()
+        app.buttons["Open as Kanban board"].click()
+        app.typeKey("k", modifierFlags: [.command])
+        XCTAssertFalse(search.waitForExistence(timeout: 1))
+    }
+
+    func testMoveCardRightMenuAndArrow() throws {
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10)); fixture.click()
+        app.buttons["Open as Kanban board"].click()
+        XCTAssertTrue(app.buttons["Next column"].waitForExistence(timeout: 5))
+        // Card 1-1 starts selected. The Card menu exposes the same Command-L action.
+        app.menuBars.menuBarItems["Card"].click()
+        app.menuItems["Move selected right"].click()
+        let byMenu = expectation(for: NSPredicate { _, _ in
+            guard let text = try? String(contentsOf: self.note, encoding: .utf8),
+                  let column = text.range(of: "## Column 2"), let card = text.range(of: "- [ ] Card 1-1\n") else { return false }
+            return card.lowerBound > column.lowerBound
+        }, evaluatedWith: nil)
+        wait(for: [byMenu], timeout: 8)
+        // The moved card is selected. Command-Right should now move it to Column 3.
+        app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [.command])
+        let byArrow = expectation(for: NSPredicate { _, _ in
+            guard let text = try? String(contentsOf: self.note, encoding: .utf8),
+                  let column = text.range(of: "## Column 3"), let card = text.range(of: "- [ ] Card 1-1\n") else { return false }
+            return card.lowerBound > column.lowerBound
+        }, evaluatedWith: nil)
+        wait(for: [byArrow], timeout: 8)
+    }
+
+    func testMoveCardUpShortcutStillMovesSelectedCard() throws {
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10)); fixture.click()
+        app.buttons["Open as Kanban board"].click()
+        app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
+        app.typeKey("k", modifierFlags: [.command])
+        XCTAssertFalse(app.textFields["Search commands, boards and views"].waitForExistence(timeout: 1))
+        let moved = expectation(for: NSPredicate { _, _ in
+            guard let text = try? String(contentsOf: self.note, encoding: .utf8) else { return false }
+            guard let second = text.range(of: "- [ ] Card 1-2\n"), let first = text.range(of: "- [ ] Card 1-1\n") else { return false }
+            return second.lowerBound < first.lowerBound
+        }, evaluatedWith: nil)
+        wait(for: [moved], timeout: 8)
+    }
+
+    func testRecentBoardRemovalKeepsSourceFile() throws {
+        let bytes = try Data(contentsOf: note)
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Board Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10)); fixture.click()
+        app.buttons["Open as Kanban board"].click()
+        let recent = app.buttons.matching(identifier: "recentBoard").firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 10), app.debugDescription)
+        recent.rightClick()
+        let remove = app.menuItems["Remove from Recents"].firstMatch
+        if remove.waitForExistence(timeout: 3) { remove.click() } else { app.buttons["Remove from Recents"].firstMatch.click() }
+        XCTAssertFalse(recent.waitForExistence(timeout: 2))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: note.path))
+        XCTAssertEqual(try Data(contentsOf: note), bytes)
+    }
+
+    func testStandaloneViewRenameAndRemoval() throws {
+        let bytes = try Data(contentsOf: note)
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Board Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10)); fixture.click()
+        app.buttons["Open as Kanban board"].click()
+
+        app.typeKey("p", modifierFlags: [.command, .shift])
+        let search = app.textFields["Search commands, boards and views"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.typeText("Focus Filter")
+        app.typeKey(.return, modifierFlags: [])
+        app.typeText("Alpha")
+        app.typeKey("p", modifierFlags: [.command, .shift])
+        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.typeText("Save Current Filter as a View")
+        app.typeKey(.return, modifierFlags: [])
+        let nameField = app.dialogs.textFields.firstMatch
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+        nameField.typeText("Alpha only")
+        app.dialogs.buttons["Save"].click()
+
+        let recent = app.buttons.matching(identifier: "recentBoard").firstMatch
+        if recent.waitForExistence(timeout: 3) {
+            recent.rightClick()
+            let removeRecent = app.menuItems["Remove from Recents"].firstMatch
+            if removeRecent.waitForExistence(timeout: 3) { removeRecent.click() } else { app.buttons["Remove from Recents"].firstMatch.click() }
+        }
+
+        let saved = app.buttons.matching(identifier: "standaloneView").firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 10), app.debugDescription)
+        saved.rightClick()
+        let rename = app.menuItems["Rename…"].firstMatch
+        if rename.waitForExistence(timeout: 3) { rename.click() } else { app.buttons["Rename…"].firstMatch.click() }
+        let renameField = app.dialogs.textFields.firstMatch
+        XCTAssertTrue(renameField.waitForExistence(timeout: 5))
+        renameField.typeKey("a", modifierFlags: .command)
+        renameField.typeText("Alpha renamed")
+        let renameButton = app.dialogs.buttons["Save"]
+        if renameButton.waitForExistence(timeout: 2) { renameButton.click() } else { app.buttons["Save"].firstMatch.click() }
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        saved.rightClick()
+        let remove = app.menuItems["Remove view"].firstMatch
+        if remove.waitForExistence(timeout: 3) { remove.click() } else { app.buttons["Remove view"].firstMatch.click() }
+        XCTAssertFalse(saved.waitForExistence(timeout: 2))
+        XCTAssertEqual(try Data(contentsOf: note), bytes)
+    }
+
+    func testRecentBoardLocateRecovery() throws {
+        let actual = root.appendingPathComponent("Actual Board.md")
+        let bytes = try Data(contentsOf: actual)
+        let recent = app.buttons.matching(identifier: "recentBoard").firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 10), app.debugDescription)
+        recent.rightClick()
+        let locate = app.menuItems["Locate…"].firstMatch
+        if locate.waitForExistence(timeout: 3) { locate.click() } else { app.buttons["Locate…"].firstMatch.click() }
+        let panel = app.dialogs.firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        app.typeText(actual.path)
+        app.typeKey(.return, modifierFlags: [])
+        app.typeKey(.return, modifierFlags: [])
+        let recovered = app.buttons.matching(identifier: "recentBoard").firstMatch
+        XCTAssertTrue(recovered.waitForExistence(timeout: 5))
+        recovered.click()
+        XCTAssertTrue(app.staticTexts["Actual Board"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(try Data(contentsOf: actual), bytes)
+    }
+
+    func testPaletteNavigationHonorsDirtyDraftGuard() throws {
+        openFixture()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.click(); editor.typeKey("a", modifierFlags: .command); editor.typeText("# Unsaved palette draft\n")
+        app.typeKey("p", modifierFlags: [.command, .shift])
+        let search = app.textFields["Search commands, boards and views"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5)); search.typeText("Backlog")
+        app.typeKey(.return, modifierFlags: [])
+        let keep = app.buttons["Keep editing"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 5)); keep.click()
+        XCTAssertTrue((editor.value as? String ?? "").contains("Unsaved palette draft"))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8).contains("Original body."), true)
+        app.buttons["Close"].firstMatch.click()
+        let discard = app.buttons["Discard draft"]
+        XCTAssertTrue(discard.waitForExistence(timeout: 5)); discard.click()
+    }
+
+    func testAddColumnOnEmptyBoardWritesOneHeading() throws {
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10)); fixture.click()
+        app.buttons["Open as Kanban board"].click()
+        let add = app.buttons["Add Column…"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5)); add.click()
+        let field = app.textFields["Column name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5)); field.typeText("Backlog")
+        app.buttons["Add Column"].click()
+        let written = expectation(for: NSPredicate { _, _ in
+            (try? String(contentsOf: self.note, encoding: .utf8))?.contains("## Backlog\n") == true
+        }, evaluatedWith: nil)
+        wait(for: [written], timeout: 8)
+    }
+
 
     func testWindowCloseKeepsDirtyDraftWhenCancelled() throws {
         openFixture()
@@ -153,11 +353,13 @@ final class CrowUITests: XCTestCase {
         app.typeKey("j", modifierFlags: [])
         app.typeKey("l", modifierFlags: [])
         app.typeKey(.return, modifierFlags: [])
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Card 2-2")).firstMatch.waitForExistence(timeout: 5))
-        app.buttons["Close"].firstMatch.click()
+        let editor = app.textFields["Card text"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "Card 2-2")
+        app.buttons["Cancel"].click()
         let next = app.buttons["Next column"]
         XCTAssertTrue(next.waitForExistence(timeout: 5))
-        for _ in 0..<4 { next.click() }
+        for _ in 0..<5 { next.click() }
         let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Card 6-1")).firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 5)); card.click()
         XCTAssertTrue(app.staticTexts["Kanban card"].waitForExistence(timeout: 5))

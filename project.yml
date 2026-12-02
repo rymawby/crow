@@ -25,7 +25,8 @@ targets:
         PRODUCT_NAME: Crow
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_ALLOWED: YES
+        CODE_SIGN_IDENTITY: '-'
         SWIFT_VERSION: '5.0'
   CrowUITests:
     type: bundle.ui-testing
@@ -40,7 +41,8 @@ targets:
         MACOSX_DEPLOYMENT_TARGET: '14.0'
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: CrowMac
-        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_ALLOWED: YES
+        CODE_SIGN_IDENTITY: '-'
         SWIFT_VERSION: '5.0'
 schemes:
   Crow:

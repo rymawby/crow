@@ -3,6 +3,7 @@ import AppKit
 import CrowCore
 import UniformTypeIdentifiers
 import Combine
+import Darwin
 
 enum CrowResources {
     static var bundle: Bundle {
@@ -56,6 +57,12 @@ struct ImportFailure: Identifiable, Sendable {
     @Published var error: String?
     @Published var workspaceError: String?
     @Published var search = ""
+    @Published var boardFilters: [String: String] = [:]
+    @Published var discoveredBoards: [DiscoveredBoard] = []
+    @Published var boardDiscoveryInProgress = false
+    @Published var boardDiscoveryDone = 0
+    @Published var boardDiscoveryTotal = 0
+    private var boardDiscoveryQueued = false
     @Published var loading = false
     @Published var importFailures: [ImportFailure] = []
     @Published var showingMove = false
@@ -408,6 +415,194 @@ struct ImportFailure: Identifiable, Sendable {
         }
     }
     func status(_ card: Card) -> Workflow { memberships[card.id]?.override ?? card.projection?.workflow ?? .triage }
+
+    // MARK: - Standalone boards
+
+    func boardFilter(for url: URL) -> String {
+        boardFilters[url.resolvingSymlinksInPath().standardizedFileURL.path] ?? ""
+    }
+    func setBoardFilter(_ text: String, for url: URL) {
+        boardFilters[url.resolvingSymlinksInPath().standardizedFileURL.path] = text
+    }
+    func removeRecentBoard(_ id: UUID) {
+        workspace.removeRecentBoard(id: id); persist()
+    }
+    func boardReference(for card: Card) -> BoardReference {
+        let member = member(id: card.id)
+        let bookmark = member?.bookmark ?? (try? card.url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)) ?? Data()
+        return BoardReference(bookmark: bookmark, path: card.url.resolvingSymlinksInPath().standardizedFileURL.path, name: card.projection?.title ?? card.url.lastPathComponent)
+    }
+    /// Records a successful standalone board opening, keeping the shared recent
+    /// list up to date without touching aggregate membership.
+    func recordBoardVisit(_ card: Card) {
+        workspace.recordRecentBoard(boardReference(for: card)); persist()
+    }
+    /// Loads a board that may not be a workspace member. Returns nil (and
+    /// surfaces a readable error) when the file is unavailable or unmarked.
+    @discardableResult func openBoard(url original: URL) async -> UUID? {
+        let url = original.resolvingSymlinksInPath().standardizedFileURL
+        if let existing = allCards.first(where: { FileRepository.sameFile($0.url, url) }) {
+            guard let snapshot = existing.snapshot, KanbanMarker.isBoard(markdown: snapshot.text) else {
+                error = "That file does not contain the Obsidian Kanban marker."; return nil
+            }
+            // External linked boards are refreshed on open so Recents and the
+            // palette do not resurrect a stale projection. Workspace members
+            // refresh through the main workspace pipeline.
+            if memberships[existing.id] == nil && !(editing && focused == existing.id && dirty) {
+                let access = existing.url.startAccessingSecurityScopedResource()
+                defer { if access { existing.url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let refreshed = try FileRepository.read(existing.url)
+                    guard KanbanMarker.isBoard(markdown: refreshed.text) else { throw BoardWriteError.notABoard }
+                    updateSnapshot(refreshed, for: existing)
+                } catch {
+                    self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    return nil
+                }
+            }
+            recordBoardVisit(linkedCards[existing.url.standardizedFileURL] ?? existing)
+            return existing.id
+        }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let snapshot = try FileRepository.read(url)
+            guard KanbanMarker.isBoard(markdown: snapshot.text) else { throw BoardWriteError.notABoard }
+            let bookmark = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+            let item = Membership(bookmark: bookmark, path: url.path)
+            let card = Card(id: item.id, url: url, snapshot: snapshot, projection: DocumentParser.parse(snapshot.text, filename: url.lastPathComponent), error: nil)
+            linkedMemberships[item.id] = item
+            linkedCards[url] = card
+            recordBoardVisit(card)
+            return card.id
+        } catch {
+            self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+    /// Creates an Obsidian Kanban file, or replaces an existing one only when
+    /// the caller confirmed that exact revision.
+    func createBoard(at url: URL, contents: String = KanbanMarker.newBoardContents, replacing expected: Data?) throws {
+        let target = url.standardizedFileURL
+        if FileManager.default.fileExists(atPath: target.path) {
+            guard let expected else { throw BoardWriteError.destinationExists }
+            do { _ = try FileRepository.save(contents, to: target, expected: expected) }
+            catch FileError.changed { throw BoardWriteError.changed }
+        } else {
+            let access = target.deletingLastPathComponent().startAccessingSecurityScopedResource()
+            defer { if access { target.deletingLastPathComponent().stopAccessingSecurityScopedResource() } }
+            let descriptor = Darwin.open(target.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
+            if descriptor < 0 {
+                if errno == EEXIST { throw BoardWriteError.destinationExists }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+            do {
+                try handle.write(contentsOf: Data(contents.utf8))
+                try handle.synchronize()
+                try handle.close()
+            } catch {
+                try? handle.close()
+                try? FileManager.default.removeItem(at: target)
+                throw error
+            }
+        }
+        discoveredBoards.removeAll { $0.url.standardizedFileURL == target }
+    }
+    @discardableResult func addColumn(boardID: UUID, title: String, expected: Data) -> Bool {
+        guard !editing, let source = card(id: boardID), let snapshot = source.snapshot,
+              snapshot.revision == expected, let member = member(id: boardID) else {
+            error = "The board changed. Reload it before adding a column."; if let card = card(id: boardID) { reloadLinked(card) }; return false
+        }
+        do {
+            let locks = try lockProvider.locks()
+            lockProviderError = nil
+            for lock in locks where !fixtureLocks.contains(where: { $0.path == lock.path }) { fixtureLocks.append(lock) }
+            guard lock(for: source) == nil else { error = "This board is locked. The column was not added."; return false }
+            let updated = try KanbanEditor.addColumn(markdown: snapshot.text, title: title)
+            var stale = false
+            let target = try URL(resolvingBookmarkData: member.bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+            guard target.standardizedFileURL == source.url.standardizedFileURL else { throw FileError.bookmarkUnavailable }
+            let access = target.startAccessingSecurityScopedResource(); defer { if access { target.stopAccessingSecurityScopedResource() } }
+            let saved = try FileRepository.save(updated, to: target, expected: expected)
+            updateSnapshot(saved, for: source)
+            return true
+        } catch FileError.changed {
+            error = "The board changed on disk. The column was not added; Crow will reload it."
+            reloadLinked(source); return false
+        } catch {
+            self.error = "The column was not added: \(error.localizedDescription)"
+            return false
+        }
+    }
+    /// Applies a named standalone filter and opens the associated board.
+    @discardableResult func openStandaloneView(_ view: StandaloneView) async -> UUID? {
+        guard FileManager.default.fileExists(atPath: view.board.path) else {
+            error = "The board for \(view.name) is unavailable. Locate it from the sidebar."
+            return nil
+        }
+        guard let id = await openBoard(url: view.board.url) else { return nil }
+        setBoardFilter(view.text, for: view.board.url)
+        return id
+    }
+    /// Indexes marker-bearing boards across vaults, individual members and
+    /// recent boards. Reads happen off the main actor and results arrive
+    /// incrementally so command search stays responsive.
+    func discoverBoards() async {
+        guard !boardDiscoveryInProgress else { boardDiscoveryQueued = true; return }
+        boardDiscoveryInProgress = true; boardDiscoveryDone = 0
+        var sources: [(URL, Data?)] = []
+        var seen = Set<String>()
+        func append(_ url: URL, bookmark: Data?) {
+            let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+            guard seen.insert(path).inserted else { return }
+            sources.append((URL(fileURLWithPath: path), bookmark))
+        }
+        for url in vaultURLs {
+            let owning = workspace.vaults.filter { url.path.hasPrefix(URL(fileURLWithPath: $0.path).standardizedFileURL.path + "/") }.max { $0.path.count < $1.path.count }
+            append(url, bookmark: owning?.bookmark)
+        }
+        for item in workspace.files { append(url(for: item), bookmark: item.bookmark) }
+        for recent in workspace.recentBoards { append(recent.reference.url, bookmark: recent.reference.bookmark) }
+        for card in allCards { append(card.url, bookmark: member(id: card.id)?.bookmark) }
+        boardDiscoveryTotal = sources.count
+        var found: [DiscoveredBoard] = []
+        for (url, bookmark) in sources {
+            defer { boardDiscoveryDone += 1 }
+            let root = bookmark.flatMap { (data: Data) -> URL? in
+                var stale = false
+                return try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+            }
+            let snapshot = await Task.detached { () -> FileSnapshot? in
+                let access = root?.startAccessingSecurityScopedResource() ?? false
+                defer { if access { root?.stopAccessingSecurityScopedResource() } }
+                return try? FileRepository.read(url)
+            }.value
+            guard let snapshot, KanbanMarker.isBoard(markdown: snapshot.text) else { continue }
+            let projection = DocumentParser.parse(snapshot.text, filename: url.lastPathComponent)
+            let name = projection.title.isEmpty ? url.deletingPathExtension().lastPathComponent : projection.title
+            let vaultRoot = workspace.vaults.map { URL(fileURLWithPath: $0.path).standardizedFileURL }.filter { url.path.hasPrefix($0.path + "/") }.max { $0.path.count < $1.path.count }
+            let parent = url.deletingLastPathComponent()
+            let detail: String
+            if let vaultRoot {
+                let relative = parent.path.replacingOccurrences(of: vaultRoot.path, with: "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                detail = relative.isEmpty ? vaultRoot.lastPathComponent : relative
+            } else {
+                detail = parent.path
+            }
+            found.append(DiscoveredBoard(url: url, name: name, detail: detail))
+            if found.count % 10 == 0 {
+                discoveredBoards = found.sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+            }
+        }
+        discoveredBoards = found.sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+        boardDiscoveryInProgress = false
+        if boardDiscoveryQueued {
+            boardDiscoveryQueued = false
+            await discoverBoards()
+        }
+    }
+
     func visible(_ card: Card) -> Bool {
         if let filter = workspace.filters.first(where: { $0.id.uuidString == view }) { return filter.matches(projection: card.projection, filename: card.url.lastPathComponent, status: status(card), isLocked: lock(for: card) != nil, isAvailable: card.snapshot != nil) && (search.isEmpty || matches(card, search)) }
         if let status = Workflow(rawValue: view.lowercased()), self.status(card) != status { return false }
@@ -655,10 +850,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WindowGroup { ContentView().environmentObject(store).frame(minWidth: 700, minHeight: 480).frame(idealWidth: 1280, idealHeight: 800).onAppear { appDelegate.store = store } }
             .commands {
                 CommandGroup(replacing: .newItem) { Button("Add Markdown files…") { store.add() }.keyboardShortcut("o") }
+                CommandGroup(after: .newItem) {
+                    Button("Command Palette…") { NotificationCenter.default.post(name: .crowPalette, object: nil) }
+                        .keyboardShortcut("p", modifiers: [.command, .shift])
+                }
                 CommandGroup(replacing: .saveItem) { Button("Save changes") { store.save() }.keyboardShortcut("s").disabled(!store.editing) }
                 CommandMenu("Card") {
                     Button("Open selected") { if let card = store.cards.first(where: { $0.id == store.selected }) { store.open(card) } }.keyboardShortcut(.return, modifiers: [])
                     Button("Move selected…") { store.promptMoveSelected() }.keyboardShortcut("m", modifiers: [.command, .shift]).disabled(store.selected == nil || store.focused != nil)
+                    Button("Move selected right") { NotificationCenter.default.post(name: .crowMoveRight, object: nil) }.keyboardShortcut("l", modifiers: [.command]).disabled(store.focused != nil)
                     Menu("Move selected to…") { ForEach(Workflow.allCases) { status in Button(status.label) { if let id = store.selected { store.move(id, to: status) } } }; Button("Use file status") { if let id = store.selected { store.move(id, to: nil) } } }
                     Button("Remove selected from board") { if let id = store.selected { store.remove(id) } }
                 }
@@ -669,20 +869,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct ContentView: View {
     @EnvironmentObject var store: CrowStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @FocusState private var searchFocused: Bool
     @FocusState private var boardFocused: Bool
     @FocusState private var cardFocus: UUID?
     @FocusState private var editorFocused: Bool
     @State private var rootBoard: UUID?
-    @State private var boardHistory: [UUID] = []
+    @State private var navigationHistory = NavigationHistory()
     @State private var selectedBoardItem: KanbanBoard.Item?
     @State private var editBoardItem: KanbanBoard.Item?
     @State private var boardItemDraft = ""
     @State private var boardItemRevision: Data?
     @State private var visibleBoardColumn = 0
     @State private var kanbanCursor = KanbanCursor()
+    @State private var kanbanSelectionValid = true
     @State private var cursorRequest = 0
     @State private var moveScrollRequest = 0
+    @State private var columnScrollRequest = 0
+    @FocusState private var focusedColumnHeader: Int?
+    @FocusState private var boardFilterFocused: Bool
     @State private var columnFrames: [Int: CGRect] = [:]
     @State private var kanbanViewportWidth: CGFloat = 0
     @State private var kanbanCardFrames: [KanbanVisualCard.Key: CGRect] = [:]
@@ -705,35 +910,66 @@ struct ContentView: View {
     @State private var filterAllTags = false
     @State private var filterLock = "Any"
     @State private var filterAvailability = "Any"
-    @State private var showingCommands = false
-    @State private var commandQuery = ""
-    @State private var pendingCommand: (() -> Void)?
-    @FocusState private var commandFocused: Bool
+    @State private var paletteOpen = false
+    @State private var paletteQuery = ""
+    @State private var paletteHighlight: String?
+    @State private var paletteScope = PaletteScope.all
+    @State private var paletteOriginResponder: NSResponder?
+    @State private var paletteOriginWasEditor = false
+    @FocusState private var paletteFocused: Bool
+    @State private var showingAddColumn = false
+    @State private var addColumnName = ""
+    @State private var addColumnError: String?
+    @State private var addColumnBoardID: UUID?
     private let refreshTimer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+    var errorPresented: Binding<Bool> {
+        Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })
+    }
     var body: some View {
         ZStack {
             HStack(spacing: 0) { sidebar; if let id = rootBoard, let card = store.card(id: id), let snapshot = card.snapshot { kanbanBoard(card, snapshot.text) } else { main } }
                 .blur(radius: store.focused == nil ? 0 : 5)
-                .disabled(store.focused != nil)
-                .accessibilityHidden(store.focused != nil)
+                .disabled(store.focused != nil || paletteOpen)
+                .accessibilityHidden(store.focused != nil || paletteOpen)
                 .focusable(rootBoard == nil).focused($boardFocused)
             if let id = store.focused, let card = store.card(id: id) {
                 detail(card).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+            }
+            if paletteOpen {
+                Color.black.opacity(0.32).ignoresSafeArea().onTapGesture { closePalette(restoreFocus: true) }
+                palettePanel.transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98))).zIndex(2)
+                PaletteKeyboard(onMove: { movePaletteHighlight($0) }, onActivate: { activatePaletteHighlight() }, onCancel: { closePalette(restoreFocus: true) })
+                    .frame(width: 0, height: 0)
             }
         }
         .background(CrowTheme.Palette.deepWater)
         .foregroundColor(CrowTheme.Palette.paper)
         .preferredColorScheme(.dark)
         .animation(store.focused == nil ? CrowTheme.Motion.dismiss(reduceMotion: reduceMotion) : CrowTheme.Motion.expand(reduceMotion: reduceMotion), value: store.focused)
-        .background(BoardKeyboard(store: store, rootBoardOpen: rootBoard != nil))
+        .background(BoardKeyboard(store: store, rootBoardOpen: rootBoard != nil, paletteOpen: paletteOpen))
         .background(WindowCloseProtection(store: store))
-        .onAppear { if let id = store.workspace.defaultBoardID { rootBoard = id } }
-        .onChange(of: store.workspace.defaultBoardID) { id in if let id { rootBoard = id; boardHistory = [] } }
+        .onAppear {
+            navigationHistory = NavigationHistory(initial: .view(store.view))
+            if let id = store.workspace.defaultBoardID { navigateToBoard(id) }
+        }
+        .onChange(of: store.workspace.defaultBoardID) { id in if let id { navigateToBoard(id) } }
         .onReceive(refreshTimer) { _ in store.poll() }
-        .onChange(of: store.view) { _ in rootBoard = nil; boardHistory = [] }
-        .onChange(of: rootBoard) { _ in kanbanFlight = nil; kanbanCursor = KanbanCursor(); cursorRequest += 1 }
+        .onChange(of: store.view) { newView in
+            rootBoard = nil
+            kanbanSelectionValid = true
+            navigationHistory.record(.view(newView))
+        }
+        .onChange(of: rootBoard) { _ in
+            kanbanFlight = nil; kanbanCursor = KanbanCursor(); kanbanSelectionValid = true; cursorRequest += 1
+        }
         .onChange(of: reduceMotion) { if $0 { kanbanFlight = nil } }
         .onChange(of: store.search) { _ in store.reconcileSelection() }
+        .onChange(of: paletteQuery) { _ in refreshPaletteHighlight(force: true) }
+        .onChange(of: paletteScope) { _ in refreshPaletteHighlight(force: true) }
+        .onChange(of: paletteRevision) { _ in refreshPaletteHighlight() }
+        .onChange(of: store.vaultIndexing) { indexing in
+            if paletteOpen && !indexing { Task { await store.discoverBoards() } }
+        }
         .onChange(of: store.focused) { id in
             if id == nil {
                 DispatchQueue.main.async {
@@ -750,37 +986,14 @@ struct ContentView: View {
             moveWorkspaceCard(direction)
         }
         .onReceive(NotificationCenter.default.publisher(for: .crowSearch)) { _ in searchFocused = true }
-        .onReceive(NotificationCenter.default.publisher(for: .crowCommands)) { _ in commandQuery = ""; showingCommands = true }
-        .alert("Crow", isPresented: Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
-        .sheet(isPresented: $showingCommands, onDismiss: {
-            let action = pendingCommand; pendingCommand = nil; action?()
-        }) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Search cards and commands").font(.title2)
-                TextField("Search", text: $commandQuery).focused($commandFocused)
-                ScrollView {
-                  LazyVStack(alignment: .leading, spacing: 10) {
-                    Text("Commands").font(.caption).foregroundColor(.secondary)
-                        commandButton("Add Markdown files…") { store.add() }
-                        commandButton("All work") { store.switchView("All work") }
-                        commandButton("Backlog") { store.switchView("Backlog") }
-                        commandButton("Triage") { store.switchView("Triage") }
-                        commandButton("Work") { store.switchView("Work") }
-                        commandButton("Save filter…") { showingFilter = true }
-                        if store.selected != nil { commandButton("Move selected card…") { store.promptMoveSelected() } }
-                    Text("Cards").font(.caption).foregroundColor(.secondary)
-                        ForEach(store.cards.filter { card in
-                            commandQuery.isEmpty || (card.projection?.title ?? card.url.lastPathComponent).localizedCaseInsensitiveContains(commandQuery) || (card.projection?.preview ?? "").localizedCaseInsensitiveContains(commandQuery)
-                        }) { card in
-                            Button { pendingCommand = { store.open(card) }; showingCommands = false } label: {
-                                VStack(alignment: .leading) { Text(card.projection?.title ?? card.url.lastPathComponent); Text(card.url.path).font(.caption).foregroundColor(.secondary).lineLimit(1) }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                  }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Button("Cancel") { showingCommands = false }.keyboardShortcut(.cancelAction)
-            }.padding(20).frame(width: 520, height: 460).onAppear { commandFocused = true }
+        .onReceive(NotificationCenter.default.publisher(for: .crowPalette)) { _ in togglePalette() }
+        .onReceive(NotificationCenter.default.publisher(for: .crowMoveRight)) { _ in
+            let responder = NSApp.keyWindow?.firstResponder
+            guard !(responder is NSTextView) && !(responder is NSTextField) else { return }
+            if rootBoard != nil { NotificationCenter.default.post(name: .crowKanbanKey, object: "moveRight") }
+            else { moveWorkspaceCard("moveRight") }
         }
+        .alert("Crow", isPresented: errorPresented) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
         .sheet(isPresented: $store.showingMove) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Move card to…").font(.title2)
@@ -794,58 +1007,685 @@ struct ContentView: View {
                 Button("Cancel") { store.showingMove = false }.keyboardShortcut(.cancelAction)
             }.padding(24).frame(width: 400)
         }
-        .sheet(isPresented: $showingFilter) {
+        .sheet(isPresented: $showingFilter) { filterSheet }
+        .sheet(isPresented: $showingAddColumn, onDismiss: { restoreBoardFocus() }) {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Save filter").font(.title2); TextField("Name", text: $filterName); TextField("Title or preview", text: $store.search)
-                TextField("Projects, comma separated (or No project)", text: $filterProjects)
-                TextField("Sources, comma separated", text: $filterSources)
-                TextField("Tags, comma separated", text: $filterTags)
-                Toggle("Has all tags (otherwise has any)", isOn: $filterAllTags)
-                TextField("Statuses: triage, backlog, work, done, archive", text: $filterStatuses)
-                Picker("Lock", selection: $filterLock) { Text("Any").tag("Any"); Text("Locked").tag("Locked"); Text("Unlocked").tag("Unlocked") }
-                Picker("File", selection: $filterAvailability) { Text("Any").tag("Any"); Text("Available").tag("Available"); Text("Unavailable").tag("Unavailable") }
-                HStack { Button("Cancel") { showingFilter = false }; Spacer(); Button("Save") {
-                    var filter = SavedFilter(name: filterName, text: store.search)
-                    filter.parentView = store.workspace.filters.first(where: { $0.id.uuidString == store.view })?.parentView ?? store.view
-                    filter.projects = commaValues(filterProjects); filter.sources = commaValues(filterSources); filter.tags = commaValues(filterTags)
-                    filter.statuses = commaValues(filterStatuses).compactMap { Workflow(rawValue: $0.lowercased()) }
-                    filter.requireAllTags = filterAllTags; filter.locked = filterLock == "Any" ? nil : filterLock == "Locked"
-                    filter.available = filterAvailability == "Any" ? nil : filterAvailability == "Available"
-                    store.workspace.filters.append(filter); store.persist(); store.search = ""; store.switchView(filter.id.uuidString); showingFilter = false
-                }.disabled(filterName.isEmpty || commaValues(filterStatuses).contains { Workflow(rawValue: $0.lowercased()) == nil }) }
-            }.padding(24).frame(width: 360)
-        }
-    }
-    @ViewBuilder func commandButton(_ title: String, action: @escaping () -> Void) -> some View {
-        if commandQuery.isEmpty || title.localizedCaseInsensitiveContains(commandQuery) {
-            Button(title) { pendingCommand = action; showingCommands = false }
+                Text("Add Column…").font(.title2)
+                TextField("Column name", text: $addColumnName)
+                if let addColumnError { Text(addColumnError).font(.caption).foregroundColor(CrowTheme.Palette.amber) }
+                HStack {
+                    Button("Cancel") { showingAddColumn = false; addColumnError = nil }.keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button("Add Column") { commitAddColumn() }.keyboardShortcut(.defaultAction)
+                        .disabled(addColumnName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }.padding(24).frame(width: 380)
         }
     }
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack { Image(nsImage: NSImage(contentsOf: CrowResources.bundle.url(forResource: "CrowMark", withExtension: "png")!)!).resizable().renderingMode(.template).scaledToFit().frame(width: 24, height: 24); Text("Crow").font(.title2.bold()) }.padding(.bottom, 20)
             ForEach(["All work", "Backlog", "Triage", "Work"], id: \.self) { name in sidebarButton(name, id: name) }
-            Text("Saved views").font(.caption).foregroundColor(CrowTheme.Palette.secondary).padding(.top, 20)
-            ScrollView { LazyVStack(spacing: 8) { ForEach(store.workspace.filters) { filter in sidebarButton(filter.name, id: filter.id.uuidString).contextMenu {
-                Button("Rename…") { renameFilter(filter) }
-                Button("Remove filter") { store.workspace.filters.removeAll { $0.id == filter.id }; if store.view == filter.id.uuidString { store.switchView("All work") }; store.persist() }
-            } } } }.frame(maxHeight: .infinity, alignment: .top)
-            Spacer(); Text("Local Markdown").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    Text("Recent Boards").font(.caption).foregroundColor(CrowTheme.Palette.secondary).padding(.top, 12)
+                    if store.workspace.recentBoards.isEmpty { Text("Boards you open appear here.").font(.caption).foregroundColor(CrowTheme.Palette.secondary) }
+                    ForEach(store.workspace.recentBoards) { recent in
+                        let available = FileManager.default.fileExists(atPath: recent.path)
+                        Button { openRecentBoard(recent) } label: {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(recent.name).lineLimit(1)
+                                if !available { Text("Unavailable · Locate from the context menu").font(.caption2).foregroundColor(CrowTheme.Palette.amber).lineLimit(2) }
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(7).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("recentBoard").contextMenu {
+                            if !available { Button("Locate…") { locateRecentBoard(recent) } }
+                            Button("Remove from Recents") { store.removeRecentBoard(recent.id) }
+                        }
+                    }
+                    Text("Saved views").font(.caption).foregroundColor(CrowTheme.Palette.secondary).padding(.top, 12)
+                    ForEach(store.workspace.filters) { filter in sidebarButton(filter.name, id: filter.id.uuidString).contextMenu {
+                        Button("Rename…") { renameFilter(filter) }
+                        Button("Remove filter") { store.workspace.filters.removeAll { $0.id == filter.id }; if store.view == filter.id.uuidString { store.switchView("All work") }; store.persist() }
+                    } }
+                    Text("Board views").font(.caption).foregroundColor(CrowTheme.Palette.secondary).padding(.top, 12)
+                    if store.workspace.standaloneViews.isEmpty { Text("Save a board filter as a view from the palette.").font(.caption).foregroundColor(CrowTheme.Palette.secondary) }
+                    ForEach(store.workspace.standaloneViews) { view in
+                        let available = FileManager.default.fileExists(atPath: view.board.path)
+                        Button { openStandaloneViewDestination(view) } label: {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(view.name).lineLimit(1)
+                                Text(available ? view.board.name : "Board unavailable").font(.caption2).foregroundColor(available ? CrowTheme.Palette.secondary : CrowTheme.Palette.amber).lineLimit(1)
+                            }.frame(maxWidth: .infinity, alignment: .leading).padding(7).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("standaloneView").contextMenu {
+                            Button("Rename…") { renameStandaloneView(view) }
+                            Button("Remove view") { removeStandaloneView(view) }
+                            if !available { Button("Locate board…") { locateStandaloneViewBoard(view) } }
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: .infinity, alignment: .top)
+            Text("Local Markdown").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
         }.padding(16).frame(width: CrowTheme.Layout.sidebarWidth).frame(maxHeight: .infinity, alignment: .top).background(.black.opacity(0.17))
     }
+    var filterSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Save filter").font(.title2)
+            TextField("Name", text: $filterName)
+            TextField("Title or preview", text: $store.search)
+            TextField("Projects, comma separated (or No project)", text: $filterProjects)
+            TextField("Sources, comma separated", text: $filterSources)
+            TextField("Tags, comma separated", text: $filterTags)
+            Toggle("Has all tags (otherwise has any)", isOn: $filterAllTags)
+            TextField("Statuses: triage, backlog, work, done, archive", text: $filterStatuses)
+            Picker("Lock", selection: $filterLock) { Text("Any").tag("Any"); Text("Locked").tag("Locked"); Text("Unlocked").tag("Unlocked") }
+            Picker("File", selection: $filterAvailability) { Text("Any").tag("Any"); Text("Available").tag("Available"); Text("Unavailable").tag("Unavailable") }
+            HStack { Button("Cancel") { showingFilter = false }; Spacer(); Button("Save") { saveFilterFromSheet() }.disabled(filterName.isEmpty || filterStatusesInvalid) }
+        }.padding(24).frame(width: 360)
+    }
     func commaValues(_ value: String) -> [String] { value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+    var filterStatusesInvalid: Bool { commaValues(filterStatuses).contains { Workflow(rawValue: $0.lowercased()) == nil } }
+    func saveFilterFromSheet() {
+        var filter = SavedFilter(name: filterName, text: store.search)
+        filter.parentView = store.workspace.filters.first(where: { $0.id.uuidString == store.view })?.parentView ?? store.view
+        filter.projects = commaValues(filterProjects); filter.sources = commaValues(filterSources); filter.tags = commaValues(filterTags)
+        filter.statuses = commaValues(filterStatuses).compactMap { Workflow(rawValue: $0.lowercased()) }
+        filter.requireAllTags = filterAllTags
+        filter.locked = filterLock == "Any" ? nil : filterLock == "Locked"
+        filter.available = filterAvailability == "Any" ? nil : filterAvailability == "Available"
+        store.workspace.filters.append(filter); store.persist(); store.search = ""; store.switchView(filter.id.uuidString); showingFilter = false
+    }
     func moveButton(_ label: String, status: Workflow, key: KeyEquivalent) -> some View {
         Button(label) { if let id = store.selected { store.move(id, to: status) }; store.showingMove = false }.keyboardShortcut(key, modifiers: [])
     }
     func renameFilter(_ filter: SavedFilter) {
         let alert = NSAlert(); alert.messageText = "Rename filter"; let field = NSTextField(string: filter.name); field.frame.size.width = 240; alert.accessoryView = field
+        alert.window.initialFirstResponder = field
         alert.addButton(withTitle: "Rename"); alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn, !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let index = store.workspace.filters.firstIndex(where: { $0.id == filter.id }) else { return }
         store.workspace.filters[index].name = field.stringValue; store.persist()
     }
     func sidebarButton(_ name: String, id: String) -> some View {
-        Button { withAnimation(CrowTheme.Motion.expand(reduceMotion: reduceMotion)) { store.switchView(id); rootBoard = nil; boardHistory = [] } } label: { HStack { Text(name); Spacer() }.padding(9).background(store.view == id ? Color.white.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 8)) }.buttonStyle(.plain)
+        Button { _ = navigateToView(id) } label: { HStack { Text(name); Spacer() }.padding(9).background(store.view == id && rootBoard == nil ? Color.white.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 8)) }.buttonStyle(.plain)
     }
+
+    // MARK: - Navigation
+
+    var activeBoardCard: Card? {
+        guard let id = rootBoard, let card = store.card(id: id), card.snapshot != nil else { return nil }
+        return card
+    }
+    var activeFilterText: String {
+        if let card = activeBoardCard { return store.boardFilter(for: card.url) }
+        return store.search
+    }
+    var activeBoardColumns: [KanbanBoard.Column] {
+        if let card = activeBoardCard, let snapshot = card.snapshot { return KanbanBoard(markdown: snapshot.text).columns }
+        return []
+    }
+    var aggregateColumns: [Workflow] {
+        Workflow.allCases.filter { store.view == "All work" || store.workspace.filters.contains(where: { $0.id.uuidString == store.view }) || $0.rawValue == store.view.lowercased() }
+    }
+    var canGoBack: Bool {
+        var copy = navigationHistory
+        return copy.back(where: destinationAvailable) != nil
+    }
+    func destinationAvailable(_ destination: CrowDestination) -> Bool {
+        switch destination {
+        case .board(let id):
+            guard let card = store.card(id: id) else { return false }
+            return FileManager.default.fileExists(atPath: card.url.path)
+        case .view(let id):
+            if ["All work", "Backlog", "Triage", "Work"].contains(id) { return true }
+            if store.workspace.filters.contains(where: { $0.id.uuidString == id }) { return true }
+            if id.hasPrefix("standalone:"), let view = standaloneView(id: id) {
+                return FileManager.default.fileExists(atPath: view.board.path)
+            }
+            return false
+        }
+    }
+    func standaloneView(id: String) -> StandaloneView? {
+        guard id.hasPrefix("standalone:") else { return nil }
+        let raw = String(id.dropFirst("standalone:".count))
+        return store.workspace.standaloneViews.first { $0.id.uuidString == raw }
+    }
+    func navigateToView(_ id: String, record: Bool = true) -> Bool {
+        if store.focused != nil && !store.close() {
+            if store.editing { DispatchQueue.main.async { editorFocused = true } }
+            return false
+        }
+        withAnimation(CrowTheme.Motion.expand(reduceMotion: reduceMotion)) { store.switchView(id) }
+        rootBoard = nil
+        if record { navigationHistory.record(.view(id)) }
+        return true
+    }
+    @discardableResult func navigateToBoard(_ id: UUID, record: Bool = true, as destination: CrowDestination? = nil) -> Bool {
+        guard let card = store.card(id: id), card.snapshot != nil else {
+            store.error = "That board is unavailable."; restoreBoardFocus(); return false
+        }
+        if store.focused != nil && !store.close() {
+            if store.editing { DispatchQueue.main.async { editorFocused = true } }
+            return false
+        }
+        store.recordBoardVisit(card)
+        withAnimation(CrowTheme.Motion.expand(reduceMotion: reduceMotion)) { rootBoard = id }
+        visibleBoardColumn = 0
+        if record { navigationHistory.record(destination ?? .board(id)) }
+        return true
+    }
+    func applyDestination(_ destination: CrowDestination) {
+        switch destination {
+        case .board(let id): _ = navigateToBoard(id, record: false)
+        case .view(let id):
+            if id.hasPrefix("standalone:"), let view = standaloneView(id: id) {
+                openStandaloneViewDestination(view, record: false)
+            } else {
+                _ = navigateToView(id, record: false)
+            }
+        }
+    }
+    @discardableResult func goBack() -> Bool {
+        guard canGoBack else {
+            store.announce("There is nowhere to go back to."); return false
+        }
+        guard store.focused == nil || store.close() else {
+            if store.editing { DispatchQueue.main.async { editorFocused = true } }
+            return false
+        }
+        guard let target = navigationHistory.back(where: destinationAvailable) else {
+            store.announce("There is nowhere to go back to."); return false
+        }
+        applyDestination(target)
+        return true
+    }
+    func openRecentBoard(_ recent: RecentBoard) {
+        guard FileManager.default.fileExists(atPath: recent.path) else {
+            store.error = "\(recent.name) is unavailable. Use Locate… in Recent Boards to find it."
+            return
+        }
+        guard store.focused == nil || store.close() else {
+            if store.editing { DispatchQueue.main.async { editorFocused = true } }
+            return
+        }
+        Task { @MainActor in
+            guard let id = await store.openBoard(url: recent.reference.url) else { restoreBoardFocus(); return }
+            _ = navigateToBoard(id)
+        }
+    }
+    func openDiscoveredBoard(_ board: DiscoveredBoard) {
+        guard store.focused == nil || store.close() else {
+            if store.editing { DispatchQueue.main.async { editorFocused = true } }
+            return
+        }
+        Task { @MainActor in
+            guard let id = await store.openBoard(url: board.url) else { restoreBoardFocus(); return }
+            _ = navigateToBoard(id)
+        }
+    }
+    func openStandaloneViewDestination(_ view: StandaloneView, record: Bool = true) {
+        guard FileManager.default.fileExists(atPath: view.board.path) else {
+            store.error = "The board for \(view.name) is unavailable. Locate it from the sidebar."
+            return
+        }
+        if store.focused != nil && !store.close() {
+            if store.editing { DispatchQueue.main.async { editorFocused = true } }
+            return
+        }
+        Task { @MainActor in
+            guard let id = await store.openStandaloneView(view) else { restoreBoardFocus(); return }
+            _ = navigateToBoard(id, record: record, as: .view("standalone:\(view.id.uuidString)"))
+            if let snapshot = store.card(id: id)?.snapshot {
+                let board = KanbanBoard(markdown: snapshot.text)
+                reconcileBoardSelection(board: board, display: board.filtered(view.text))
+            }
+        }
+    }
+
+    // MARK: - Palette
+
+    var paletteCommandContext: PaletteCommandContext {
+        PaletteCommandContext(activeBoard: activeBoardCard != nil, filterText: activeFilterText, loading: store.loading, workspaceError: store.workspaceError, canGoBack: canGoBack, columnCount: activeBoardCard == nil ? aggregateColumns.count : activeBoardColumns.count, editing: store.editing)
+    }
+    var paletteCandidates: [PaletteCandidate] {
+        let queryEmpty = paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var candidates: [PaletteCandidate] = []
+        var order = 0
+        func append(_ candidate: PaletteCandidate) { candidates.append(candidate); order += 1 }
+        switch paletteScope {
+        case .columns:
+            if let card = activeBoardCard, let snapshot = card.snapshot {
+                for (index, column) in KanbanBoard(markdown: snapshot.text).columns.enumerated() {
+                    append(PaletteCandidate(id: "column:\(card.id.uuidString):\(column.id)", title: column.title, kind: .column, detail: "Column \(index + 1)", sourceOrder: order))
+                }
+            } else {
+                for (index, status) in aggregateColumns.enumerated() {
+                    append(PaletteCandidate(id: "column:workflow:\(status.rawValue)", title: status.label, kind: .column, detail: "Column \(index + 1)", sourceOrder: order))
+                }
+            }
+        case .boards:
+            appendBoards(to: &candidates, order: &order, recents: store.workspace.recentBoards, includeDiscovered: true)
+        case .all:
+            if queryEmpty {
+                for candidate in PaletteCatalog.commands(paletteCommandContext, emptyQueryOnly: true, startingOrder: order).filter(\.enabled) { append(candidate) }
+                appendBoards(to: &candidates, order: &order, recents: Array(store.workspace.recentBoards.prefix(5)), includeDiscovered: false)
+            } else {
+                for candidate in PaletteCatalog.commands(paletteCommandContext, emptyQueryOnly: false, startingOrder: order) { append(candidate) }
+                appendBoards(to: &candidates, order: &order, recents: store.workspace.recentBoards, includeDiscovered: true)
+                let builtIns = ["All work", "Backlog", "Triage", "Work"]
+                for name in builtIns {
+                    append(PaletteCandidate(id: "view:\(name)", title: name, kind: .view, detail: "Sidebar", sourceOrder: order))
+                }
+                for filter in store.workspace.filters {
+                    append(PaletteCandidate(id: "view:\(filter.id.uuidString)", title: filter.name, kind: .view, detail: filter.parentView, sourceOrder: order))
+                }
+                for view in store.workspace.standaloneViews {
+                    let available = FileManager.default.fileExists(atPath: view.board.path)
+                    append(PaletteCandidate(id: "view:standalone:\(view.id.uuidString)", title: view.name, kind: .view, detail: view.board.name, enabled: available, disabledReason: available ? nil : "Board unavailable. Locate it from the sidebar.", sourceOrder: order))
+                }
+                if let card = activeBoardCard, let snapshot = card.snapshot {
+                    for (index, column) in KanbanBoard(markdown: snapshot.text).columns.enumerated() {
+                        append(PaletteCandidate(id: "column:\(card.id.uuidString):\(column.id)", title: column.title, kind: .column, detail: "Column \(index + 1)", sourceOrder: order))
+                    }
+                } else {
+                    for (index, status) in aggregateColumns.enumerated() {
+                        append(PaletteCandidate(id: "column:workflow:\(status.rawValue)", title: status.label, kind: .column, detail: "Column \(index + 1)", sourceOrder: order))
+                    }
+                }
+            }
+        }
+        return PaletteSearch.distinguished(candidates)
+    }
+    func appendBoards(to candidates: inout [PaletteCandidate], order: inout Int, recents: [RecentBoard], includeDiscovered: Bool) {
+        var seenPaths = Set<String>()
+        if includeDiscovered {
+            for board in store.discoveredBoards {
+                let path = board.url.resolvingSymlinksInPath().standardizedFileURL.path
+                guard seenPaths.insert(path).inserted else { continue }
+                candidates.append(PaletteCandidate(id: "board:\(path)", title: board.name, kind: .board, detail: board.detail, sourceOrder: order)); order += 1
+            }
+        }
+        for recent in recents {
+            let path = URL(fileURLWithPath: recent.path).standardizedFileURL.path
+            guard seenPaths.insert(path).inserted else { continue }
+            let available = FileManager.default.fileExists(atPath: recent.path)
+            let detail = URL(fileURLWithPath: recent.path).deletingLastPathComponent().path
+            candidates.append(PaletteCandidate(id: "board:\(path)", title: recent.name, kind: .board, detail: detail, enabled: available, disabledReason: available ? nil : "File unavailable. Use Locate… in Recent Boards.", sourceOrder: order)); order += 1
+        }
+    }
+    var paletteItems: [PaletteItem] { PaletteSearch.rank(paletteCandidates, query: paletteQuery) }
+    var paletteListHeight: CGFloat { min(max(CGFloat(paletteItems.count) * 56 + 12, 56), 380) }
+    var paletteRevision: String { paletteItems.map { "\($0.id)|\($0.enabled)|\($0.title)|\($0.detail ?? "")" }.joined(separator: "\u{1F}") }
+    var highlightedPaletteItem: PaletteItem? { paletteHighlight.flatMap { id in paletteItems.first { $0.id == id } } }
+    func togglePalette() { paletteOpen ? closePalette(restoreFocus: true) : openPalette() }
+    func openPalette() {
+        guard !paletteOpen else { return }
+        NotificationCenter.default.post(name: .crowDismissLeaderKey, object: nil)
+        paletteOriginResponder = NSApp.keyWindow?.firstResponder
+        paletteOriginWasEditor = editorFocused
+        paletteQuery = ""; paletteScope = .all; paletteHighlight = nil; paletteOpen = true
+        DispatchQueue.main.async {
+            paletteFocused = true
+            refreshPaletteHighlight(force: true)
+        }
+        if !store.boardDiscoveryInProgress {
+            Task { await store.discoverBoards() }
+        }
+    }
+    func closePalette(restoreFocus: Bool) {
+        guard paletteOpen else { return }
+        paletteOpen = false; paletteQuery = ""; paletteHighlight = nil; paletteScope = .all
+        guard restoreFocus else { paletteOriginResponder = nil; return }
+        let responder = paletteOriginResponder
+        let wasEditor = paletteOriginWasEditor
+        paletteOriginResponder = nil
+        DispatchQueue.main.async {
+            if let responder, responder is NSTextView || responder is NSTextField,
+               let window = NSApp.keyWindow, window.makeFirstResponder(responder) {
+                if wasEditor { editorFocused = true }
+                return
+            }
+            if wasEditor, store.editing { editorFocused = true; return }
+            restoreBoardFocus()
+        }
+    }
+    func restoreBoardFocus() {
+        DispatchQueue.main.async {
+            if rootBoard == nil {
+                boardFocused = true
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            } else {
+                focusedColumnHeader = kanbanCursor.column
+            }
+        }
+    }
+    func refreshPaletteHighlight(force: Bool = false, items: [PaletteItem]? = nil) {
+        guard paletteOpen else { return }
+        let list = items ?? paletteItems
+        if force { paletteHighlight = PaletteSearch.firstEnabled(in: list); return }
+        guard let current = paletteHighlight else { return }
+        if list.contains(where: { $0.id == current && $0.enabled }) { return }
+        paletteHighlight = PaletteSearch.firstEnabled(in: list)
+    }
+    func movePaletteHighlight(_ direction: Int) {
+        paletteHighlight = PaletteSearch.nextEnabled(in: paletteItems, from: paletteHighlight, direction: direction)
+    }
+    func activatePaletteHighlight() {
+        guard let id = paletteHighlight else { return }
+        activatePaletteItem(id)
+    }
+    func activatePaletteItem(_ id: String) {
+        guard let item = paletteItems.first(where: { $0.id == id }) else {
+            store.announce("That result is no longer available. Choose again."); paletteHighlight = nil; return
+        }
+        guard item.enabled else { store.announce(item.disabledReason ?? "That result is unavailable."); return }
+        if id.hasPrefix("command:") {
+            guard let command = PaletteCommand(rawValue: String(id.dropFirst("command:".count))) else { return }
+            runPaletteCommand(command)
+        } else if id.hasPrefix("board:") {
+            let path = String(id.dropFirst("board:".count))
+            guard FileManager.default.fileExists(atPath: path) else {
+                store.announce("That board is no longer available. Choose another result.")
+                paletteHighlight = nil; Task { await store.discoverBoards() }; return
+            }
+            closePalette(restoreFocus: false)
+            Task { @MainActor in
+                guard store.focused == nil || store.close() else {
+                    if store.editing { editorFocused = true }
+                    restoreBoardFocus(); return
+                }
+                guard let boardID = await store.openBoard(url: URL(fileURLWithPath: path)) else { restoreBoardFocus(); return }
+                _ = navigateToBoard(boardID)
+            }
+        } else if id.hasPrefix("view:standalone:") {
+            let raw = String(id.dropFirst("view:standalone:".count))
+            guard let view = store.workspace.standaloneViews.first(where: { $0.id.uuidString == raw }) else {
+                store.announce("That saved view was removed. Choose again."); paletteHighlight = nil; return
+            }
+            guard FileManager.default.fileExists(atPath: view.board.path) else {
+                store.announce("The board for that view is unavailable. Locate it from the sidebar."); paletteHighlight = nil; return
+            }
+            closePalette(restoreFocus: false)
+            openStandaloneViewDestination(view)
+        } else if id.hasPrefix("view:") {
+            let viewID = String(id.dropFirst("view:".count))
+            closePalette(restoreFocus: false)
+            _ = navigateToView(viewID)
+        } else if id.hasPrefix("column:") {
+            let payload = String(id.dropFirst("column:".count))
+            guard columnTargetAvailable(payload) else {
+                store.announce("That column is no longer available. Choose again."); paletteHighlight = nil; return
+            }
+            closePalette(restoreFocus: false)
+            jumpToColumn(payload)
+        }
+    }
+    func columnTargetAvailable(_ payload: String) -> Bool {
+        if let status = payload.split(separator: ":").last.flatMap({ Workflow(rawValue: String($0)) }) {
+            return aggregateColumns.contains(status)
+        }
+        let parts = payload.split(separator: ":")
+        guard parts.count == 2, let columnID = Int(parts[1]), let card = activeBoardCard, let snapshot = card.snapshot else { return false }
+        return KanbanBoard(markdown: snapshot.text).columns.contains { $0.id == columnID }
+    }
+    func runPaletteCommand(_ command: PaletteCommand) {
+        switch command {
+        case .createBoard:
+            closePalette(restoreFocus: false); createNewBoard()
+        case .openExistingBoard:
+            paletteScope = .boards; paletteQuery = ""; refreshPaletteHighlight(force: true)
+            if !store.boardDiscoveryInProgress { Task { await store.discoverBoards() } }
+        case .addMarkdownFiles:
+            closePalette(restoreFocus: false); store.add(); restoreBoardFocus()
+        case .focusFilter:
+            focusActiveFilter()
+        case .clearFilter:
+            clearActiveFilter(); closePalette(restoreFocus: true)
+        case .saveFilterView:
+            closePalette(restoreFocus: false); saveCurrentFilterAsView()
+        case .addColumn:
+            closePalette(restoreFocus: false); beginAddColumn()
+        case .jumpToColumn:
+            paletteScope = .columns; paletteQuery = ""; refreshPaletteHighlight(force: true)
+        case .goBack:
+            closePalette(restoreFocus: false); _ = goBack()
+        }
+    }
+    func focusActiveFilter() {
+        if store.focused != nil && !store.close() {
+            if store.editing { DispatchQueue.main.async { editorFocused = true } }
+            restoreBoardFocus(); return
+        }
+        closePalette(restoreFocus: false)
+        if activeBoardCard != nil { boardFilterFocused = true } else { searchFocused = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
+    }
+    func clearActiveFilter() {
+        if let card = activeBoardCard { store.setBoardFilter("", for: card.url) }
+        else { store.search = ""; store.reconcileSelection() }
+    }
+    func saveCurrentFilterAsView() {
+        if let card = activeBoardCard {
+            let text = store.boardFilter(for: card.url)
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                store.error = "Type a board filter before saving it as a view."; return
+            }
+            guard let name = promptForName(title: "Save Filter as a View", message: "The saved view stays in Crow's local workspace data and does not change the board file.", initial: "") else { restoreBoardFocus(); return }
+            store.workspace.standaloneViews.append(StandaloneView(name: name, text: text, board: store.boardReference(for: card)))
+            store.persist(); store.announce("Saved view \(name).")
+        } else {
+            showingFilter = true
+        }
+    }
+    func promptForName(title: String, message: String, initial: String) -> String? {
+        let alert = NSAlert(); alert.messageText = title; alert.informativeText = message
+        let field = NSTextField(string: initial); field.frame.size.width = 260; alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { store.error = "Enter a name for the view."; return nil }
+        return name
+    }
+    func renameStandaloneView(_ view: StandaloneView) {
+        guard let name = promptForName(title: "Rename view", message: "", initial: view.name), let index = store.workspace.standaloneViews.firstIndex(where: { $0.id == view.id }) else { return }
+        store.workspace.standaloneViews[index].name = name; store.persist()
+    }
+    func removeStandaloneView(_ view: StandaloneView) {
+        store.workspace.standaloneViews.removeAll { $0.id == view.id }; store.persist()
+    }
+    func locateStandaloneViewBoard(_ view: StandaloneView) {
+        guard let reference = chooseBoardReference() else { return }
+        guard let index = store.workspace.standaloneViews.firstIndex(where: { $0.id == view.id }) else { return }
+        store.workspace.standaloneViews[index].board = reference; store.persist(); Task { await store.discoverBoards() }
+    }
+    func locateRecentBoard(_ recent: RecentBoard) {
+        guard let chosen = chooseBoardReference() else { return }
+        guard let index = store.workspace.recentBoards.firstIndex(where: { $0.id == recent.id }) else { return }
+        var reference = chosen; reference.id = recent.id
+        store.workspace.recentBoards[index].reference = reference
+        for viewIndex in store.workspace.standaloneViews.indices where store.workspace.standaloneViews[viewIndex].board.path == recent.path {
+            store.workspace.standaloneViews[viewIndex].board = reference
+        }
+        store.persist(); Task { await store.discoverBoards() }
+    }
+    func chooseBoardReference() -> BoardReference? {
+        let panel = NSOpenPanel(); panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]; panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false; panel.prompt = "Locate Board"
+        guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath() else { return nil }
+        do {
+            let snapshot = try FileRepository.read(url)
+            guard KanbanMarker.isBoard(markdown: snapshot.text) else { throw BoardWriteError.notABoard }
+            let projection = DocumentParser.parse(snapshot.text, filename: url.lastPathComponent)
+            let bookmark = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+            return BoardReference(bookmark: bookmark, path: url.standardizedFileURL.path, name: projection.title)
+        } catch {
+            store.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            return nil
+        }
+    }
+    func createNewBoard() {
+        let panel = NSSavePanel(); panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.canCreateDirectories = true; panel.nameFieldStringValue = "Untitled Kanban.md"; panel.prompt = "Create"
+        guard panel.runModal() == .OK, let url = panel.url?.standardizedFileURL else { restoreBoardFocus(); return }
+        var expected: Data?
+        if FileManager.default.fileExists(atPath: url.path) {
+            do { expected = try FileRepository.read(url).revision }
+            catch { store.error = error.localizedDescription; restoreBoardFocus(); return }
+        }
+        do { try store.createBoard(at: url, contents: KanbanMarker.newBoardContents, replacing: expected) }
+        catch {
+            store.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            restoreBoardFocus(); return
+        }
+        Task { @MainActor in
+            guard let id = await store.openBoard(url: url) else { restoreBoardFocus(); return }
+            _ = navigateToBoard(id)
+        }
+    }
+    func beginAddColumn() {
+        guard let card = activeBoardCard else {
+            store.error = "Open a standalone Obsidian board to add a column."; restoreBoardFocus(); return
+        }
+        addColumnBoardID = card.id; addColumnName = ""; addColumnError = nil; showingAddColumn = true
+    }
+    func commitAddColumn() {
+        guard let id = addColumnBoardID, let card = store.card(id: id), let snapshot = card.snapshot else {
+            addColumnError = "That board is unavailable."; return
+        }
+        let name = addColumnName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("\n"), !name.contains("\r") else {
+            addColumnError = "Enter a single-line column name."; return
+        }
+        guard store.addColumn(boardID: id, title: name, expected: snapshot.revision) else {
+            addColumnError = store.error ?? "The column could not be added."; store.error = nil; return
+        }
+        showingAddColumn = false; addColumnError = nil
+        let updated = KanbanBoard(markdown: store.card(id: id)?.snapshot?.text ?? "")
+        let index = max(0, updated.columns.count - 1)
+        visibleBoardColumn = index
+        kanbanCursor.select(column: index, row: 0)
+        kanbanSelectionValid = false
+        columnScrollRequest += 1
+    }
+    func jumpToColumn(_ payload: String) {
+        if let status = payload.split(separator: ":").last.flatMap({ Workflow(rawValue: String($0)) }) {
+            if let card = store.cards.first(where: { store.status($0) == status && store.visible($0) }) {
+                store.selected = card.id; store.navigationRequest += 1
+            } else { store.announce("No visible cards in \(status.label).") }
+            return
+        }
+        let parts = payload.split(separator: ":")
+        guard parts.count == 2, let columnID = Int(parts[1]), let card = activeBoardCard, let snapshot = card.snapshot else { return }
+        let display = KanbanBoard(markdown: snapshot.text).filtered(store.boardFilter(for: card.url))
+        guard let index = display.columns.firstIndex(where: { $0.id == columnID }) else {
+            store.announce("That column is no longer available."); return
+        }
+        if !display.columns[index].cards.isEmpty {
+            kanbanCursor.select(column: index, row: 0)
+            kanbanSelectionValid = true
+            cursorRequest += 1
+        } else {
+            kanbanSelectionValid = false
+            DispatchQueue.main.async { focusedColumnHeader = index }
+        }
+        visibleBoardColumn = index; columnScrollRequest += 1
+    }
+    var palettePanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass").foregroundColor(CrowTheme.Palette.secondary)
+                TextField("Search commands, boards and views", text: $paletteQuery)
+                    .textFieldStyle(.plain).font(.title3).focused($paletteFocused)
+                    .onSubmit { activatePaletteHighlight() }
+                if store.boardDiscoveryInProgress {
+                    ProgressView().controlSize(.small)
+                    Text("\(store.boardDiscoveryDone)/\(store.boardDiscoveryTotal)").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+                }
+            }.padding(CrowTheme.Space.large)
+            Divider().overlay(Color.white.opacity(0.12))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(paletteItems.enumerated()), id: \.element.id) { index, item in
+                            if paletteScope == .all, paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, item.kind == .board, index == 0 || paletteItems[index - 1].kind != .board {
+                                Text("Recent Boards").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+                                    .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
+                            }
+                            paletteRow(item).id(item.id)
+                        }
+                    }.padding(6)
+                }
+                .frame(height: paletteListHeight)
+                .onChange(of: paletteHighlight) { id in
+                    guard let id else { return }
+                    if reduceMotion { proxy.scrollTo(id, anchor: .center) }
+                    else { withAnimation(.easeOut(duration: 0.12)) { proxy.scrollTo(id, anchor: .center) } }
+                }
+            }
+            if paletteItems.isEmpty && !paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.boardDiscoveryInProgress {
+                Text("No results").font(.subheadline).foregroundColor(CrowTheme.Palette.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, CrowTheme.Space.large).padding(.vertical, 12)
+            } else if paletteItems.isEmpty && paletteScope != .all && !store.boardDiscoveryInProgress {
+                Text(paletteScope == .boards ? "No standalone boards found in authorized sources." : "No columns on the active board.")
+                    .font(.subheadline).foregroundColor(CrowTheme.Palette.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, CrowTheme.Space.large).padding(.vertical, 12)
+            }
+            Divider().overlay(Color.white.opacity(0.12))
+            HStack {
+                if let item = highlightedPaletteItem, !item.enabled { Text(item.disabledReason ?? "Unavailable").font(.caption).foregroundColor(CrowTheme.Palette.amber) }
+                else if store.boardDiscoveryInProgress { Text("Indexing boards…").font(.caption).foregroundColor(CrowTheme.Palette.secondary) }
+                else { Text("Commands, boards, views and columns").font(.caption).foregroundColor(CrowTheme.Palette.secondary) }
+                Spacer()
+                Text("↑↓ Navigate · Return Open · Esc Close").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+            }.padding(.horizontal, CrowTheme.Space.large).padding(.vertical, 10)
+        }
+        .frame(width: 620)
+        .background(CrowTheme.Palette.deepWater.opacity(reduceTransparency ? 1 : 0.98), in: RoundedRectangle(cornerRadius: CrowTheme.Radius.window))
+        .overlay(RoundedRectangle(cornerRadius: CrowTheme.Radius.window).strokeBorder(CrowTheme.Palette.seafoam.opacity(0.35), lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 28, y: 12)
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .contain)
+        .onAppear { paletteFocused = true }
+    }
+    func paletteRow(_ item: PaletteItem) -> some View {
+        let highlighted = paletteHighlight == item.id
+        return Button { activatePaletteItem(item.id) } label: {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(.system(size: 13, weight: highlighted ? .semibold : .regular)).lineLimit(2)
+                    if let detail = item.detail, !detail.isEmpty { Text(detail).font(.caption).foregroundColor(CrowTheme.Palette.secondary).lineLimit(1) }
+                    if !item.enabled, let reason = item.disabledReason { Text(reason).font(.caption).foregroundColor(CrowTheme.Palette.amber).lineLimit(2) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                Text(item.kind.label).font(.caption).foregroundColor(item.kind == .command ? CrowTheme.Palette.violet : CrowTheme.Palette.secondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(highlighted ? Color.white.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: CrowTheme.Radius.control))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!item.enabled)
+        .opacity(item.enabled ? 1 : 0.7)
+        .accessibilityLabel("\(item.title), \(item.kind.label)")
+        .accessibilityValue(item.enabled ? (highlighted ? "Highlighted" : "") : (item.disabledReason ?? "Unavailable"))
+        .accessibilityAddTraits(highlighted ? .isSelected : [])
+    }
+
+    func reconcileBoardSelection(board: KanbanBoard, display: KanbanBoard) {
+        guard board.columns.indices.contains(kanbanCursor.column),
+              board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row) else {
+            kanbanSelectionValid = false; return
+        }
+        let id = board.columns[kanbanCursor.column].cards[kanbanCursor.row].id
+        for (columnIndex, column) in display.columns.enumerated() {
+            if let row = column.cards.firstIndex(where: { $0.id == id }) {
+                kanbanCursor.select(column: columnIndex, row: row)
+                kanbanSelectionValid = true
+                return
+            }
+        }
+        kanbanSelectionValid = false
+    }
+
     var main: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let reason = store.workspaceError {
@@ -993,7 +1833,7 @@ struct ContentView: View {
         .accessibilityAddTraits(store.selected == card.id ? .isSelected : [])
         .overlay(RoundedRectangle(cornerRadius: CrowTheme.Radius.card).strokeBorder(store.selected == card.id ? Color.white : Color.clear, lineWidth: 2))
         .contextMenu {
-            if card.snapshot != nil { Button("Open as Kanban board") { boardHistory = []; rootBoard = card.id } }
+            if card.snapshot != nil { Button("Open as Kanban board") { _ = navigateToBoard(card.id) } }
             Menu("Move to…") { ForEach(Workflow.allCases) { status in Button(status.label) { store.move(card.id, to: status) } }; Button("Use file status") { store.move(card.id, to: nil) } }
             Button("Locate…") { store.locate(card.id) }; Button("Retry") { store.refresh() }; if card.error == FileError.largeFile.localizedDescription { Button("Load large file…") { store.approveLargeFile(card.id) } }; Button("Remove from board") { store.remove(card.id) }
         }
@@ -1001,12 +1841,15 @@ struct ContentView: View {
     func kanbanBoard(_ card: Card, _ text: String) -> some View {
         let presentation = kanbanCache.project(text: text, revision: card.snapshot!.revision)
         let board = presentation.board
-        let visualCards = presentation.cards
+        let filter = store.boardFilter(for: card.url)
+        let displayBoard = board.filtered(filter)
+        let visualCards = KanbanVisualCard.makeColumns(displayBoard)
         return VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Button(boardHistory.isEmpty ? "‹ All work" : "‹ Back") { if let previous = boardHistory.popLast() { rootBoard = previous } else { rootBoard = nil }; visibleBoardColumn = 0 }
+                Button(canGoBack ? "‹ Back" : "‹ All work") { if canGoBack { _ = goBack() } else { _ = navigateToView("All work") } }
                 Text(card.projection?.title ?? card.url.lastPathComponent).font(.title2).lineLimit(1)
                 Spacer()
+                if !board.columns.isEmpty { Button("Add Column…") { beginAddColumn() } }
                 Button("Read / edit Markdown") { store.open(card) }; Menu("Vaults") {
                     Button("Add vault…") { store.chooseVault() }
                     Button("Refresh vaults") { store.restoreVault() }
@@ -1015,7 +1858,25 @@ struct ContentView: View {
                     }
                 }
             }
-            if board.columns.isEmpty { Text("No Kanban columns found. Expected level-two headings and task items.") }
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundColor(CrowTheme.Palette.secondary)
+                TextField("Filter tasks", text: Binding(
+                    get: { store.boardFilter(for: card.url) },
+                    set: { value in
+                        store.setBoardFilter(value, for: card.url)
+                        reconcileBoardSelection(board: board, display: board.filtered(value))
+                    }
+                )).textFieldStyle(.plain).focused($boardFilterFocused)
+                .onExitCommand { boardFilterFocused = false }
+                if !filter.isEmpty { Button("Clear") { store.setBoardFilter("", for: card.url); reconcileBoardSelection(board: board, display: board) } }
+            }.padding(8).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            if board.columns.isEmpty {
+                VStack(spacing: 12) {
+                    Text("This board has no columns yet.").font(.title3)
+                    Text("Add a column to start placing tasks in \(card.url.lastPathComponent).").foregroundColor(CrowTheme.Palette.secondary)
+                    Button("Add Column…") { beginAddColumn() }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
                     VStack(alignment: .leading, spacing: 8) {
@@ -1026,9 +1887,11 @@ struct ContentView: View {
                         }
                         ScrollView(.horizontal, showsIndicators: true) {
                             HStack(alignment: .top, spacing: 16) {
-                                ForEach(Array(board.columns.enumerated()), id: \.offset) { columnIndex, column in
+                                ForEach(Array(displayBoard.columns.enumerated()), id: \.offset) { columnIndex, column in
                                     VStack(alignment: .leading, spacing: 8) {
                                         HStack { Text(column.title).font(.headline); Spacer(); Text("\(column.cards.count)") }
+                                            .focusable().focused($focusedColumnHeader, equals: columnIndex)
+                                            .accessibilityLabel("\(column.title) column")
                                         ScrollViewReader { verticalProxy in
                                         ScrollView(.vertical, showsIndicators: true) {
                                             LazyVStack(alignment: .leading, spacing: 8) {
@@ -1036,7 +1899,7 @@ struct ContentView: View {
                                                     let item = visual.item
                                                     VStack(alignment: .leading, spacing: 6) {
                                                         if WikiReference.parse(item.text).isEmpty && item.details.allSatisfy({ WikiReference.parse($0).isEmpty }) {
-                                                            Button { if let c = board.columns.firstIndex(where: { $0.id == column.id }), let r = column.cards.firstIndex(where: { $0.id == item.id }) { kanbanCursor.select(column: c, row: r) }; selectedBoardItem = item } label: {
+                                                            Button { if let c = displayBoard.columns.firstIndex(where: { $0.id == column.id }), let r = column.cards.firstIndex(where: { $0.id == item.id }) { kanbanCursor.select(column: c, row: r); kanbanSelectionValid = true }; selectedBoardItem = item } label: {
                                                                 VStack(alignment: .leading, spacing: 6) {
                                                                     HStack(alignment: .top) { Text(item.checked ? "✓" : "○"); Text(displayMarkdownLine(item.text)); Spacer(minLength: 0) }
                                                                     ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in Text(displayMarkdownLine(detail)).font(.caption) }
@@ -1046,12 +1909,12 @@ struct ContentView: View {
                                                         } else {
                                                             HStack(alignment: .top) { Text(item.checked ? "✓" : "○"); wikiLine(item.text, source: card) }
                                                             ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in wikiLine(detail, source: card).font(.caption) }
-                                                            Button("Open card") { if let c = board.columns.firstIndex(where: { $0.id == column.id }), let r = column.cards.firstIndex(where: { $0.id == item.id }) { kanbanCursor.select(column: c, row: r) }; selectedBoardItem = item }.font(.caption)
+                                                            Button("Open card") { if let c = displayBoard.columns.firstIndex(where: { $0.id == column.id }), let r = column.cards.firstIndex(where: { $0.id == item.id }) { kanbanCursor.select(column: c, row: r); kanbanSelectionValid = true }; selectedBoardItem = item }.font(.caption)
                                                         }
                                                     }
                                                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                                                     .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-                                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(board.columns.indices.contains(kanbanCursor.column) && board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row) && board.columns[kanbanCursor.column].cards[kanbanCursor.row].id == item.id ? Color.white : .clear, lineWidth: 2))
+                                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(kanbanSelectionValid && displayBoard.columns.indices.contains(kanbanCursor.column) && displayBoard.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row) && displayBoard.columns[kanbanCursor.column].cards[kanbanCursor.row].id == item.id ? Color.white : .clear, lineWidth: 2))
                                                     .onDrag { draggedBoardItem = (card.id, item.id, card.snapshot!.revision); return NSItemProvider(object: "Crow Kanban card" as NSString) }
                                                     .matchedGeometryEffect(id: visual.id, in: kanbanMotion)
                                                     .opacity(kanbanFlight?.key == visual.id ? 0 : 1)
@@ -1067,11 +1930,11 @@ struct ContentView: View {
                                             }
                                         }.frame(maxHeight: .infinity)
                                         .onChange(of: cursorRequest) { _ in
-                                            guard board.columns.indices.contains(kanbanCursor.column), board.columns[kanbanCursor.column].id == column.id, column.cards.indices.contains(kanbanCursor.row) else { return }
+                                            guard kanbanSelectionValid, displayBoard.columns.indices.contains(kanbanCursor.column), displayBoard.columns[kanbanCursor.column].id == column.id, column.cards.indices.contains(kanbanCursor.row), visualCards.indices.contains(columnIndex), visualCards[columnIndex].indices.contains(kanbanCursor.row) else { return }
                                             verticalProxy.scrollTo(visualCards[columnIndex][kanbanCursor.row].id, anchor: .center)
                                         }
                                         .onChange(of: moveScrollRequest) { _ in
-                                            guard kanbanCursor.column == columnIndex, visualCards[columnIndex].indices.contains(kanbanCursor.row) else { return }
+                                            guard kanbanSelectionValid, kanbanCursor.column == columnIndex, visualCards.indices.contains(columnIndex), visualCards[columnIndex].indices.contains(kanbanCursor.row) else { return }
                                             let target = visualCards[columnIndex][kanbanCursor.row].id
                                             if let frame = kanbanCardFrames[target], let bounds = columnFrames[columnIndex], frame.midX >= bounds.minX, frame.midX <= bounds.maxX, frame.minY >= bounds.minY + 30, frame.maxY <= bounds.maxY - 12 { return }
                                             if reduceMotion { verticalProxy.scrollTo(target, anchor: .top) }
@@ -1127,27 +1990,37 @@ struct ContentView: View {
                             }
                         }
                     }
+                    .onChange(of: columnScrollRequest) { _ in
+                        guard displayBoard.columns.indices.contains(visibleBoardColumn) else { return }
+                        let target = visibleBoardColumn
+                        if reduceMotion { proxy.scrollTo(target, anchor: .trailing) }
+                        else {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                                withAnimation(.easeOut(duration: 0.24)) { proxy.scrollTo(target, anchor: .trailing) }
+                            }
+                        }
+                    }
                     .onReceive(NotificationCenter.default.publisher(for: .crowKanbanKey)) { notification in
                         guard let key = notification.object as? String, !board.columns.isEmpty else { return }
                         if key == "moveUp" || key == "moveDown" {
                             let direction = key == "moveUp" ? -1 : 1
-                            guard board.columns.indices.contains(kanbanCursor.column), board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row), board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row + direction), let snapshot = card.snapshot else { return }
-                            let item = board.columns[kanbanCursor.column].cards[kanbanCursor.row]
-                            _ = moveBoardItem(card: card, board: board, itemID: item.id, destinationID: board.columns[kanbanCursor.column].id, revision: snapshot.revision, vertical: direction)
+                            guard kanbanSelectionValid, displayBoard.columns.indices.contains(kanbanCursor.column), displayBoard.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row), displayBoard.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row + direction), let snapshot = card.snapshot else { return }
+                            let item = displayBoard.columns[kanbanCursor.column].cards[kanbanCursor.row]
+                            _ = moveBoardItem(card: card, board: board, itemID: item.id, destinationID: displayBoard.columns[kanbanCursor.column].id, revision: snapshot.revision, vertical: direction)
                             return
                         }
                         if key == "moveLeft" || key == "moveRight" {
                             let destination = kanbanCursor.column + (key == "moveLeft" ? -1 : 1)
-                            guard board.columns.indices.contains(kanbanCursor.column), board.columns.indices.contains(destination), board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row), let snapshot = card.snapshot else { return }
-                            let item = board.columns[kanbanCursor.column].cards[kanbanCursor.row]
-                            _ = moveBoardItem(card: card, board: board, itemID: item.id, destinationID: board.columns[destination].id, revision: snapshot.revision)
+                            guard kanbanSelectionValid, displayBoard.columns.indices.contains(kanbanCursor.column), displayBoard.columns.indices.contains(destination), displayBoard.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row), let snapshot = card.snapshot else { return }
+                            let item = displayBoard.columns[kanbanCursor.column].cards[kanbanCursor.row]
+                            _ = moveBoardItem(card: card, board: board, itemID: item.id, destinationID: displayBoard.columns[destination].id, revision: snapshot.revision)
                             return
                         }
                         if key == "open" || key == "delete" {
-                            guard board.columns.indices.contains(kanbanCursor.column), board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row), let snapshot = card.snapshot else { return }
-                            let item = board.columns[kanbanCursor.column].cards[kanbanCursor.row]
+                            guard kanbanSelectionValid, displayBoard.columns.indices.contains(kanbanCursor.column), displayBoard.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row), let snapshot = card.snapshot else { return }
+                            let item = displayBoard.columns[kanbanCursor.column].cards[kanbanCursor.row]
                             if key == "delete" {
-                                if store.removeKanbanItem(boardID: card.id, itemID: item.id, expected: snapshot.revision) { kanbanCursor.select(column: kanbanCursor.column, row: max(0, min(kanbanCursor.row, board.columns[kanbanCursor.column].cards.count - 2))) }
+                                if store.removeKanbanItem(boardID: card.id, itemID: item.id, expected: snapshot.revision) { kanbanCursor.select(column: kanbanCursor.column, row: max(0, min(kanbanCursor.row, displayBoard.columns[kanbanCursor.column].cards.count - 2))) }
                             } else if let ref = WikiReference.parse(item.text).first, case .found(let index) = store.resolveWiki(ref, source: card.url, candidates: store.wikiCandidates) {
                                 let url = store.wikiCandidates[index]
                                 store.ensureVaultNote(url)
@@ -1171,7 +2044,9 @@ struct ContentView: View {
                         }
                         let dx = key == "left" ? -1 : key == "right" ? 1 : 0
                         let dy = key == "up" ? -1 : key == "down" ? 1 : 0
-                        kanbanCursor.move(horizontal: dx, vertical: dy, counts: board.columns.map { $0.cards.count })
+                        let counts = displayBoard.columns.map { $0.cards.count }
+                        kanbanCursor.move(horizontal: dx, vertical: dy, counts: counts)
+                        kanbanSelectionValid = counts.contains { $0 > 0 }
                         visibleBoardColumn = kanbanCursor.column
                         if let frame = columnFrames[kanbanCursor.column], frame.minX < 0 || frame.maxX > geometry.size.width {
                             let anchor: UnitPoint = frame.minX < 0 ? .leading : .trailing
@@ -1181,6 +2056,7 @@ struct ContentView: View {
                         cursorRequest += 1
                     }
                 }
+            }
             }
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(item: $editBoardItem) { item in
@@ -1265,7 +2141,7 @@ struct ContentView: View {
                         }
                         if !ref.embedded { Button(ref.label.isEmpty ? target.url.lastPathComponent : ref.label) {
                             if let snapshot = target.snapshot, !KanbanBoard(markdown: snapshot.text).columns.isEmpty {
-                                if rootBoard != target.id { selectedBoardItem = nil; if let current = rootBoard { boardHistory.append(current) }; rootBoard = target.id; visibleBoardColumn = 0 }
+                                if rootBoard != target.id { selectedBoardItem = nil; _ = navigateToBoard(target.id) }
                             } else { selectedBoardItem = nil; store.open(target) }
                         }.buttonStyle(.link).help("Open \(target.url.lastPathComponent)") }
                         } else {
@@ -1308,7 +2184,7 @@ struct ContentView: View {
                 }
                 HStack {
                     if card.snapshot == nil { Button("Locate…") { store.locate(card.id) }; Button("Retry") { store.refresh() }; if card.error == FileError.largeFile.localizedDescription { Button("Load large file…") { store.approveLargeFile(card.id) } }; Button("Remove from board") { store.focused = nil; store.remove(card.id) } }
-                    else { Button("Open as Kanban board") { if store.close() { boardHistory = []; rootBoard = card.id } }; if store.workspace.files.contains(where: { $0.id == card.id }) { Button(store.workspace.defaultBoardID == card.id ? "Clear default board" : "Set as default board") { if store.workspace.defaultBoardID == card.id { store.workspace.defaultBoardID = nil; store.persist() } else if store.close() { store.workspace.defaultBoardID = card.id; store.connectContainingVault(for: card.url); store.persist(); store.restoreVault(); rootBoard = card.id } } }; Button("Edit Markdown") { store.beginEdit() }.disabled(store.lock(for: card) != nil || store.lockProviderError != nil); Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([card.url]) }; Button("Open in default editor") { NSWorkspace.shared.open(card.url) }.disabled(store.lock(for: card) != nil || store.lockProviderError != nil); if let url = card.projection?.sourceURL { Link("Open source", destination: url) } }
+                    else { Button("Open as Kanban board") { if store.close() { _ = navigateToBoard(card.id) } }; if store.workspace.files.contains(where: { $0.id == card.id }) { Button(store.workspace.defaultBoardID == card.id ? "Clear default board" : "Set as default board") { if store.workspace.defaultBoardID == card.id { store.workspace.defaultBoardID = nil; store.persist() } else if store.close() { store.workspace.defaultBoardID = card.id; store.connectContainingVault(for: card.url); store.persist(); store.restoreVault(); _ = navigateToBoard(card.id) } } }; Button("Edit Markdown") { store.beginEdit() }.disabled(store.lock(for: card) != nil || store.lockProviderError != nil); Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([card.url]) }; Button("Open in default editor") { NSWorkspace.shared.open(card.url) }.disabled(store.lock(for: card) != nil || store.lockProviderError != nil); if let url = card.projection?.sourceURL { Link("Open source", destination: url) } }
                 }
             }
         }.padding(24).frame(maxWidth: 760, maxHeight: 650).foregroundColor(CrowTheme.Palette.focusInk).background(CrowTheme.Palette.focusSurface, in: RoundedRectangle(cornerRadius: CrowTheme.Radius.focusedCard)).shadow(radius: 30).padding(32).environment(\.colorScheme, .light).accessibilityElement(children: .contain)
@@ -1357,6 +2233,7 @@ struct ColumnHorizontalScrollRouter: NSViewRepresentable {
 struct BoardKeyboard: NSViewRepresentable {
     let store: CrowStore
     let rootBoardOpen: Bool
+    let paletteOpen: Bool
     func makeNSView(context: Context) -> NSView {
         let view = NSView(); let coordinator = context.coordinator
         coordinator.begin = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak coordinator] _ in MainActor.assumeIsolated { coordinator?.menuDepth += 1 } }
@@ -1366,11 +2243,15 @@ struct BoardKeyboard: NSViewRepresentable {
             guard let window = NSApplication.shared.keyWindow, !(window is NSPanel),
                   window.attachedSheet == nil, window.sheetParent == nil,
                   event.window == nil || event.window === window else { return event }
+            if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift],
+               event.charactersIgnoringModifiers?.lowercased() == "p" {
+                NotificationCenter.default.post(name: .crowPalette, object: nil); return nil
+            }
+            if coordinator?.paletteOpen == true { return event }
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "w", store.dirty {
                 if store.close() { window.standardWindowButton(.closeButton)?.isEnabled = true; window.performClose(nil) }
                 return nil
             }
-            if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "k", store.focused == nil { NotificationCenter.default.post(name: .crowCommands, object: nil); return nil }
             let textResponder = NSApp.keyWindow?.firstResponder is NSTextView || NSApp.keyWindow?.firstResponder is NSTextField
             let keys = event.modifierFlags.intersection([.command, .control, .option, .shift])
             let letter = event.charactersIgnoringModifiers?.lowercased()
@@ -1381,41 +2262,38 @@ struct BoardKeyboard: NSViewRepresentable {
                 let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
                 if modifiers == .command {
                     if event.keyCode == 51 { NotificationCenter.default.post(name: .crowKanbanKey, object: "delete"); return nil }
-                    let chars = event.charactersIgnoringModifiers?.lowercased()
-                    if event.keyCode == 126 || chars == "k" { NotificationCenter.default.post(name: .crowKanbanKey, object: "moveUp"); return nil }
-                    if event.keyCode == 125 || chars == "j" { NotificationCenter.default.post(name: .crowKanbanKey, object: "moveDown"); return nil }
-                    if event.keyCode == 123 || chars == "h" { NotificationCenter.default.post(name: .crowKanbanKey, object: "moveLeft"); return nil }
-                    if event.keyCode == 124 || chars == "l" { NotificationCenter.default.post(name: .crowKanbanKey, object: "moveRight"); return nil }
+                    if let direction = BoardKeyRouter.direction(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers) {
+                        NotificationCenter.default.post(name: .crowKanbanKey, object: "move\(direction.capitalized)"); return nil
+                    }
                     return event
                 }
                 guard modifiers.isEmpty else { return event }
-                let key: String?
-                switch event.keyCode { case 123: key = "left"; case 124: key = "right"; case 125: key = "down"; case 126: key = "up"; case 36: key = "open"; default:
-                    switch event.charactersIgnoringModifiers?.lowercased() { case "h": key = "left"; case "j": key = "down"; case "k": key = "up"; case "l": key = "right"; default: key = nil }
+                if let direction = BoardKeyRouter.direction(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers) {
+                    NotificationCenter.default.post(name: .crowKanbanKey, object: direction); return nil
                 }
-                if let key { NotificationCenter.default.post(name: .crowKanbanKey, object: key); return nil }
+                if event.keyCode == 36 { NotificationCenter.default.post(name: .crowKanbanKey, object: "open"); return nil }
                 return event
             }
             guard store.focused == nil else { return event }
             let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
             if modifiers == .command {
-                let chars = event.charactersIgnoringModifiers?.lowercased()
-                let direction: String?
-                if event.keyCode == 126 || chars == "k" { direction = "moveUp" }
-                else if event.keyCode == 125 || chars == "j" { direction = "moveDown" }
-                else if event.keyCode == 123 || chars == "h" { direction = "moveLeft" }
-                else if event.keyCode == 124 || chars == "l" { direction = "moveRight" }
-                else { direction = nil }
-                if let direction { NotificationCenter.default.post(name: .crowWorkspaceMove, object: direction); return nil }
+                if let direction = BoardKeyRouter.direction(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers) {
+                    NotificationCenter.default.post(name: .crowWorkspaceMove, object: "move\(direction.capitalized)"); return nil
+                }
                 return event
             }
             if !modifiers.isEmpty { return event }
             if event.charactersIgnoringModifiers == "/" { NotificationCenter.default.post(name: .crowSearch, object: nil); return nil }
+            if let direction = BoardKeyRouter.direction(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers) {
+                switch direction {
+                case "left": store.navigate(horizontal: -1, vertical: 0)
+                case "right": store.navigate(horizontal: 1, vertical: 0)
+                case "down": store.navigate(horizontal: 0, vertical: 1)
+                default: store.navigate(horizontal: 0, vertical: -1)
+                }
+                return nil
+            }
             switch event.keyCode {
-            case 123: store.navigate(horizontal: -1, vertical: 0)
-            case 124: store.navigate(horizontal: 1, vertical: 0)
-            case 125: store.navigate(horizontal: 0, vertical: 1)
-            case 126: store.navigate(horizontal: 0, vertical: -1)
             case 36: if let card = store.cards.first(where: { $0.id == store.selected }) { store.open(card) }
             case 14: if let card = store.cards.first(where: { $0.id == store.selected }) { store.open(card); store.beginEdit() }
             default: return event
@@ -1423,17 +2301,58 @@ struct BoardKeyboard: NSViewRepresentable {
             return nil
         }; return view
     }
-    func updateNSView(_ nsView: NSView, context: Context) { context.coordinator.rootBoardOpen = rootBoardOpen }
+    func updateNSView(_ nsView: NSView, context: Context) { context.coordinator.rootBoardOpen = rootBoardOpen; context.coordinator.paletteOpen = paletteOpen }
     func makeCoordinator() -> Coordinator { Coordinator() }
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
         if let begin = coordinator.begin { NotificationCenter.default.removeObserver(begin) }
         if let end = coordinator.end { NotificationCenter.default.removeObserver(end) }
     }
-    @MainActor final class Coordinator { var rootBoardOpen = false; var monitor: Any?; var begin: NSObjectProtocol?; var end: NSObjectProtocol?; var menuDepth = 0 }
+    @MainActor final class Coordinator { var rootBoardOpen = false; var paletteOpen = false; var monitor: Any?; var begin: NSObjectProtocol?; var end: NSObjectProtocol?; var menuDepth = 0 }
 }
 
-extension Notification.Name { static let crowWorkspaceMove = Notification.Name("CrowWorkspaceMove"); static let crowKanbanKey = Notification.Name("CrowKanbanKey"); static let crowSearch = Notification.Name("CrowSearch"); static let crowCommands = Notification.Name("CrowCommands") }
+extension Notification.Name {
+    static let crowWorkspaceMove = Notification.Name("CrowWorkspaceMove")
+    static let crowKanbanKey = Notification.Name("CrowKanbanKey")
+    static let crowSearch = Notification.Name("CrowSearch")
+    static let crowPalette = Notification.Name("CrowPalette")
+    static let crowDismissLeaderKey = Notification.Name("CrowDismissLeaderKey")
+    static let crowMoveRight = Notification.Name("CrowMoveRight")
+}
+
+private enum PaletteScope { case all, boards, columns }
+
+/// Owns arrow, Return and Escape while the palette is open without taking text
+/// focus away from the query field.
+struct PaletteKeyboard: NSViewRepresentable {
+    let onMove: (Int) -> Void
+    let onActivate: () -> Void
+    let onCancel: () -> Void
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.setFrameSize(.zero)
+        let coordinator = context.coordinator
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak coordinator] event in
+            guard coordinator != nil else { return event }
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() { return event }
+            guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return event }
+            switch event.keyCode {
+            case 125: onMove(1); return nil
+            case 126: onMove(-1); return nil
+            case 36, 76: onActivate(); return nil
+            case 53: onCancel(); return nil
+            default: return event
+            }
+        }
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+    }
+    final class Coordinator { var monitor: Any? }
+}
 
 private struct KanbanVisualCard: Identifiable {
     struct Key: Hashable { let text: String; let checked: Bool; let details: [String]; let occurrence: Int }
