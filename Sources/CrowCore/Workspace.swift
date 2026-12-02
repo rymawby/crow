@@ -64,6 +64,22 @@ public struct VaultSource: Codable, Identifiable, Sendable {
     public var path: String
     public init(id: UUID = UUID(), bookmark: Data, path: String) { self.id = id; self.bookmark = bookmark; self.path = path }
 }
+public struct OpenBoardRef: Codable, Identifiable, Equatable, Sendable {
+    public var id: String { path }
+    public var path: String
+    public var cardID: UUID?
+    public var title: String
+    public init(path: String, cardID: UUID? = nil, title: String) {
+        self.path = path; self.cardID = cardID; self.title = title
+    }
+    private enum CodingKeys: String, CodingKey { case path, cardID, title }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        cardID = try c.decodeIfPresent(UUID.self, forKey: .cardID)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+    }
+}
 public struct Workspace: Codable, Sendable {
     public var files: [Membership] = []
     public var filters: [SavedFilter] = []
@@ -72,8 +88,11 @@ public struct Workspace: Codable, Sendable {
     public var vaults: [VaultSource] = []
     public var vaultBookmark: Data?
     public var vaultPath: String?
+    public var openBoards: [OpenBoardRef] = []
+    public var currentBoardPath: String?
+    public var openBoardsInitialized = false
     public init() {}
-    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults }
+    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, openBoards, currentBoardPath, openBoardsInitialized }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = try c.decodeIfPresent([Membership].self, forKey: .files) ?? []
@@ -85,6 +104,9 @@ public struct Workspace: Codable, Sendable {
         vaults = try c.decodeIfPresent([VaultSource].self, forKey: .vaults) ?? []
         if vaults.isEmpty, let bookmark = vaultBookmark, let path = vaultPath { vaults = [VaultSource(bookmark: bookmark, path: path)] }
         vaultBookmark = nil; vaultPath = nil
+        openBoards = try c.decodeIfPresent([OpenBoardRef].self, forKey: .openBoards) ?? []
+        currentBoardPath = try c.decodeIfPresent(String.self, forKey: .currentBoardPath)
+        openBoardsInitialized = try c.decodeIfPresent(Bool.self, forKey: .openBoardsInitialized) ?? false
         guard Set(files.map(\.id)).count == files.count, Set(filters.map(\.id)).count == filters.count else {
             throw DecodingError.dataCorruptedError(forKey: .files, in: c, debugDescription: "Workspace contains duplicate identifiers.")
         }

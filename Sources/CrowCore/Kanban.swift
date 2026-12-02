@@ -54,6 +54,23 @@ private enum KanbanText {
 public enum KanbanMoveError: Error { case invalidTarget, unsafeContent }
 
 public enum KanbanEditor {
+    public static func taskMarkdown(markdown: String, itemID: Int) throws -> String {
+        let board = KanbanBoard(markdown: markdown)
+        guard board.columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else { throw KanbanMoveError.invalidTarget }
+        let lines = KanbanText.split(markdown)
+        var end = itemID + 1
+        while end < lines.count {
+            let line = lines[end].text
+            if line.first?.isWhitespace == true && !line.trimmingCharacters(in: .whitespaces).isEmpty { end += 1; continue }
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                var next = end
+                while next < lines.count && lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { next += 1 }
+                if next < lines.count && lines[next].text.first?.isWhitespace == true && !lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { end = next; continue }
+            }
+            break
+        }
+        return lines[itemID..<end].map { $0.text + $0.ending }.joined()
+    }
     public static func editText(markdown: String, itemID: Int, text: String) throws -> String {
         guard !text.contains("\n"), !text.contains("\r"), KanbanBoard(markdown: markdown).columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else { throw KanbanMoveError.invalidTarget }
         var lines = KanbanText.split(markdown)

@@ -2,6 +2,11 @@ import XCTest
 @testable import CrowCore
 
 final class KanbanTests: XCTestCase {
+    func testTaskPayloadPreservesOriginalIndentationAndLineEndings() throws {
+        let source = "## One\r\n- [ ] Task\r\n  detail\r\n\r\n  more\r\n- [ ] Other\r\n## Two\r\n"
+        XCTAssertEqual(try KanbanEditor.taskMarkdown(markdown: source, itemID: 1), "- [ ] Task\r\n  detail\r\n\r\n  more\r\n")
+        XCTAssertThrowsError(try KanbanEditor.taskMarkdown(markdown: source, itemID: 0))
+    }
     func testEditAndRemovePreserveOtherCardsAndLinkedNoteReferences() throws {
         let source = "## Do\r\n- [ ] [[Linked]]\r\n  detail\r\n- [x] Other\r\n## Done\r\n"
         let edited = try KanbanEditor.editText(markdown: source, itemID: 1, text: "Renamed")
@@ -111,6 +116,21 @@ final class WorkspaceOrderTests: XCTestCase {
         var workspace = old; workspace.defaultBoardID = UUID()
         let restored = try JSONDecoder().decode(Workspace.self, from: JSONEncoder().encode(workspace))
         XCTAssertEqual(restored.defaultBoardID, workspace.defaultBoardID)
+    }
+    func testOpenBoardRefsDecodeDefaultsAndRoundTrip() throws {
+        let old = try JSONDecoder().decode(Workspace.self, from: Data("{}".utf8))
+        XCTAssertTrue(old.openBoards.isEmpty)
+        XCTAssertNil(old.currentBoardPath)
+        XCTAssertFalse(old.openBoardsInitialized)
+        var workspace = old
+        let ref = OpenBoardRef(path: "/tmp/Pandex.md", cardID: UUID(), title: "Pandex")
+        workspace.openBoards = [ref]
+        workspace.currentBoardPath = ref.path
+        workspace.openBoardsInitialized = true
+        let restored = try JSONDecoder().decode(Workspace.self, from: JSONEncoder().encode(workspace))
+        XCTAssertEqual(restored.openBoards, [ref])
+        XCTAssertEqual(restored.currentBoardPath, ref.path)
+        XCTAssertTrue(restored.openBoardsInitialized)
     }
     func testRepositionPreservesOtherMembershipsAndOverrides() {
         let a = Membership(bookmark: Data(), path: "a", override: .work)
