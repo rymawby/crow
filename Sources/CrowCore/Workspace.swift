@@ -64,6 +64,37 @@ public struct VaultSource: Codable, Identifiable, Sendable {
     public var path: String
     public init(id: UUID = UUID(), bookmark: Data, path: String) { self.id = id; self.bookmark = bookmark; self.path = path }
 }
+/// A recoverable reference to one standalone Obsidian Kanban file.
+public struct BoardReference: Codable, Identifiable, Sendable, Equatable {
+    public var id: UUID
+    public var bookmark: Data
+    public var path: String
+    public var name: String
+    public init(id: UUID = UUID(), bookmark: Data, path: String, name: String) {
+        self.id = id; self.bookmark = bookmark; self.path = path; self.name = name
+    }
+    public var url: URL { URL(fileURLWithPath: path) }
+}
+public struct RecentBoard: Codable, Identifiable, Sendable, Equatable {
+    public var reference: BoardReference
+    public var lastOpened: Date
+    public var id: UUID { reference.id }
+    public var name: String { reference.name }
+    public var path: String { reference.path }
+    public init(reference: BoardReference, lastOpened: Date = Date()) {
+        self.reference = reference; self.lastOpened = lastOpened
+    }
+}
+/// A named, reusable text filter saved locally for a standalone board.
+public struct StandaloneView: Codable, Identifiable, Sendable, Equatable {
+    public var id: UUID
+    public var name: String
+    public var text: String
+    public var board: BoardReference
+    public init(id: UUID = UUID(), name: String, text: String, board: BoardReference) {
+        self.id = id; self.name = name; self.text = text; self.board = board
+    }
+}
 public struct OpenBoardRef: Codable, Identifiable, Equatable, Sendable {
     public var id: String { path }
     public var path: String
@@ -86,13 +117,15 @@ public struct Workspace: Codable, Sendable {
     public var activeView: String = "All work"
     public var defaultBoardID: UUID?
     public var vaults: [VaultSource] = []
+    public var recentBoards: [RecentBoard] = []
+    public var standaloneViews: [StandaloneView] = []
     public var vaultBookmark: Data?
     public var vaultPath: String?
     public var openBoards: [OpenBoardRef] = []
     public var currentBoardPath: String?
     public var openBoardsInitialized = false
     public init() {}
-    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, openBoards, currentBoardPath, openBoardsInitialized }
+    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, recentBoards, standaloneViews, openBoards, currentBoardPath, openBoardsInitialized }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = try c.decodeIfPresent([Membership].self, forKey: .files) ?? []
@@ -102,14 +135,37 @@ public struct Workspace: Codable, Sendable {
         vaultBookmark = try c.decodeIfPresent(Data.self, forKey: .vaultBookmark)
         vaultPath = try c.decodeIfPresent(String.self, forKey: .vaultPath)
         vaults = try c.decodeIfPresent([VaultSource].self, forKey: .vaults) ?? []
+        recentBoards = try c.decodeIfPresent([RecentBoard].self, forKey: .recentBoards) ?? []
+        standaloneViews = try c.decodeIfPresent([StandaloneView].self, forKey: .standaloneViews) ?? []
+        recentBoards.sort { $0.lastOpened > $1.lastOpened }
+        if recentBoards.count > 20 { recentBoards = Array(recentBoards.prefix(20)) }
         if vaults.isEmpty, let bookmark = vaultBookmark, let path = vaultPath { vaults = [VaultSource(bookmark: bookmark, path: path)] }
         vaultBookmark = nil; vaultPath = nil
         openBoards = try c.decodeIfPresent([OpenBoardRef].self, forKey: .openBoards) ?? []
         currentBoardPath = try c.decodeIfPresent(String.self, forKey: .currentBoardPath)
         openBoardsInitialized = try c.decodeIfPresent(Bool.self, forKey: .openBoardsInitialized) ?? false
-        guard Set(files.map(\.id)).count == files.count, Set(filters.map(\.id)).count == filters.count else {
-            throw DecodingError.dataCorruptedError(forKey: .files, in: c, debugDescription: "Workspace contains duplicate identifiers.")
+        guard Set(files.map(\.id)).count == files.count,
+              Set(filters.map(\.id)).count == filters.count,
+              Set(recentBoards.map(\.id)).count == recentBoards.count,
+              Set(standaloneViews.map(\.id)).count == standaloneViews.count else {            throw DecodingError.dataCorruptedError(forKey: .files, in: c, debugDescription: "Workspace contains duplicate identifiers.")
         }
+    }
+    /// Records a successfully opened board, deduplicating by resolved path and
+    /// retaining at most twenty entries.
+    public mutating func recordRecentBoard(_ board: BoardReference, at date: Date = Date()) {
+        let path = board.url.resolvingSymlinksInPath().standardizedFileURL.path
+        if let index = recentBoards.firstIndex(where: { $0.reference.url.resolvingSymlinksInPath().standardizedFileURL.path == path }) {
+            var reference = board
+            reference.id = recentBoards[index].reference.id
+            recentBoards[index] = RecentBoard(reference: reference, lastOpened: date)
+        } else {
+            recentBoards.append(RecentBoard(reference: board, lastOpened: date))
+        }
+        recentBoards.sort { $0.lastOpened > $1.lastOpened }
+        if recentBoards.count > 20 { recentBoards = Array(recentBoards.prefix(20)) }
+    }
+    public mutating func removeRecentBoard(id: UUID) {
+        recentBoards.removeAll { $0.id == id }
     }
     public mutating func reposition(_ id: UUID, relativeTo neighbor: UUID, after: Bool) {
         guard id != neighbor, let old = files.firstIndex(where: { $0.id == id }), files.contains(where: { $0.id == neighbor }) else { return }

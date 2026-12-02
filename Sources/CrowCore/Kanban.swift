@@ -15,6 +15,25 @@ public struct KanbanBoard {
     }
     public let columns: [Column]
 
+    public init(columns: [Column]) {
+        self.columns = columns
+    }
+
+    /// Filters cards by their title line and their own indented Markdown.
+    /// Columns, their order and their identities are preserved.
+    public func filtered(_ text: String) -> KanbanBoard {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return self }
+        return KanbanBoard(columns: columns.map { column in
+            var copy = column
+            copy.cards = column.cards.filter { item in
+                let content = ([item.text] + item.details).joined(separator: "\n")
+                return content.localizedCaseInsensitiveContains(query)
+            }
+            return copy
+        })
+    }
+
     public init(markdown: String) {
         var columns: [Column] = []
         var fenced = false
@@ -51,9 +70,27 @@ private enum KanbanText {
     }
 }
 
-public enum KanbanMoveError: Error { case invalidTarget, unsafeContent }
+public enum KanbanMoveError: Error { case invalidTarget, unsafeContent, invalidColumnName }
 
 public enum KanbanEditor {
+    /// Appends one level-two heading after the last column, before any trailing
+    /// Obsidian Kanban settings block, preserving existing bytes and endings.
+    public static func addColumn(markdown: String, title: String) throws -> String {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("\n"), !name.contains("\r") else { throw KanbanMoveError.invalidColumnName }
+        guard !markdown.isEmpty else { return "## \(name)\n" }
+        var lines = KanbanText.split(markdown)
+        let preferred = lines.first(where: { !$0.ending.isEmpty })?.ending ?? "\n"
+        let settings = lines.firstIndex { $0.text.trimmingCharacters(in: .whitespaces).hasPrefix("%% kanban:settings") }
+        var insertion = settings ?? lines.count
+        if settings != nil {
+            while insertion > 0, lines[insertion - 1].text.trimmingCharacters(in: .whitespaces).isEmpty { insertion -= 1 }
+        }
+        if insertion > 0, lines[insertion - 1].ending.isEmpty { lines[insertion - 1].ending = preferred }
+        lines.insert(KanbanText.Line(text: "## \(name)", ending: preferred), at: insertion)
+        return lines.map { $0.text + $0.ending }.joined()
+    }
+
     public static func taskMarkdown(markdown: String, itemID: Int) throws -> String {
         let board = KanbanBoard(markdown: markdown)
         guard board.columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else { throw KanbanMoveError.invalidTarget }

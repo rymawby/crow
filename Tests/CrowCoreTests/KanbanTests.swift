@@ -47,8 +47,25 @@ final class WikiLinkTests: XCTestCase {
     }
 }
 
-final class KanbanCursorTests: XCTestCase {
-    func testMovementClampsAndSkipsEmptyColumns() {
+final class BoardKeyRouterTests: XCTestCase {
+    func testPhysicalKeyCodesMapEvenWhenAnotherLayoutChangesTheCharacter() {
+        XCTAssertEqual(BoardKeyRouter.direction(keyCode: 37, characters: "n"), "right")
+        XCTAssertEqual(BoardKeyRouter.direction(keyCode: 4, characters: "d"), "left")
+        XCTAssertEqual(BoardKeyRouter.direction(keyCode: 38, characters: "h"), "down")
+        XCTAssertEqual(BoardKeyRouter.direction(keyCode: 40, characters: "t"), "up")
+    }
+
+    func testArrowKeysAndCharacterFallbacksStillWork() {
+        XCTAssertEqual(BoardKeyRouter.direction(keyCode: 123, characters: nil), "left")
+        XCTAssertEqual(BoardKeyRouter.direction(keyCode: 124, characters: nil), "right")
+        XCTAssertEqual(BoardKeyRouter.direction(keyCode: 125, characters: nil), "down")
+        XCTAssertEqual(BoardKeyRouter.direction(keyCode: 126, characters: nil), "up")
+        XCTAssertEqual(BoardKeyRouter.direction(keyCode: 0, characters: "L"), "right")
+        XCTAssertNil(BoardKeyRouter.direction(keyCode: 0, characters: "x"))
+    }
+}
+
+final class KanbanCursorTests: XCTestCase {    func testMovementClampsAndSkipsEmptyColumns() {
         var cursor = KanbanCursor()
         cursor.move(horizontal: 0, vertical: 4, counts: [5, 0, 2])
         XCTAssertEqual(cursor.row, 4)

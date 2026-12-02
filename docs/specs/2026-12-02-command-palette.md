@@ -1,6 +1,6 @@
 # Feature: Command Palette
 
-Status: approved for implementation
+Status: implemented 2026-12-02; behavior tests and native palette flows verified, with remaining gaps listed in Evidence
 
 Date: 2026-12-02
 
@@ -164,4 +164,16 @@ When names collide within a result type, show secondary detail on every collidin
 
 ## Evidence and remaining work
 
-The interview is complete. Repository contracts, the existing sheet and the upstream new-board template were inspected. Implementation, native behavior and the Obsidian round trip remain unverified.
+Implemented on 2026-12-02. Behavior coverage lives in `Tests/CrowCoreTests/CommandPaletteTests.swift` and `CrowStoreTests.swift`: ranking and fuzzy abbreviations, duplicate-name detail, first-enabled/arrow selection, empty-query order and disabled reasons, marker detection, the upstream new-board template, Add Column byte preservation and duplicate headings, standalone filtering, navigation history, recents retention/deduplication, standalone view persistence, external board opening, discovery across vault/member/recent sources, safe creation after external changes, and Add Column revision/lock failures. `swift test` passes 125 tests.
+
+Native checks used disposable boards and an isolated `CROW_WORKSPACE_PATH`:
+- `⌘⇧P` opened the centered palette with query focus and the first enabled row highlighted; `⌘⇧P`/Escape dismissal worked through the same path.
+- Typing `cnbrd` matched **Create New Board** as the only result. Typing `clear` showed **Clear Filter Text** disabled with **Filter is already empty**; Down/Return on that row did nothing.
+- Create New Board wrote the upstream zero-column template, opened board mode immediately, showed the empty state **Add Column…**, and added the board to Recent Boards.
+- Add Column appended one `## Backlog` heading without touching frontmatter. Recent Boards reopened the board after relaunch.
+- Focus Filter, `needle` detail-only filtering, preserved Backlog/Done column order, Clear Filter Text, per-board independent filters, Jump to Column to a filtered-empty header and to a first visible card, Save Current Filter as a View, and Back history across board → view → board → All work were exercised. Source files were unchanged by filtering and saved views.
+- The palette was checked at 900×508 and at the minimum 700-wide window (480-point content height); labels, the Recent Boards section, disabled rows and the scrolling list remained readable, and the compact panel stayed inside the window. Palette rows expose type labels and disabled reasons, and the panel uses Prism tokens, Reduce Transparency and Reduce Motion paths.
+
+XCUITest now runs after changing the development app and UI-test targets to ad-hoc signing (`CODE_SIGNING_ALLOWED=YES`, `CODE_SIGN_IDENTITY=-`); the unsigned runner hung before connecting on macOS 27. `xcodebuild -project Crow.xcodeproj -scheme Crow -destination 'platform=macOS,arch=arm64' test` executed 29 UI tests: 18 passed and one pre-existing drag-and-drop test failed identically on the unmodified baseline commit. Passing native coverage includes palette opening/navigation, `⌘K` remaining Move Card Up (not the palette), `⌘⇧K` no longer opening the palette, Move Card Up, physical-key `⌘L` routing with the Move selected right menu command, Add Column, editor caret/draft restoration on palette cancel, the dirty-draft guard on palette navigation, Recent Boards removal without deleting its file, Recent Board Locate… recovery, standalone-view rename/removal without changing board bytes, and the existing save/conflict/window-close flows.
+
+Remaining or blocked: native Replace confirmation and save-panel cancellation still need a quiet manual pass; the store tests cover existing-destination refusal and a destination changed after confirmation. VoiceOver reading order, Increase Contrast, and large representative discovery counts remain unverified. The drag-and-drop UI test fails on the unmodified baseline and is unrelated to this feature. No Obsidian Kanban plugin installation was found in the accessible vault configuration, so the Obsidian round trip is unverified. Leader Key is not implemented in this branch; opening the palette posts `CrowDismissLeaderKey` so a later Leader session can dismiss its popup.
