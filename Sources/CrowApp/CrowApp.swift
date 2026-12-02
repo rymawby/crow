@@ -512,6 +512,95 @@ struct ImportFailure: Identifiable, Sendable {
     func leaderText(cardID: UUID, expected: Data, itemID: Int? = nil) throws -> String {
         try leaderRead(cardID: cardID, expected: expected, itemID: itemID).text
     }
+    var revealInFinder: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+
+    /// Re-read the development lock provider before an edit so a lock acquired
+    /// while the menu was open blocks the editor. Observed locks are retained,
+    /// matching the conservative behaviour of `poll()` and `save()`.
+    @discardableResult func refreshLocks() -> Bool {
+        do {
+            let locks = try lockProvider.locks()
+            lockProviderError = nil
+            for lock in locks where !fixtureLocks.contains(where: { $0.path == lock.path }) {
+                fixtureLocks.append(lock)
+            }
+            return true
+        } catch {
+            lockProviderError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func resolvedSourceURL(cardID: UUID) throws -> URL {
+        guard let source = card(id: cardID), let membership = member(id: cardID) else { throw LeaderActionError.unavailable }
+        var stale = false
+        guard let target = try? URL(
+            resolvingBookmarkData: membership.bookmark,
+            options: [.withSecurityScope, .withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ), !stale, target.standardizedFileURL == source.url.standardizedFileURL else {
+            throw LeaderActionError.unavailable
+        }
+        return target
+    }
+
+    /// Resolve the captured card to the editor it should open. Reads only the
+    /// in-memory projection; the existing editor and save path keep their own
+    /// disk, revision and lock checks.
+    func leaderEditTarget(cardID: UUID, expected: Data, itemID: Int? = nil) throws -> LeaderEditTarget {
+        guard let card = card(id: cardID), let snapshot = card.snapshot, snapshot.revision == expected else {
+            throw LeaderActionError.stale
+        }
+        guard refreshLocks() else {
+            throw LeaderActionError.lockStateUnavailable(reason: lockProviderError ?? "The development lock provider is unavailable.")
+        }
+        if let lock = lock(for: card) { throw LeaderActionError.locked(owner: lock.owner) }
+        _ = try leaderSourceFile(cardID: cardID)
+        guard let itemID else { return .note(cardID) }
+        let board = KanbanBoard(markdown: snapshot.text)
+        guard let item = board.columns.lazy.flatMap({ $0.cards }).first(where: { $0.id == itemID }) else {
+            throw LeaderActionError.stale
+        }
+        return .task(boardID: cardID, itemID: itemID, text: item.text, revision: snapshot.revision)
+    }
+
+    /// Resolve the exact file Finder should select. A board task reveals its
+    /// owning board file; a linked note is never substituted.
+    func leaderSourceFile(cardID: UUID) throws -> URL {
+        let target = try resolvedSourceURL(cardID: cardID)
+        let access = target.startAccessingSecurityScopedResource()
+        defer { if access { target.stopAccessingSecurityScopedResource() } }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue,
+              FileManager.default.isReadableFile(atPath: target.path) else {
+            throw LeaderActionError.unavailable
+        }
+        return target
+    }
+
+    /// Cheap in-memory availability for the popup. Dispatch performs the full
+    /// authority, lock and revision recheck.
+    func leaderEditDisabledReason(cardID: UUID, itemID: Int?) -> String? {
+        guard let card = card(id: cardID), let snapshot = card.snapshot else { return "The source file is unavailable." }
+        if let error = lockProviderError { return "Lock state is unavailable: \(error)" }
+        if let lock = lock(for: card) { return "Locked by \(lock.owner)." }
+        if let itemID {
+            let board = KanbanBoard(markdown: snapshot.text)
+            guard board.columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else {
+                return "This card is no longer in the board."
+            }
+        }
+        guard member(id: cardID) != nil else { return "The source file reference is unavailable." }
+        return nil
+    }
+
+    func leaderRevealDisabledReason(cardID: UUID) -> String? {
+        guard card(id: cardID)?.snapshot != nil else { return "The source file is unavailable." }
+        guard member(id: cardID) != nil else { return "The source file reference is unavailable." }
+        return nil
+    }
     func leaderRenderedText(_ read: LeaderRead, cardID: UUID) -> String {
         guard let card = card(id: cardID) else { return read.text }
         return LeaderText.rendered(read.text) { target in
@@ -928,6 +1017,7 @@ struct ContentView: View {
     @State private var leader: LeaderUIState?
     @State private var pendingCommand: (() -> Void)?
     @FocusState private var commandFocused: Bool
+    @FocusState private var boardItemFocused: Bool
     private let refreshTimer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
     var body: some View {
         ZStack {
@@ -1342,7 +1432,9 @@ struct ContentView: View {
                 destinations: context.destinations,
                 boardTargets: boardTargets,
                 hasT3Target: store.t3Projects.contains { T3DraftLink.isValidRepository($0.repository) },
-                hasObsidian: hasObsidian
+                hasObsidian: hasObsidian,
+                editDisabledReason: cardID.flatMap { store.leaderEditDisabledReason(cardID: $0, itemID: itemID) },
+                revealDisabledReason: cardID.flatMap { store.leaderRevealDisabledReason(cardID: $0) }
             )
             store.announce("Commands. \(leader?.rows.map(\.label).joined(separator: ", ") ?? "").")
             return
@@ -1387,6 +1479,7 @@ struct ContentView: View {
         }
         if key == "return" {
             guard let row = state.rows.indices.contains(state.highlight) ? state.rows[state.highlight] : nil else { return }
+            if let reason = row.disabledReason { store.announce(reason); return }
             handleLeader(row.key)
             return
         }
@@ -1394,7 +1487,14 @@ struct ContentView: View {
         case .root:
             guard let visible = state.rows.first(where: { $0.key == key.lowercased() }),
                   let node = LeaderUIState.registry.nodes.first(where: { $0.key == visible.key }) else { closeLeader(); return }
+            if let reason = visible.disabledReason { store.announce(reason); return }
             switch node {
+            case .action("e", _, _):
+                performLeaderEdit(state)
+                return
+            case .action("r", _, _):
+                performLeaderReveal(state)
+                return
             case .group("m", _, _): state.level = .move
             case .group("a", _, _): state.level = .apps
             case .action("k", _, _):
@@ -1514,6 +1614,73 @@ struct ContentView: View {
                 closeLeader(restoreFocus: false)
                 performLeaderMove(state, index: index)
             }
+        }
+    }
+    /// Reveal only requires the captured card/board to still be current. The
+    /// resolved file identity is rechecked separately by `leaderSourceFile`.
+    func leaderTargetValid(_ state: LeaderUIState) -> Bool {
+        switch state.origin {
+        case .workspace(let id, _, _):
+            return rootBoard == nil && store.selected == id && store.card(id: id) != nil
+        case .board(let id, _, _):
+            return rootBoard == id && store.card(id: id) != nil
+        }
+    }
+    func performLeaderEdit(_ state: LeaderUIState) {
+        guard leaderTargetValid(state), let cardID = state.cardID, let revision = state.revision else {
+            closeLeader(restoreFocus: false)
+            store.error = LeaderActionError.stale.localizedDescription
+            restoreBoardFocus()
+            return
+        }
+        do {
+            let target = try store.leaderEditTarget(cardID: cardID, expected: revision, itemID: state.itemID)
+            switch target {
+            case .note(let id):
+                guard let card = store.card(id: id) else { throw LeaderActionError.unavailable }
+                closeLeader(restoreFocus: false)
+                store.open(card)
+                store.beginEdit()
+                guard store.editing else {
+                    store.error = "The card could not be opened for editing."
+                    restoreBoardFocus()
+                    return
+                }
+                store.announce("Editing \(card.url.lastPathComponent).")
+            case .task(let boardID, let itemID, _, let taskRevision):
+                guard let boardCard = store.card(id: boardID), let snapshot = boardCard.snapshot,
+                      snapshot.revision == taskRevision else { throw LeaderActionError.stale }
+                let board = KanbanBoard(markdown: snapshot.text)
+                guard let item = board.columns.lazy.flatMap({ $0.cards }).first(where: { $0.id == itemID }) else {
+                    throw LeaderActionError.stale
+                }
+                closeLeader(restoreFocus: false)
+                boardItemDraft = item.text
+                boardItemRevision = taskRevision
+                editBoardItem = item
+            }
+        } catch {
+            closeLeader(restoreFocus: false)
+            store.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            restoreBoardFocus()
+        }
+    }
+    func performLeaderReveal(_ state: LeaderUIState) {
+        guard let cardID = state.cardID, leaderTargetValid(state) else {
+            closeLeader(restoreFocus: false)
+            store.error = LeaderActionError.stale.localizedDescription
+            restoreBoardFocus()
+            return
+        }
+        do {
+            let url = try store.leaderSourceFile(cardID: cardID)
+            closeLeader(restoreFocus: false)
+            store.revealInFinder(url)
+            store.announce("Revealed \(url.lastPathComponent) in Finder.")
+        } catch {
+            closeLeader(restoreFocus: false)
+            store.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            restoreBoardFocus()
         }
     }
     func openProjectMenu(_ state: inout LeaderUIState) {
@@ -1663,7 +1830,7 @@ struct ContentView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(row.disabledReason == nil ? row.label : "\(row.label), unavailable. \(row.disabledReason ?? "")")
-        .accessibilityHint(row.isBranch ? "Opens a submenu" : "Runs this command")
+        .accessibilityHint(row.disabledReason != nil ? "Unavailable" : (row.isBranch ? "Opens a submenu" : "Runs this command"))
     }
     func moveWorkspaceCard(_ direction: String) {
         guard let id = store.selected, let card = store.cards.first(where: { $0.id == id }), let start = workspaceCardFrames[id] else {
@@ -1932,7 +2099,7 @@ struct ContentView: View {
         .sheet(item: $editBoardItem) { item in
             VStack(alignment: .leading, spacing: 16) {
                 Text("Edit card").font(.title2)
-                TextField("Card text", text: $boardItemDraft)
+                TextField("Card text", text: $boardItemDraft).focused($boardItemFocused)
                 HStack {
                     Button("Cancel") { editBoardItem = nil }.keyboardShortcut(.cancelAction)
                     Spacer()
@@ -1940,7 +2107,7 @@ struct ContentView: View {
                         if let revision = boardItemRevision, store.editKanbanItem(boardID: card.id, itemID: item.id, text: boardItemDraft, expected: revision) { editBoardItem = nil }
                     }.keyboardShortcut(.defaultAction)
                 }
-            }.padding(24).frame(minWidth: 420)
+            }.padding(24).frame(minWidth: 420).onAppear { boardItemFocused = true }
         }
         .sheet(item: $selectedBoardItem) { item in
             VStack(alignment: .leading, spacing: 16) {
@@ -2134,6 +2301,8 @@ struct LeaderUIState {
         .action("e", "Open in default editor", "apps.editor")
     ]
     static let registry = try! LeaderRegistry(nodes: [
+        .action("e", "Edit selected card…", "card.edit"),
+        .action("r", "Reveal source in Finder", "card.reveal"),
         .group("m", "Move", []),
         .group("a", "Apps", appNodes),
         .action("k", "Open as Kanban board", "openBoard")
@@ -2156,6 +2325,8 @@ struct LeaderUIState {
     var boardMenu: LeaderDestinations?
     var hasT3Target = false
     var hasObsidian = false
+    var editDisabledReason: String?
+    var revealDisabledReason: String?
 
     var cardID: UUID? {
         switch origin {
@@ -2188,7 +2359,13 @@ struct LeaderUIState {
         case .root:
             return Self.registry.nodes.compactMap { node in
                 if node.key == "k", boardTargets.isEmpty { return nil }
-                return LeaderRow(id: "root-\(node.key)", key: node.key, label: node.label, detail: nil, disabledReason: nil, isBranch: node.children != nil)
+                let disabledReason: String?
+                switch node.key {
+                case "e": disabledReason = editDisabledReason
+                case "r": disabledReason = revealDisabledReason
+                default: disabledReason = nil
+                }
+                return LeaderRow(id: "root-\(node.key)", key: node.key, label: node.label, detail: nil, disabledReason: disabledReason, isBranch: node.children != nil)
             }
         case .apps:
             return Self.appNodes.filter { node in

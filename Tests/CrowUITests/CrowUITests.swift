@@ -17,7 +17,7 @@ final class CrowUITests: XCTestCase {
         var fixture = "---\ntitle: UI Fixture\nstatus: backlog\n---\n# UI Fixture\nOriginal body.\n"
         if name.contains("testLeaderDuplicateHeadingSecondBlockedIsDistinct") {
             fixture = "---\ntitle: UI Fixture\nkanban-plugin: board\n---\n## Backlog\n- [ ] First backlog task\n  Indented detail\n## Blocked\n- [ ] First blocked task\n## Work\n- [ ] Work task\n## Blocked\n- [ ] Second blocked task\n"
-        } else if name.contains("testLeaderOpensCardAsKanbanBoard") {
+        } else if name.contains("testLeaderOpensCardAsKanbanBoard") || name.contains("testLeaderEditsBoardTask") {
             fixture = "---\ntitle: UI Fixture\nkanban-plugin: board\n---\n## Backlog\n- [ ] Board task\n## Work\n- [ ] Work task\n"
         } else if name.contains("testOpenBoardAppearsInSidebar") {
             fixture = "---\ntitle: UI Fixture\nkanban-plugin: board\n---\n## Backlog\n- [ ] Board task\n## Work\n- [ ] Work task\n"
@@ -270,6 +270,39 @@ final class CrowUITests: XCTestCase {
         app.typeKey("k", modifierFlags: [])
         XCTAssertTrue(app.staticTexts["Backlog"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Board task"].waitForExistence(timeout: 5))
+    }
+
+    func testLeaderEditsWorkspaceCardWithoutChangingSource() throws {
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch.waitForExistence(timeout: 10))
+        let original = try String(contentsOf: note, encoding: .utf8)
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Commands"].waitForExistence(timeout: 5))
+        app.typeKey("e", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Editing Markdown"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), original)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), original)
+    }
+
+    func testLeaderEditsBoardTaskWithoutChangingBoard() throws {
+        let fixture = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch
+        XCTAssertTrue(fixture.waitForExistence(timeout: 10)); fixture.click()
+        app.buttons["Open as Kanban board"].click()
+        XCTAssertTrue(app.buttons["Board task"].waitForExistence(timeout: 5))
+        let original = try String(contentsOf: note, encoding: .utf8)
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Commands"].waitForExistence(timeout: 5))
+        app.typeKey("e", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Edit card"].waitForExistence(timeout: 5), app.debugDescription)
+        let field = app.textFields["Card text"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, "Board task")
+        app.buttons["Cancel"].click()
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), original)
     }
 
     func testLeaderUnmatchedKeyClosesWithoutMoving() throws {
