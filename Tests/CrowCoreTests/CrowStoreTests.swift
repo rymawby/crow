@@ -4,6 +4,181 @@ import XCTest
 import CrowCore
 
 final class CrowStoreTests: XCTestCase {
+    @MainActor func testDraftPayloadRejectsChangedFileAndPreservesContents() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("fixture.md")
+        try Data("# Original\n".utf8).write(to: note)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles([note]); await store.waitForFileOperations()
+        let card = try XCTUnwrap(store.cards.first), revision = try XCTUnwrap(card.snapshot?.revision)
+        XCTAssertEqual(try store.leaderText(cardID: card.id, expected: revision, itemID: nil), "# Original\n")
+        try Data("# External\n".utf8).write(to: note)
+        XCTAssertThrowsError(try store.leaderText(cardID: card.id, expected: revision, itemID: nil))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "# External\n")
+    }
+    @MainActor func testLeaderMoveKeepsFilteredViewAndSourceBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = (0...1).map { root.appendingPathComponent("\($0).md") }
+        let bytes = Data("---\nstatus: backlog\n---\n# Fixture\n".utf8)
+        for url in urls { try bytes.write(to: url) }
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles(urls); await store.waitForFileOperations()
+        store.switchView("Backlog")
+        let id = try XCTUnwrap(store.selected)
+        XCTAssertTrue(store.moveWorkspaceCard(id, to: .work))
+        XCTAssertEqual(store.view, "Backlog")
+        XCTAssertNotEqual(store.selected, id)
+        XCTAssertEqual(store.status(try XCTUnwrap(store.cards.first(where: { $0.id == id }))), .work)
+        for url in urls { XCTAssertEqual(try Data(contentsOf: url), bytes) }
+    }
+    @MainActor func testLeaderReadOffersResolvedLinkedNotesAndOwningBoardLabel() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("fixture.md")
+        let other = root.appendingPathComponent("other.md")
+        let board = root.appendingPathComponent("board.md")
+        try Data("# Fixture\nSee [[Other]].\n".utf8).write(to: note)
+        try Data("# Other\n".utf8).write(to: other)
+        try Data("## Do\n- [ ] Task [[Other]]\n".utf8).write(to: board)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles([note, other, board]); await store.waitForFileOperations()
+        let card = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "fixture.md" }))
+        let read = try store.leaderRead(cardID: card.id, expected: try XCTUnwrap(card.snapshot?.revision))
+        XCTAssertEqual(read.fileLabel, "Source file")
+        XCTAssertEqual(read.links.map(\.label), ["Source file", "Other"])
+        XCTAssertEqual(read.links.map(\.key), ["1", "2"])
+        let boardCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "board.md" }))
+        let boardRead = try store.leaderRead(cardID: boardCard.id, expected: try XCTUnwrap(boardCard.snapshot?.revision), itemID: 1)
+        XCTAssertEqual(boardRead.fileLabel, "Owning board")
+        XCTAssertEqual(boardRead.links.first?.label, "Owning board")
+        XCTAssertTrue(boardRead.links.contains { $0.label == "Other" })
+    }
+    @MainActor func testOpenBoardRefsPersistAndResolveWorkspaceCard() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let board = root.appendingPathComponent("Board.md")
+        try Data("## Backlog\n- [ ] Task\n".utf8).write(to: board)
+        let storage = root.appendingPathComponent("workspace.json")
+        let store = CrowStore(storage: storage, lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles([board]); await store.waitForFileOperations()
+        let card = try XCTUnwrap(store.cards.first)
+        store.registerOpenBoard(cardID: card.id)
+        XCTAssertEqual(store.workspace.openBoards.map(\.path), [board.resolvingSymlinksInPath().standardizedFileURL.path])
+        XCTAssertEqual(store.workspace.currentBoardPath, store.workspace.openBoards.first?.path)
+        let restored = CrowStore(storage: storage, lockProvider: UnlockedProvider())
+        await restored.waitForFileOperations()
+        let ref = try XCTUnwrap(restored.workspace.openBoards.first)
+        XCTAssertEqual(restored.resolveBoardRef(ref), restored.cards.first?.id)
+        restored.closeOpenBoard(path: ref.path)
+        XCTAssertTrue(restored.workspace.openBoards.isEmpty)
+        XCTAssertNil(restored.workspace.currentBoardPath)
+    }
+    @MainActor func testOpenBoardRefsPersistAndResolveVaultBoard() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let vault = root.appendingPathComponent("Vault")
+        try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let board = vault.appendingPathComponent("Board.md")
+        try Data("## Backlog\n- [ ] Task\n".utf8).write(to: board)
+        let storage = root.appendingPathComponent("workspace.json")
+        let store = CrowStore(storage: storage, lockProvider: UnlockedProvider())
+        let bookmark = try vault.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        store.workspace.vaults = [VaultSource(bookmark: bookmark, path: vault.path)]
+        store.restoreVault(); await store.waitForVaultIndex()
+        store.ensureVaultNote(board)
+        for _ in 0..<100 where store.linkedCards.isEmpty { try await Task.sleep(nanoseconds: 20_000_000) }
+        let card = try XCTUnwrap(store.linkedCards.values.first(where: { $0.url.lastPathComponent == "Board.md" }))
+        store.registerOpenBoard(cardID: card.id)
+        XCTAssertNil(store.workspace.openBoards.first?.cardID)
+        let restored = CrowStore(storage: storage, lockProvider: UnlockedProvider())
+        restored.workspace.vaults = [VaultSource(bookmark: bookmark, path: vault.path)]
+        restored.restoreVault(); await restored.waitForVaultIndex()
+        let ref = try XCTUnwrap(restored.workspace.openBoards.first)
+        XCTAssertNil(restored.resolveBoardRef(ref))
+        restored.ensureVaultNote(URL(fileURLWithPath: ref.path))
+        for _ in 0..<100 where restored.resolveBoardRef(ref) == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertNotNil(restored.resolveBoardRef(ref))
+    }
+    @MainActor func testLeaderBoardTargetsFindsLinkedBoardsFromBoardTask() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let parent = root.appendingPathComponent("parent.md")
+        let child = root.appendingPathComponent("Child Board.md")
+        let plain = root.appendingPathComponent("Plain Note.md")
+        let linkNote = root.appendingPathComponent("link-note.md")
+        try Data("## Do\n- [ ] [[Child Board]]\n- [ ] [[Plain Note]]\n".utf8).write(to: parent)
+        try Data("## Backlog\n- [ ] Child task\n".utf8).write(to: child)
+        try Data("# Plain Note\n".utf8).write(to: plain)
+        try Data("# Link note\n[[Child Board]]\n".utf8).write(to: linkNote)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles([parent, child, plain, linkNote]); await store.waitForFileOperations()
+        let parentCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "parent.md" }))
+        let childCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "Child Board.md" }))
+        let linkCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "link-note.md" }))
+
+        let linked = store.leaderBoardTargets(cardID: parentCard.id, itemID: 1)
+        XCTAssertEqual(linked.map(\.title), ["Child Board"])
+        XCTAssertEqual(linked.first?.cardID, childCard.id)
+        XCTAssertTrue(store.leaderBoardTargets(cardID: parentCard.id, itemID: 2).isEmpty)
+
+        let own = store.leaderBoardTargets(cardID: childCard.id, itemID: nil)
+        XCTAssertEqual(own.map(\.cardID), [childCard.id])
+        let linkedFromNote = store.leaderBoardTargets(cardID: linkCard.id, itemID: nil)
+        XCTAssertEqual(linkedFromNote.map(\.cardID), [childCard.id])
+    }
+    @MainActor func testLeaderBoardTargetsLoadsLinkedVaultBoard() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let vault = root.appendingPathComponent("Vault")
+        try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let parent = vault.appendingPathComponent("Parent.md")
+        let child = vault.appendingPathComponent("Child Board.md")
+        try Data("## Do\n- [ ] [[Child Board]]\n".utf8).write(to: parent)
+        try Data("## Backlog\n- [ ] Child task\n".utf8).write(to: child)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles([parent]); await store.waitForFileOperations()
+        let bookmark = try vault.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        store.workspace.vaults = [VaultSource(bookmark: bookmark, path: vault.path)]
+        store.restoreVault()
+        await store.waitForVaultIndex()
+        let parentCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "Parent.md" }))
+        _ = store.leaderBoardTargets(cardID: parentCard.id, itemID: 1)
+        for _ in 0..<100 where store.linkedCards.isEmpty {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let targets = store.leaderBoardTargets(cardID: parentCard.id, itemID: 1)
+        XCTAssertEqual(targets.map(\.title), ["Child Board"])
+    }
+    @MainActor func testObsidianAppURLUsesOwningVaultAndNestedPath() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let vault = root.appendingPathComponent("My Vault")
+        let notes = vault.appendingPathComponent("Notes")
+        try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = notes.appendingPathComponent("Alpha.md")
+        let outside = root.appendingPathComponent("Outside.md")
+        try Data("# Alpha\n".utf8).write(to: note)
+        try Data("# Outside\n".utf8).write(to: outside)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations(); store.importFiles([note, outside]); await store.waitForFileOperations()
+        let card = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "Alpha.md" }))
+        let url = try XCTUnwrap(store.obsidianAppURL(cardID: card.id))
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.scheme, "obsidian")
+        XCTAssertEqual(components.host, "open")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "vault" }?.value, "My Vault")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "file" }?.value, "Notes/Alpha")
+        let outsideCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "Outside.md" }))
+        XCTAssertNil(store.obsidianAppURL(cardID: outsideCard.id))
+    }
     @MainActor func testMultipleVaultsAndIndividualFileSurviveRestartWithoutModifyingNotes() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let a = base.appendingPathComponent("A"), b = base.appendingPathComponent("B")

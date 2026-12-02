@@ -70,6 +70,7 @@ struct ImportFailure: Identifiable, Sendable {
     @Published var lockProviderError: String?
     private let lockProvider: any LockProvider
     private let readFile: @Sendable (URL) throws -> FileSnapshot
+    let t3Projects: [T3Project]
     private var selectionByView: [String: UUID] = [:]
     var scrollPositions: [String: CGPoint] = [:]
     var cardMidpoints: [UUID: CGFloat] = [:]
@@ -81,6 +82,7 @@ struct ImportFailure: Identifiable, Sendable {
     private let storage: URL
     init(storage override: URL? = nil, lockProvider suppliedProvider: (any LockProvider)? = nil, readFile: @escaping @Sendable (URL) throws -> FileSnapshot = { try FileRepository.read($0) }) {
         self.readFile = readFile
+        self.t3Projects = T3ProjectCatalog.load()
         if let override { storage = override }
         else if let path = ProcessInfo.processInfo.environment["CROW_WORKSPACE_PATH"] { storage = URL(fileURLWithPath: path) }
         else { storage = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Crow/workspace.json") }
@@ -613,6 +615,298 @@ struct ImportFailure: Identifiable, Sendable {
         guard memberships[id] != nil else { return }
         workspace.place(id, in: status); reconcileSelection(); persist(); refresh()
     }
+    struct LeaderRead {
+        let text: String
+        let sourceURL: URL?
+        let fileURL: URL
+        let obsidianURL: URL?
+        let fileLabel: String
+        let noteLinks: [LeaderChoice]
+        var links: [LeaderChoice] {
+            LeaderPayload.links(sourceURL: sourceURL, fileURL: fileURL, obsidianURL: obsidianURL, fileLabel: fileLabel, linkedNotes: noteLinks)
+        }
+    }
+    struct LeaderBoardTarget: Identifiable, Equatable {
+        let cardID: UUID
+        let url: URL
+        let title: String
+        var id: UUID { cardID }
+    }
+    func leaderBoardTargets(cardID: UUID, itemID: Int?) -> [LeaderBoardTarget] {
+        guard let card = card(id: cardID), let snapshot = card.snapshot else { return [] }
+        let sourceURL = card.url.resolvingSymlinksInPath().standardizedFileURL
+        func loadedCard(url: URL, id: UUID?) -> Card? {
+            if let id, let found = cards.first(where: { $0.id == id }) ?? linkedCards.values.first(where: { $0.id == id }) { return found }
+            return cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url }) ?? linkedCards[url]
+        }
+        func boardTarget(url: URL, title: String?, id: UUID?) -> LeaderBoardTarget? {
+            guard let target = loadedCard(url: url, id: id), let targetSnapshot = target.snapshot,
+                  KanbanBoardCommand.unavailableReason(markdown: targetSnapshot.text, alreadyOpen: false) == nil else { return nil }
+            let label = title ?? target.projection?.title ?? url.deletingPathExtension().lastPathComponent
+            return LeaderBoardTarget(cardID: target.id, url: url, title: label)
+        }
+        var targets: [LeaderBoardTarget] = []
+        var seen = Set<URL>()
+        if itemID == nil, let selfTarget = boardTarget(url: sourceURL, title: card.projection?.title, id: card.id) {
+            // A workspace card that is itself a board is the direct target.
+            return [selfTarget]
+        }
+        let text: String
+        if let itemID {
+            let board = KanbanBoard(markdown: snapshot.text)
+            guard let item = board.columns.flatMap(\.cards).first(where: { $0.id == itemID }) else { return targets }
+            text = ([item.text] + item.details).joined(separator: "\n")
+        } else {
+            text = snapshot.text
+        }
+        for reference in WikiReference.parse(text) {
+            switch resolveWiki(reference, source: card.url, candidates: wikiCandidates) {
+            case .found(let index):
+                let url = wikiCandidates[index].resolvingSymlinksInPath().standardizedFileURL
+                guard url != sourceURL, seen.insert(url).inserted else { continue }
+                if let target = boardTarget(url: url, title: reference.label.isEmpty ? nil : reference.label, id: nil) {
+                    targets.append(target)
+                } else if !cards.contains(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url }), linkedCards[url] == nil {
+                    ensureVaultNote(url)
+                }
+            case .ambiguous, .missing:
+                continue
+            }
+        }
+        return targets
+    }
+    func linkedNoteLinks(text: String, source: URL) -> [LeaderChoice] {
+        var seen = Set<URL>()
+        var notes: [LeaderChoice] = []
+        let sourceURL = source.resolvingSymlinksInPath().standardizedFileURL
+        for reference in WikiReference.parse(text) where !reference.embedded {
+            switch resolveWiki(reference, source: source, candidates: wikiCandidates) {
+            case .found(let index):
+                let url = wikiCandidates[index].resolvingSymlinksInPath().standardizedFileURL
+                guard url != sourceURL, seen.insert(url).inserted else { continue }
+                let label = reference.label.isEmpty ? url.deletingPathExtension().lastPathComponent : reference.label
+                let value = (obsidianURL(for: url) ?? url).absoluteString
+                notes.append(LeaderChoice(id: "note-\(url.path)", key: "", label: label, detail: url.path, value: value))
+            case .ambiguous, .missing:
+                continue
+            }
+        }
+        return notes
+    }
+    func leaderRead(cardID: UUID, expected: Data, itemID: Int? = nil) throws -> LeaderRead {
+        guard let source = card(id: cardID), let snapshot = source.snapshot, snapshot.revision == expected, let membership = member(id: cardID) else { throw FileError.changed }
+        var stale = false
+        let target = try URL(resolvingBookmarkData: membership.bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+        guard !stale, target.standardizedFileURL == source.url.standardizedFileURL else { throw FileError.bookmarkUnavailable }
+        let access = target.startAccessingSecurityScopedResource(); defer { if access { target.stopAccessingSecurityScopedResource() } }
+        let current = try FileRepository.read(target)
+        guard current.revision == expected else { throw FileError.changed }
+        let text = try itemID.map { try KanbanEditor.taskMarkdown(markdown: current.text, itemID: $0) } ?? current.text
+        return LeaderRead(text: text, sourceURL: source.projection?.sourceURL, fileURL: target, obsidianURL: obsidianURL(for: target), fileLabel: itemID == nil ? "Source file" : "Owning board", noteLinks: linkedNoteLinks(text: text, source: target))
+    }
+    func leaderText(cardID: UUID, expected: Data, itemID: Int? = nil) throws -> String {
+        try leaderRead(cardID: cardID, expected: expected, itemID: itemID).text
+    }
+    var revealInFinder: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+
+    /// Re-read the development lock provider before an edit so a lock acquired
+    /// while the menu was open blocks the editor. Observed locks are retained,
+    /// matching the conservative behaviour of `poll()` and `save()`.
+    @discardableResult func refreshLocks() -> Bool {
+        do {
+            let locks = try lockProvider.locks()
+            lockProviderError = nil
+            for lock in locks where !fixtureLocks.contains(where: { $0.path == lock.path }) {
+                fixtureLocks.append(lock)
+            }
+            return true
+        } catch {
+            lockProviderError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func resolvedSourceURL(cardID: UUID) throws -> URL {
+        guard let source = card(id: cardID), let membership = member(id: cardID) else { throw LeaderActionError.unavailable }
+        var stale = false
+        guard let target = try? URL(
+            resolvingBookmarkData: membership.bookmark,
+            options: [.withSecurityScope, .withoutUI],
+            relativeTo: nil,
+            bookmarkDataIsStale: &stale
+        ), !stale, target.standardizedFileURL == source.url.standardizedFileURL else {
+            throw LeaderActionError.unavailable
+        }
+        return target
+    }
+
+    /// Resolve the captured card to the editor it should open. Reads only the
+    /// in-memory projection; the existing editor and save path keep their own
+    /// disk, revision and lock checks.
+    func leaderEditTarget(cardID: UUID, expected: Data, itemID: Int? = nil) throws -> LeaderEditTarget {
+        guard let card = card(id: cardID), let snapshot = card.snapshot, snapshot.revision == expected else {
+            throw LeaderActionError.stale
+        }
+        guard refreshLocks() else {
+            throw LeaderActionError.lockStateUnavailable(reason: lockProviderError ?? "The development lock provider is unavailable.")
+        }
+        if let lock = lock(for: card) { throw LeaderActionError.locked(owner: lock.owner) }
+        _ = try leaderSourceFile(cardID: cardID)
+        guard let itemID else { return .note(cardID) }
+        let board = KanbanBoard(markdown: snapshot.text)
+        guard let item = board.columns.lazy.flatMap({ $0.cards }).first(where: { $0.id == itemID }) else {
+            throw LeaderActionError.stale
+        }
+        return .task(boardID: cardID, itemID: itemID, text: item.text, revision: snapshot.revision)
+    }
+
+    /// Resolve the exact file Finder should select. A board task reveals its
+    /// owning board file; a linked note is never substituted.
+    func leaderSourceFile(cardID: UUID) throws -> URL {
+        let target = try resolvedSourceURL(cardID: cardID)
+        let access = target.startAccessingSecurityScopedResource()
+        defer { if access { target.stopAccessingSecurityScopedResource() } }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: target.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue,
+              FileManager.default.isReadableFile(atPath: target.path) else {
+            throw LeaderActionError.unavailable
+        }
+        return target
+    }
+
+    /// Cheap in-memory availability for the popup. Dispatch performs the full
+    /// authority, lock and revision recheck.
+    func leaderEditDisabledReason(cardID: UUID, itemID: Int?) -> String? {
+        guard let card = card(id: cardID), let snapshot = card.snapshot else { return "The source file is unavailable." }
+        if let error = lockProviderError { return "Lock state is unavailable: \(error)" }
+        if let lock = lock(for: card) { return "Locked by \(lock.owner)." }
+        if let itemID {
+            let board = KanbanBoard(markdown: snapshot.text)
+            guard board.columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else {
+                return "This card is no longer in the board."
+            }
+        }
+        guard member(id: cardID) != nil else { return "The source file reference is unavailable." }
+        return nil
+    }
+
+    func leaderRevealDisabledReason(cardID: UUID) -> String? {
+        guard card(id: cardID)?.snapshot != nil else { return "The source file is unavailable." }
+        guard member(id: cardID) != nil else { return "The source file reference is unavailable." }
+        return nil
+    }
+    func leaderRenderedText(_ read: LeaderRead, cardID: UUID) -> String {
+        guard let card = card(id: cardID) else { return read.text }
+        return LeaderText.rendered(read.text) { target in
+            guard let ref = WikiReference.parse("![[\(target)]]").first else { return nil }
+            switch resolveWiki(ref, source: card.url, candidates: wikiCandidates) {
+            case .found(let index):
+                let url = wikiCandidates[index]
+                let targetCard = cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url }) ?? linkedCards[url]
+                if let snapshot = targetCard?.snapshot { return WikiResolver.excerpt(ref.fragment, markdown: snapshot.text) }
+                ensureVaultNote(url)
+                return nil
+            case .ambiguous, .missing:
+                return nil
+            }
+        }
+    }
+    func enclosingObsidianVault(for file: URL) -> URL? {
+        var directory = file.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        while directory.path != "/" {
+            if FileManager.default.fileExists(atPath: directory.appendingPathComponent(".obsidian").path) { return directory }
+            directory.deleteLastPathComponent()
+        }
+        return nil
+    }
+    func obsidianURL(for file: URL) -> URL? {
+        let path = file.resolvingSymlinksInPath().standardizedFileURL.path
+        let roots = workspace.vaults.compactMap { vault -> (String, URL)? in
+            let url = URL(fileURLWithPath: vault.path).resolvingSymlinksInPath().standardizedFileURL
+            return path.hasPrefix(url.path + "/") ? (url.path, url) : nil
+        }
+        let connected = roots.max(by: { $0.0.count < $1.0.count })?.1
+        let root = enclosingObsidianVault(for: file) ?? connected
+        guard let root else { return nil }
+        let relative = String(path.dropFirst(root.path.count + 1))
+        let note = (relative as NSString).deletingPathExtension
+        var components = URLComponents()
+        components.scheme = "obsidian"
+        components.host = "open"
+        components.queryItems = [
+            URLQueryItem(name: "vault", value: root.lastPathComponent),
+            URLQueryItem(name: "file", value: note)
+        ]
+        return components.url
+    }
+    func obsidianAppURL(cardID: UUID) -> URL? {
+        guard let card = card(id: cardID) else { return nil }
+        return obsidianURL(for: card.url)
+    }
+    func resolveBoardRef(_ ref: OpenBoardRef) -> UUID? {
+        if let id = ref.cardID, let card = card(id: id), card.url.resolvingSymlinksInPath().standardizedFileURL.path == ref.path {
+            return id
+        }
+        if let card = cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL.path == ref.path }) {
+            return card.id
+        }
+        if let card = linkedCards.values.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL.path == ref.path }) {
+            return card.id
+        }
+        return nil
+    }
+    func registerOpenBoard(cardID: UUID) {
+        guard let card = card(id: cardID) else { return }
+        let path = card.url.resolvingSymlinksInPath().standardizedFileURL.path
+        let title = card.projection?.title ?? card.url.deletingPathExtension().lastPathComponent
+        let workspaceID = cards.contains(where: { $0.id == cardID }) ? cardID : nil
+        if let index = workspace.openBoards.firstIndex(where: { $0.path == path }) {
+            workspace.openBoards[index].cardID = workspaceID
+            workspace.openBoards[index].title = title
+        } else {
+            workspace.openBoards.append(OpenBoardRef(path: path, cardID: workspaceID, title: title))
+        }
+        workspace.currentBoardPath = path
+        persist()
+    }
+    func setCurrentBoardPath(_ path: String?) {
+        guard workspace.currentBoardPath != path else { return }
+        workspace.currentBoardPath = path
+        persist()
+    }
+    func closeOpenBoard(path: String) {
+        workspace.openBoards.removeAll { $0.path == path }
+        if workspace.currentBoardPath == path {
+            workspace.currentBoardPath = workspace.openBoards.last?.path
+        }
+        persist()
+    }
+    func prepareT3Draft(cardID: UUID, expected: Data, itemID: Int?, payload: T3PayloadKind, link: URL?, project: T3Project) throws -> URL {
+        guard T3DraftLink.isValidRepository(project.repository) else { throw T3DraftLink.LinkError.invalidRepository }
+        let read = try leaderRead(cardID: cardID, expected: expected, itemID: itemID)
+        let text: String
+        switch payload {
+        case .text: text = read.text
+        case .renderedText: text = leaderRenderedText(read, cardID: cardID)
+        case .link:
+            guard let link else { throw T3DraftLink.LinkError.empty }
+            text = link.absoluteString
+        case .file: throw T3DraftLink.LinkError.empty
+        }
+        return try T3DraftLink.make(text: text, repository: project.repository)
+    }
+    @discardableResult func moveWorkspaceCard(_ id: UUID, to destination: Workflow) -> Bool {
+        guard workspaceError == nil, selected == id, let card = cards.first(where: { $0.id == id }), visible(card), status(card) != destination else { return false }
+        let first = cards.first(where: { status($0) == destination && $0.id != id })?.id
+        workspace.placeAtTop(id, in: destination, before: first)
+        let order = Dictionary(uniqueKeysWithValues: workspace.files.enumerated().map { ($0.element.id, $0.offset) })
+        cards.sort { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
+        reconcileSelection()
+        if selected == id { navigationRequest += 1 } else { announce("Moved to \(destination.label).") }
+        persist()
+        return true
+    }
     @discardableResult func moveKanbanItem(boardID: UUID, itemID: Int, destinationID: Int, expected: Data, vertical: Int = 0) -> Bool {
         guard !editing, let source = card(id: boardID), let snapshot = source.snapshot,
               snapshot.revision == expected, let member = member(id: boardID) else { error = "The board changed. Reload it before moving a card."; refresh(); return false }
@@ -815,7 +1109,19 @@ struct ImportFailure: Identifiable, Sendable {
         if selected != nil { announce("Selection changed to a matching card.") }
         else if hadSelection { announce("No matching cards.") }
     }
-    func remove(_ id: UUID) { if focused == id && !close() { return }; if workspace.defaultBoardID == id { workspace.defaultBoardID = nil }; workspace.files.removeAll { $0.id == id }; cards.removeAll { $0.id == id }; if selected == id { selected = nil; reconcileSelection() }; persist(); refresh() }
+    func remove(_ id: UUID) {
+        if focused == id && !close() { return }
+        if let card = cards.first(where: { $0.id == id }) {
+            let path = card.url.resolvingSymlinksInPath().standardizedFileURL.path
+            workspace.openBoards.removeAll { $0.path == path }
+            if workspace.currentBoardPath == path { workspace.currentBoardPath = nil }
+        }
+        if workspace.defaultBoardID == id { workspace.defaultBoardID = nil }
+        workspace.files.removeAll { $0.id == id }
+        cards.removeAll { $0.id == id }
+        if selected == id { selected = nil; reconcileSelection() }
+        persist(); refresh()
+    }
     func locate(_ id: UUID) {
         let panel = NSOpenPanel(); panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]; panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url?.resolvingSymlinksInPath(), let index = workspace.files.firstIndex(where: { $0.id == id }) else { return }
@@ -870,12 +1176,14 @@ struct ContentView: View {
     @EnvironmentObject var store: CrowStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @FocusState private var searchFocused: Bool
     @FocusState private var boardFocused: Bool
     @FocusState private var cardFocus: UUID?
     @FocusState private var editorFocused: Bool
     @State private var rootBoard: UUID?
     @State private var navigationHistory = NavigationHistory()
+    @State private var boardHistory: [UUID] = []
     @State private var selectedBoardItem: KanbanBoard.Item?
     @State private var editBoardItem: KanbanBoard.Item?
     @State private var boardItemDraft = ""
@@ -917,6 +1225,8 @@ struct ContentView: View {
     @State private var paletteOriginResponder: NSResponder?
     @State private var paletteOriginWasEditor = false
     @FocusState private var paletteFocused: Bool
+    @State private var leader: LeaderUIState? = nil
+    @FocusState private var boardItemFocused: Bool
     @State private var showingAddColumn = false
     @State private var addColumnName = ""
     @State private var addColumnError: String?
@@ -941,25 +1251,45 @@ struct ContentView: View {
                 PaletteKeyboard(onMove: { movePaletteHighlight($0) }, onActivate: { activatePaletteHighlight() }, onCancel: { closePalette(restoreFocus: true) })
                     .frame(width: 0, height: 0)
             }
+            if let state = leader {
+                GeometryReader { geometry in
+                    leaderPopup(state)
+                        .frame(width: min(320, max(220, geometry.size.width - 32)))
+                        .frame(maxHeight: min(440, max(180, geometry.size.height - 32)))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(16)
+                }
+            }
         }
         .background(CrowTheme.Palette.deepWater)
         .foregroundColor(CrowTheme.Palette.paper)
         .preferredColorScheme(.dark)
         .animation(store.focused == nil ? CrowTheme.Motion.dismiss(reduceMotion: reduceMotion) : CrowTheme.Motion.expand(reduceMotion: reduceMotion), value: store.focused)
-        .background(BoardKeyboard(store: store, rootBoardOpen: rootBoard != nil, paletteOpen: paletteOpen))
+        .background(BoardKeyboard(store: store, rootBoardOpen: rootBoard != nil, paletteOpen: paletteOpen, leaderOpen: Binding(get: { leader != nil }, set: { if !$0 { leader = nil } })))
         .background(WindowCloseProtection(store: store))
-        .onAppear {
-            navigationHistory = NavigationHistory(initial: .view(store.view))
-            if let id = store.workspace.defaultBoardID { navigateToBoard(id) }
+        .task {
+            await store.waitForFileOperations()
+            restoreOpenBoards()
+            if navigationHistory.entries.isEmpty {
+                navigationHistory = NavigationHistory(initial: rootBoard.map { .board($0) } ?? .view(store.view))
+            }
         }
-        .onChange(of: store.workspace.defaultBoardID) { id in if let id { navigateToBoard(id) } }
+        .onAppear {
+            if navigationHistory.entries.isEmpty {
+                navigationHistory = NavigationHistory(initial: rootBoard.map { .board($0) } ?? .view(store.view))
+            }
+        }
+        .onChange(of: store.workspace.defaultBoardID) { id in if let id { openBoard(id) } }
         .onReceive(refreshTimer) { _ in store.poll() }
         .onChange(of: store.view) { newView in
-            rootBoard = nil
+            leader = nil
+            showWorkspace()
             kanbanSelectionValid = true
             navigationHistory.record(.view(newView))
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in leader = nil }
         .onChange(of: rootBoard) { _ in
+            leader = nil
             kanbanFlight = nil; kanbanCursor = KanbanCursor(); kanbanSelectionValid = true; cursorRequest += 1
         }
         .onChange(of: reduceMotion) { if $0 { kanbanFlight = nil } }
@@ -970,6 +1300,7 @@ struct ContentView: View {
         .onChange(of: store.vaultIndexing) { indexing in
             if paletteOpen && !indexing { Task { await store.discoverBoards() } }
         }
+        .onChange(of: store.linkedCards.count) { _ in refreshLeaderBoards() }
         .onChange(of: store.focused) { id in
             if id == nil {
                 DispatchQueue.main.async {
@@ -992,6 +1323,10 @@ struct ContentView: View {
             guard !(responder is NSTextView) && !(responder is NSTextField) else { return }
             if rootBoard != nil { NotificationCenter.default.post(name: .crowKanbanKey, object: "moveRight") }
             else { moveWorkspaceCard("moveRight") }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crowLeader)) { notification in
+            guard let key = notification.object as? String else { return }
+            handleLeader(key)
         }
         .alert("Crow", isPresented: errorPresented) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
         .sheet(isPresented: $store.showingMove) {
@@ -1062,6 +1397,11 @@ struct ContentView: View {
                             if !available { Button("Locate board…") { locateStandaloneViewBoard(view) } }
                         }
                     }
+                    if !store.workspace.openBoards.isEmpty {
+                        Divider().padding(.vertical, 6)
+                        Text("Open boards").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+                        ForEach(store.workspace.openBoards) { ref in openBoardRow(ref) }
+                    }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.frame(maxHeight: .infinity, alignment: .top)
             Text("Local Markdown").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
@@ -1081,6 +1421,25 @@ struct ContentView: View {
             Picker("File", selection: $filterAvailability) { Text("Any").tag("Any"); Text("Available").tag("Available"); Text("Unavailable").tag("Unavailable") }
             HStack { Button("Cancel") { showingFilter = false }; Spacer(); Button("Save") { saveFilterFromSheet() }.disabled(filterName.isEmpty || filterStatusesInvalid) }
         }.padding(24).frame(width: 360)
+    }
+    @ViewBuilder func openBoardRow(_ ref: OpenBoardRef) -> some View {
+        let card = store.resolveBoardRef(ref).flatMap { store.card(id: $0) }
+        let title = card?.projection?.title ?? ref.title
+        HStack(spacing: 4) {
+            Button { openBoardRef(ref) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "rectangle.split.3x1").font(.caption2)
+                    Text(title).lineLimit(1)
+                    Spacer(minLength: 0)
+                }.padding(6).background(store.workspace.currentBoardPath == ref.path ? Color.white.opacity(0.13) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain).help(title)
+            Button { closeBoard(ref) } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).padding(4)
+            }.buttonStyle(.plain)
+            .help("Close \(title)")
+            .accessibilityLabel("Close \(title) board")
+        }.font(.caption)
     }
     func commaValues(_ value: String) -> [String] { value.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
     var filterStatusesInvalid: Bool { commaValues(filterStatuses).contains { Workflow(rawValue: $0.lowercased()) == nil } }
@@ -1153,8 +1512,10 @@ struct ContentView: View {
             if store.editing { DispatchQueue.main.async { editorFocused = true } }
             return false
         }
-        withAnimation(CrowTheme.Motion.expand(reduceMotion: reduceMotion)) { store.switchView(id) }
-        rootBoard = nil
+        withAnimation(CrowTheme.Motion.expand(reduceMotion: reduceMotion)) {
+            store.switchView(id)
+            showWorkspace()
+        }
         if record { navigationHistory.record(.view(id)) }
         return true
     }
@@ -1166,10 +1527,10 @@ struct ContentView: View {
             if store.editing { DispatchQueue.main.async { editorFocused = true } }
             return false
         }
-        store.recordBoardVisit(card)
-        withAnimation(CrowTheme.Motion.expand(reduceMotion: reduceMotion)) { rootBoard = id }
-        visibleBoardColumn = 0
-        if record { navigationHistory.record(destination ?? .board(id)) }
+        withAnimation(CrowTheme.Motion.expand(reduceMotion: reduceMotion)) {
+            openBoard(id, resetHistory: record, destination: destination)
+        }
+        _ = card
         return true
     }
     func applyDestination(_ destination: CrowDestination) {
@@ -1345,16 +1706,6 @@ struct ContentView: View {
             }
             if wasEditor, store.editing { editorFocused = true; return }
             restoreBoardFocus()
-        }
-    }
-    func restoreBoardFocus() {
-        DispatchQueue.main.async {
-            if rootBoard == nil {
-                boardFocused = true
-                NSApp.keyWindow?.makeFirstResponder(nil)
-            } else {
-                focusedColumnHeader = kanbanCursor.column
-            }
         }
     }
     func refreshPaletteHighlight(force: Bool = false, items: [PaletteItem]? = nil) {
@@ -1756,8 +2107,574 @@ struct ContentView: View {
                     } }
                 }
             }
-            HStack { Text("Each card is one local file · Moving a card does not change its Markdown status"); Spacer(); Text("⌘O Add files") }.font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+            HStack { Text("Each card is one local file · Moving a card does not change its Markdown status"); Spacer(); Text("Space Commands · ⌘O Add files") }.font(.caption).foregroundColor(CrowTheme.Palette.secondary)
         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).background(LinearGradient(colors: [CrowTheme.Palette.deepWater, Color(red: 0.16, green: 0.29, blue: 0.35)], startPoint: .bottomLeading, endPoint: .topTrailing))
+    }
+    func leaderBoardContext() -> (origin: LeaderUIState.Origin, destinations: LeaderDestinations)? {
+        if let id = rootBoard, let card = store.card(id: id), let snapshot = card.snapshot {
+            let board = KanbanBoard(markdown: snapshot.text)
+            guard board.columns.indices.contains(kanbanCursor.column), board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row) else { return nil }
+            let item = board.columns[kanbanCursor.column].cards[kanbanCursor.row]
+            return (.board(id, item.id, snapshot.revision), LeaderDestinations(titles: board.columns.map(\.title), current: kanbanCursor.column))
+        }
+        if rootBoard == nil, let id = store.selected, let card = store.card(id: id), let snapshot = card.snapshot, store.visible(card), let index = Workflow.allCases.firstIndex(of: store.status(card)) {
+            return (.workspace(id, store.status(card), snapshot.revision), LeaderDestinations(titles: Workflow.allCases.map(\.label), current: index))
+        }
+        return nil
+    }
+    func leaderOriginValid(_ state: LeaderUIState) -> Bool {
+        switch state.origin {
+        case .workspace(let id, let status, let revision):
+            guard rootBoard == nil, store.selected == id, let card = store.card(id: id), card.snapshot?.revision == revision, store.status(card) == status, store.visible(card) else { return false }
+            return true
+        case .board(let id, let item, let revision):
+            guard rootBoard == id, let card = store.card(id: id), let snapshot = card.snapshot, snapshot.revision == revision else { return false }
+            let board = KanbanBoard(markdown: snapshot.text)
+            guard board.columns.indices.contains(kanbanCursor.column), board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row) else { return false }
+            return board.columns[kanbanCursor.column].cards[kanbanCursor.row].id == item
+        }
+    }
+    func closeLeader(restoreFocus: Bool = true) {
+        leader = nil
+        if restoreFocus { restoreBoardFocus() }
+    }
+    func restoreBoardFocus() {
+        DispatchQueue.main.async {
+            searchFocused = false
+            if let view = BoardFocusView.latest {
+                view.window?.makeFirstResponder(view)
+            } else {
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
+            if rootBoard == nil {
+                boardFocused = true
+                cardFocus = store.selected
+            } else {
+                focusedColumnHeader = kanbanCursor.column
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                guard leader == nil, let view = BoardFocusView.latest else { return }
+                view.window?.makeFirstResponder(view)
+            }
+        }
+    }
+    func openBoard(_ id: UUID, resetHistory: Bool = true, destination: CrowDestination? = nil) {
+        guard let card = store.card(id: id) else { return }
+        store.registerOpenBoard(cardID: id)
+        if resetHistory, rootBoard != id { boardHistory = [] }
+        rootBoard = id
+        visibleBoardColumn = 0
+        kanbanCursor = KanbanCursor()
+        cursorRequest += 1
+        if resetHistory {
+            store.recordBoardVisit(card)
+            navigationHistory.record(destination ?? .board(id))
+        }
+    }
+    func openBoardRef(_ ref: OpenBoardRef) {
+        if let id = store.resolveBoardRef(ref) {
+            openBoard(id)
+            return
+        }
+        guard FileManager.default.fileExists(atPath: ref.path) else {
+            store.error = "The board file is missing: \(ref.path)"
+            return
+        }
+        store.ensureVaultNote(URL(fileURLWithPath: ref.path))
+        Task { @MainActor in
+            for _ in 0..<100 {
+                if let id = store.resolveBoardRef(ref) {
+                    openBoard(id)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+            store.error = "The board could not be loaded: \(ref.title)"
+        }
+    }
+    func closeBoard(_ ref: OpenBoardRef) {
+        let wasCurrent = store.workspace.currentBoardPath == ref.path
+        store.closeOpenBoard(path: ref.path)
+        boardHistory.removeAll { id in
+            store.card(id: id)?.url.resolvingSymlinksInPath().standardizedFileURL.path == ref.path
+        }
+        if wasCurrent {
+            rootBoard = nil
+            visibleBoardColumn = 0
+            kanbanCursor = KanbanCursor()
+            cursorRequest += 1
+            if let next = store.workspace.openBoards.last {
+                openBoardRef(next)
+            }
+        }
+        store.announce("Closed \(ref.title).")
+    }
+    func showWorkspace() {
+        rootBoard = nil
+        boardHistory = []
+        store.setCurrentBoardPath(nil)
+    }
+    func restoreOpenBoards() {
+        if !store.workspace.openBoardsInitialized {
+            store.workspace.openBoardsInitialized = true
+            if store.workspace.openBoards.isEmpty,
+               let defaultID = store.workspace.defaultBoardID,
+               let card = store.card(id: defaultID) {
+                let path = card.url.resolvingSymlinksInPath().standardizedFileURL.path
+                let title = card.projection?.title ?? card.url.deletingPathExtension().lastPathComponent
+                store.workspace.openBoards = [OpenBoardRef(path: path, cardID: defaultID, title: title)]
+                store.workspace.currentBoardPath = path
+            }
+            store.persist()
+        }
+        var seen = Set<String>()
+        store.workspace.openBoards = store.workspace.openBoards.filter { seen.insert($0.path).inserted }
+        for ref in store.workspace.openBoards where store.resolveBoardRef(ref) == nil {
+            if FileManager.default.fileExists(atPath: ref.path) {
+                store.ensureVaultNote(URL(fileURLWithPath: ref.path))
+            }
+        }
+        if let current = store.workspace.currentBoardPath,
+           let ref = store.workspace.openBoards.first(where: { $0.path == current }) {
+            openBoardRef(ref)
+        } else {
+            rootBoard = nil
+            store.setCurrentBoardPath(nil)
+        }
+        store.persist()
+    }
+    func leaderRead(_ state: LeaderUIState) -> CrowStore.LeaderRead? {
+        do {
+            switch state.origin {
+            case .workspace(let id, _, let revision):
+                return try store.leaderRead(cardID: id, expected: revision)
+            case .board(let id, let item, let revision):
+                return try store.leaderRead(cardID: id, expected: revision, itemID: item)
+            }
+        } catch {
+            store.error = "The card changed or is unavailable. Reopen the command menu."
+            closeLeader()
+            return nil
+        }
+    }
+    func handleLeader(_ key: String) {
+        if key == "start" {
+            guard store.focused == nil, leader == nil, store.workspaceError == nil, NSApp.keyWindow?.attachedSheet == nil else { return }
+            guard let context = leaderBoardContext() else { return }
+            let cardID: UUID?
+            let itemID: Int?
+            switch context.origin {
+            case .workspace(let id, _, _): cardID = id; itemID = nil
+            case .board(let id, let item, _): cardID = id; itemID = item
+            }
+            let boardTargets = cardID.map { store.leaderBoardTargets(cardID: $0, itemID: itemID) } ?? []
+            let hasObsidian = cardID
+                .flatMap { store.obsidianAppURL(cardID: $0) }
+                .map { NSWorkspace.shared.urlForApplication(toOpen: $0) != nil } ?? false
+            leader = LeaderUIState(
+                origin: context.origin,
+                destinations: context.destinations,
+                boardTargets: boardTargets,
+                hasT3Target: store.t3Projects.contains { T3DraftLink.isValidRepository($0.repository) },
+                hasObsidian: hasObsidian,
+                editDisabledReason: cardID.flatMap { store.leaderEditDisabledReason(cardID: $0, itemID: itemID) },
+                revealDisabledReason: cardID.flatMap { store.leaderRevealDisabledReason(cardID: $0) }
+            )
+            store.announce("Commands. \(leader?.rows.map(\.label).joined(separator: ", ") ?? "").")
+            return
+        }
+        guard var state = leader else { return }
+        if key == "escape" || key == "space" { closeLeader(); return }
+        if key == "outside" { closeLeader(restoreFocus: false); return }
+        if key == "back" {
+            switch state.level {
+            case .root:
+                closeLeader()
+            case .apps:
+                state.level = .root; state.highlight = 0; leader = state
+            case .payloads:
+                state.level = .apps; state.highlight = 0; leader = state
+            case .links:
+                state.level = .payloads; state.highlight = 0; leader = state
+            case .projects:
+                if var menu = state.projectMenu, menu.back() {
+                    state.projectMenu = menu; state.highlight = 0; leader = state
+                } else if state.selectedLink == nil {
+                    state.level = .payloads; state.highlight = 0; leader = state
+                } else {
+                    state.level = .links; state.highlight = 0; leader = state
+                }
+            case .boards:
+                if var menu = state.boardMenu, menu.back() {
+                    state.boardMenu = menu; state.highlight = 0; leader = state
+                } else {
+                    state.level = .root; state.highlight = 0; leader = state
+                }
+            case .move:
+                if state.destinations.back() { state.highlight = 0; leader = state }
+                else { state.level = .root; state.highlight = 0; leader = state }
+            }
+            return
+        }
+        if key == "up" || key == "down" {
+            let count = state.rows.count
+            if count > 0 { state.highlight = (state.highlight + (key == "up" ? count - 1 : 1)) % count; leader = state }
+            return
+        }
+        if key == "return" {
+            guard let row = state.rows.indices.contains(state.highlight) ? state.rows[state.highlight] : nil else { return }
+            if let reason = row.disabledReason { store.announce(reason); return }
+            handleLeader(row.key)
+            return
+        }
+        switch state.level {
+        case .root:
+            guard let visible = state.rows.first(where: { $0.key == key.lowercased() }),
+                  let node = LeaderUIState.registry.nodes.first(where: { $0.key == visible.key }) else { closeLeader(); return }
+            if let reason = visible.disabledReason { store.announce(reason); return }
+            switch node {
+            case .action("e", _, _):
+                performLeaderEdit(state)
+                return
+            case .action("r", _, _):
+                performLeaderReveal(state)
+                return
+            case .group("m", _, _): state.level = .move
+            case .group("a", _, _): state.level = .apps
+            case .action("k", _, _):
+                guard !state.boardTargets.isEmpty else { closeLeader(); return }
+                if state.boardTargets.count == 1 {
+                    let target = state.boardTargets[0]
+                    closeLeader()
+                    openBoardTarget(target)
+                } else {
+                    state.boardMenu = LeaderDestinations(titles: state.boardTargets.map(\.title))
+                    state.level = .boards
+                    state.highlight = 0
+                    leader = state
+                    store.announce("Kanban boards")
+                }
+                return
+            default: closeLeader(); return
+            }
+            state.highlight = 0
+            leader = state
+            store.announce(node.label)
+        case .apps:
+            guard let row = state.rows.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
+            if row.key == "o" {
+                guard let id = state.cardID, let url = store.obsidianAppURL(cardID: id) else {
+                    closeLeader()
+                    store.error = "This card is not inside an Obsidian vault Crow can open."
+                    return
+                }
+                closeLeader()
+                guard NSWorkspace.shared.urlForApplication(toOpen: url) != nil else {
+                    store.error = "Obsidian is not installed or cannot handle this note."
+                    return
+                }
+                if NSWorkspace.shared.open(url) {
+                    store.announce("Opened in Obsidian.")
+                } else {
+                    store.error = "Obsidian could not open this note."
+                }
+                return
+            }
+            if row.key == "e" {
+                closeLeader()
+                if let id = state.cardID, let card = store.card(id: id) { NSWorkspace.shared.open(card.url) }
+                return
+            }
+            guard row.key == "t" else { closeLeader(); return }
+            guard let read = leaderRead(state) else { return }
+            state.choices = LeaderPayload.choices(hasText: !read.text.isEmpty, hasRenderedText: !read.text.isEmpty, links: read.links)
+            guard !state.choices.isEmpty else {
+                store.announce("No T3 payload is available for this card.")
+                return
+            }
+            state.level = .payloads
+            state.highlight = 0
+            leader = state
+            store.announce("T3 Code payloads")
+        case .payloads:
+            guard let choice = state.choices.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
+            guard choice.isAvailable else { store.announce(choice.unavailableReason ?? "Unavailable."); return }
+            guard let kind = T3PayloadKind(rawValue: choice.id) else { closeLeader(); return }
+            if kind == .link {
+                guard let read = leaderRead(state) else { return }
+                guard !read.links.isEmpty else { store.announce("No resolvable link exists for this card."); return }
+                state.choices = read.links
+                state.level = .links
+                state.highlight = 0
+                leader = state
+                store.announce("Links")
+                return
+            }
+            state.payloadKind = kind
+            openProjectMenu(&state)
+        case .links:
+            guard let choice = state.choices.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
+            guard let value = choice.value, let url = URL(string: value) else { closeLeader(); return }
+            state.selectedLink = LeaderChoice(id: choice.id, key: choice.key, label: choice.label, detail: choice.detail, value: url.absoluteString)
+            state.payloadKind = .link
+            openProjectMenu(&state)
+        case .projects:
+            guard var menu = state.projectMenu else { closeLeader(); return }
+            switch menu.select(key) {
+            case .page, .shortlist:
+                state.projectMenu = menu; state.highlight = 0; leader = state
+            case .cancel:
+                closeLeader()
+            case .destination(let index):
+                state.projectMenu = menu
+                guard state.projects.indices.contains(index) else { closeLeader(); return }
+                let project = state.projects[index]
+                guard T3DraftLink.isValidRepository(project.repository) else {
+                    store.announce("\(project.title) cannot be targeted by a T3 prompt link.")
+                    return
+                }
+                dispatchT3Draft(state, project: project)
+            }
+        case .boards:
+            guard var menu = state.boardMenu else { closeLeader(); return }
+            switch menu.select(key) {
+            case .page, .shortlist:
+                state.boardMenu = menu; state.highlight = 0; leader = state
+            case .cancel:
+                closeLeader()
+            case .destination(let index):
+                guard state.boardTargets.indices.contains(index) else { closeLeader(); return }
+                let target = state.boardTargets[index]
+                closeLeader()
+                openBoardTarget(target)
+            }
+        case .move:
+            switch state.destinations.select(key) {
+            case .page, .shortlist:
+                state.highlight = 0; leader = state
+            case .cancel:
+                closeLeader()
+            case .destination(let index):
+                closeLeader(restoreFocus: false)
+                performLeaderMove(state, index: index)
+            }
+        }
+    }
+    /// Reveal only requires the captured card/board to still be current. The
+    /// resolved file identity is rechecked separately by `leaderSourceFile`.
+    func leaderTargetValid(_ state: LeaderUIState) -> Bool {
+        switch state.origin {
+        case .workspace(let id, _, _):
+            return rootBoard == nil && store.selected == id && store.card(id: id) != nil
+        case .board(let id, _, _):
+            return rootBoard == id && store.card(id: id) != nil
+        }
+    }
+    func performLeaderEdit(_ state: LeaderUIState) {
+        guard leaderTargetValid(state), let cardID = state.cardID, let revision = state.revision else {
+            closeLeader(restoreFocus: false)
+            store.error = LeaderActionError.stale.localizedDescription
+            restoreBoardFocus()
+            return
+        }
+        do {
+            let target = try store.leaderEditTarget(cardID: cardID, expected: revision, itemID: state.itemID)
+            switch target {
+            case .note(let id):
+                guard let card = store.card(id: id) else { throw LeaderActionError.unavailable }
+                closeLeader(restoreFocus: false)
+                store.open(card)
+                store.beginEdit()
+                guard store.editing else {
+                    store.error = "The card could not be opened for editing."
+                    restoreBoardFocus()
+                    return
+                }
+                store.announce("Editing \(card.url.lastPathComponent).")
+            case .task(let boardID, let itemID, _, let taskRevision):
+                guard let boardCard = store.card(id: boardID), let snapshot = boardCard.snapshot,
+                      snapshot.revision == taskRevision else { throw LeaderActionError.stale }
+                let board = KanbanBoard(markdown: snapshot.text)
+                guard let item = board.columns.lazy.flatMap({ $0.cards }).first(where: { $0.id == itemID }) else {
+                    throw LeaderActionError.stale
+                }
+                closeLeader(restoreFocus: false)
+                boardItemDraft = item.text
+                boardItemRevision = taskRevision
+                editBoardItem = item
+            }
+        } catch {
+            closeLeader(restoreFocus: false)
+            store.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            restoreBoardFocus()
+        }
+    }
+    func performLeaderReveal(_ state: LeaderUIState) {
+        guard let cardID = state.cardID, leaderTargetValid(state) else {
+            closeLeader(restoreFocus: false)
+            store.error = LeaderActionError.stale.localizedDescription
+            restoreBoardFocus()
+            return
+        }
+        do {
+            let url = try store.leaderSourceFile(cardID: cardID)
+            closeLeader(restoreFocus: false)
+            store.revealInFinder(url)
+            store.announce("Revealed \(url.lastPathComponent) in Finder.")
+        } catch {
+            closeLeader(restoreFocus: false)
+            store.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            restoreBoardFocus()
+        }
+    }
+    func openProjectMenu(_ state: inout LeaderUIState) {
+        let projects = store.t3Projects.filter { T3DraftLink.isValidRepository($0.repository) }
+        guard !projects.isEmpty else {
+            store.announce("T3 Code has no configured project with a targetable repository.")
+            return
+        }
+        state.projects = projects
+        state.projectMenu = LeaderDestinations(titles: projects.map(\.title))
+        state.level = .projects
+        state.highlight = 0
+        leader = state
+        store.announce("Projects")
+    }
+    func dispatchT3Draft(_ state: LeaderUIState, project: T3Project) {
+        guard leaderOriginValid(state) else {
+            closeLeader()
+            store.error = "The card changed. Reopen the command menu."
+            return
+        }
+        guard let payload = state.payloadKind, let cardID = state.cardID, let revision = state.revision else { closeLeader(); return }
+        let link = state.selectedLink.flatMap { $0.value.flatMap(URL.init(string:)) }
+        closeLeader()
+        do {
+            let url = try store.prepareT3Draft(cardID: cardID, expected: revision, itemID: state.itemID, payload: payload, link: link, project: project)
+            guard NSWorkspace.shared.urlForApplication(toOpen: url) != nil else {
+                store.error = "T3 Code is not installed or does not handle draft links on this Mac."
+                return
+            }
+            guard NSWorkspace.shared.open(url) else {
+                store.error = "T3 Code could not open the draft link. The project or payload may be unavailable."
+                return
+            }
+            store.announce("T3 draft prepared in \(project.title). Review it before sending.")
+        } catch T3DraftLink.LinkError.tooLong {
+            store.error = "This card is too long for a T3 prompt link (8,000 characters). Choose Link, or shorten the note."
+        } catch T3DraftLink.LinkError.invalidRepository {
+            store.error = "\(project.title) does not expose a repository that a T3 prompt link can target."
+        } catch {
+            store.error = "The T3 draft could not be prepared: \(error.localizedDescription)"
+        }
+    }
+    func openBoardTarget(_ target: CrowStore.LeaderBoardTarget) {
+        openBoard(target.cardID)
+        store.announce("Opened \(target.title).")
+    }
+    func refreshLeaderBoards() {
+        guard var state = leader, state.level == .root, let cardID = state.cardID else { return }
+        let targets = store.leaderBoardTargets(cardID: cardID, itemID: state.itemID)
+        if targets != state.boardTargets {
+            state.boardTargets = targets
+            leader = state
+        }
+    }
+    func performLeaderMove(_ state: LeaderUIState, index: Int) {
+        guard leaderOriginValid(state) else {
+            store.error = "The card changed. Reopen the command menu."
+            restoreBoardFocus()
+            return
+        }
+        switch state.origin {
+        case .workspace(let id, _, let revision):
+            guard Workflow.allCases.indices.contains(index) else { restoreBoardFocus(); return }
+            guard (try? store.leaderRead(cardID: id, expected: revision)) != nil else {
+                store.error = "The card changed or is unavailable. Reopen the command menu."
+                restoreBoardFocus()
+                return
+            }
+            if !store.moveWorkspaceCard(id, to: Workflow.allCases[index]) {
+                store.announce("The card could not be moved to \(Workflow.allCases[index].label).")
+            } else {
+                workspaceMoveRequest += 1
+            }
+        case .board(let id, let item, let revision):
+            guard let card = store.card(id: id), let snapshot = card.snapshot else { restoreBoardFocus(); return }
+            let board = KanbanBoard(markdown: snapshot.text)
+            guard board.columns.indices.contains(index) else { restoreBoardFocus(); return }
+            _ = moveBoardItem(card: card, board: board, itemID: item, destinationID: board.columns[index].id, revision: revision)
+        }
+        restoreBoardFocus()
+    }
+    @ViewBuilder func leaderPopup(_ state: LeaderUIState) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text(state.breadcrumb).font(.headline).foregroundColor(CrowTheme.Palette.paper)
+                Spacer(minLength: 8)
+                Text("Space").font(.system(size: 10, weight: .semibold, design: .monospaced)).foregroundColor(CrowTheme.Palette.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(state.rows.enumerated()), id: \.element.id) { index, row in
+                            leaderRow(row, highlighted: index == state.highlight).id(row.id)
+                        }
+                    }
+                }
+                .frame(maxHeight: state.scrollHeight)
+                .onChange(of: state.highlight) { _ in
+                    guard state.rows.indices.contains(state.highlight) else { return }
+                    withAnimation(.easeOut(duration: 0.1)) { proxy.scrollTo(state.rows[state.highlight].id, anchor: .center) }
+                }
+            }
+            Divider().overlay(CrowTheme.Palette.secondary.opacity(0.25))
+            HStack(spacing: 12) {
+                Text("Esc Close").foregroundColor(CrowTheme.Palette.secondary)
+                Text("⌫ Back").foregroundColor(CrowTheme.Palette.secondary)
+                Spacer(minLength: 0)
+                Text("↑↓ Select  Return Run").foregroundColor(CrowTheme.Palette.secondary)
+            }.font(.caption2)
+        }
+        .padding(14)
+        .background(CrowTheme.Palette.deepWater, in: RoundedRectangle(cornerRadius: CrowTheme.Radius.control + 4))
+        .overlay(RoundedRectangle(cornerRadius: CrowTheme.Radius.control + 4).strokeBorder(.white.opacity(contrast == .increased ? 0.7 : 0.28), lineWidth: contrast == .increased ? 2 : 1))
+        .background(LeaderClickMonitor())
+        .accessibilityElement(children: .contain)
+    }
+    @ViewBuilder func leaderRow(_ row: LeaderRow, highlighted: Bool) -> some View {
+        Button {
+            handleLeader(row.key)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                Text(row.key.lowercased())
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(row.disabledReason == nil ? CrowTheme.Palette.deepWater : CrowTheme.Palette.secondary)
+                    .frame(minWidth: 24)
+                    .padding(.vertical, 3)
+                    .background(row.disabledReason == nil ? CrowTheme.Palette.seafoam : Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(row.label).foregroundColor(row.disabledReason == nil ? CrowTheme.Palette.paper : CrowTheme.Palette.secondary)
+                    if let detail = row.detail, !detail.isEmpty, row.disabledReason == nil {
+                        Text(detail).font(.caption2).foregroundColor(CrowTheme.Palette.secondary).lineLimit(1)
+                    }
+                    if let reason = row.disabledReason {
+                        Text(reason).font(.caption2).foregroundColor(CrowTheme.Palette.amber).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+                if row.isBranch { Text("›").foregroundColor(CrowTheme.Palette.secondary) }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(highlighted ? CrowTheme.Palette.seafoam.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(row.disabledReason == nil ? row.label : "\(row.label), unavailable. \(row.disabledReason ?? "")")
+        .accessibilityHint(row.disabledReason != nil ? "Unavailable" : (row.isBranch ? "Opens a submenu" : "Runs this command"))
     }
     func moveWorkspaceCard(_ direction: String) {
         guard let id = store.selected, let card = store.cards.first(where: { $0.id == id }), let start = workspaceCardFrames[id] else {
@@ -1883,7 +2800,7 @@ struct ContentView: View {
                         HStack {
                             Button("Previous column") { visibleBoardColumn = min(board.columns.count - 1, max(0, visibleBoardColumn - 1)); proxy.scrollTo(visibleBoardColumn, anchor: .leading) }.disabled(board.columns.isEmpty || visibleBoardColumn <= 0)
                             Button("Next column") { visibleBoardColumn = min(board.columns.count - 1, visibleBoardColumn + 1); proxy.scrollTo(visibleBoardColumn, anchor: .leading) }.disabled(board.columns.isEmpty || visibleBoardColumn >= board.columns.count - 1)
-                            Text("Scroll horizontally for more columns; scroll within a column for more cards.").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+                            Text("Space Commands · Scroll horizontally for more columns; scroll within a column for more cards.").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
                         }
                         ScrollView(.horizontal, showsIndicators: true) {
                             HStack(alignment: .top, spacing: 16) {
@@ -2062,7 +2979,7 @@ struct ContentView: View {
         .sheet(item: $editBoardItem) { item in
             VStack(alignment: .leading, spacing: 16) {
                 Text("Edit card").font(.title2)
-                TextField("Card text", text: $boardItemDraft)
+                TextField("Card text", text: $boardItemDraft).focused($boardItemFocused)
                 HStack {
                     Button("Cancel") { editBoardItem = nil }.keyboardShortcut(.cancelAction)
                     Spacer()
@@ -2070,7 +2987,7 @@ struct ContentView: View {
                         if let revision = boardItemRevision, store.editKanbanItem(boardID: card.id, itemID: item.id, text: boardItemDraft, expected: revision) { editBoardItem = nil }
                     }.keyboardShortcut(.defaultAction)
                 }
-            }.padding(24).frame(minWidth: 420)
+            }.padding(24).frame(minWidth: 420).onAppear { boardItemFocused = true }
         }
         .sheet(item: $selectedBoardItem) { item in
             VStack(alignment: .leading, spacing: 16) {
@@ -2230,12 +3147,175 @@ struct ColumnHorizontalScrollRouter: NSViewRepresentable {
     }
 }
 
+struct LeaderClickMonitor: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak view] event in
+            guard let view, let window = view.window, event.window === window else { return event }
+            if !view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+                NotificationCenter.default.post(name: .crowLeader, object: "outside")
+            }
+            return event
+        }
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) { if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) } }
+    final class Coordinator { var monitor: Any? }
+}
+
+struct LeaderRow: Identifiable {
+    let id: String
+    let key: String
+    let label: String
+    let detail: String?
+    let disabledReason: String?
+    let isBranch: Bool
+}
+
+struct LeaderUIState {
+    static let appNodes: [LeaderNode] = [
+        .action("t", "T3 Code", "apps.t3"),
+        .action("o", "Obsidian", "apps.obsidian"),
+        .action("e", "Open in default editor", "apps.editor")
+    ]
+    static let registry = try! LeaderRegistry(nodes: [
+        .action("e", "Edit selected card…", "card.edit"),
+        .action("r", "Reveal source in Finder", "card.reveal"),
+        .group("m", "Move", []),
+        .group("a", "Apps", appNodes),
+        .action("k", "Open as Kanban board", "openBoard")
+    ])
+    enum Origin {
+        case workspace(UUID, Workflow, Data)
+        case board(UUID, Int, Data)
+    }
+    enum Level: Equatable { case root, move, apps, payloads, links, projects, boards }
+    let origin: Origin
+    var destinations: LeaderDestinations
+    var level: Level = .root
+    var highlight = 0
+    var choices: [LeaderChoice] = []
+    var selectedLink: LeaderChoice?
+    var payloadKind: T3PayloadKind?
+    var projectMenu: LeaderDestinations?
+    var projects: [T3Project] = []
+    var boardTargets: [CrowStore.LeaderBoardTarget] = []
+    var boardMenu: LeaderDestinations?
+    var hasT3Target = false
+    var hasObsidian = false
+    var editDisabledReason: String?
+    var revealDisabledReason: String?
+
+    var cardID: UUID? {
+        switch origin {
+        case .workspace(let id, _, _), .board(let id, _, _): return id
+        }
+    }
+    var itemID: Int? {
+        if case .board(_, let item, _) = origin { return item }
+        return nil
+    }
+    var revision: Data? {
+        switch origin {
+        case .workspace(_, _, let revision), .board(_, _, let revision): return revision
+        }
+    }
+    var breadcrumb: String {
+        switch level {
+        case .root: return "Commands"
+        case .move: return "Space › Move"
+        case .apps: return "Space › Apps"
+        case .payloads: return "Space › T3 Code"
+        case .links: return "Space › T3 Code › Link"
+        case .projects: return "Space › T3 Code › \(payloadKind?.label ?? "Project")"
+        case .boards: return "Space › Kanban boards"
+        }
+    }
+    var scrollHeight: CGFloat { min(CGFloat(max(1, rows.count)) * 54, 320) }
+    var rows: [LeaderRow] {
+        switch level {
+        case .root:
+            return Self.registry.nodes.compactMap { node in
+                if node.key == "k", boardTargets.isEmpty { return nil }
+                let disabledReason: String?
+                switch node.key {
+                case "e": disabledReason = editDisabledReason
+                case "r": disabledReason = revealDisabledReason
+                default: disabledReason = nil
+                }
+                return LeaderRow(id: "root-\(node.key)", key: node.key, label: node.label, detail: nil, disabledReason: disabledReason, isBranch: node.children != nil)
+            }
+        case .apps:
+            return Self.appNodes.filter { node in
+                switch node.key {
+                case "t": return hasT3Target
+                case "o": return hasObsidian
+                default: return true
+                }
+            }.map { node in
+                LeaderRow(id: "apps-\(node.key)", key: node.key, label: node.label, detail: nil, disabledReason: nil, isBranch: node.key == "t")
+            }
+        case .move:
+            var rows = destinations.visible.map { index in
+                LeaderRow(
+                    id: "move-\(index)",
+                    key: destinations.pageShortcut(index),
+                    label: "\(destinations.originalNumber(index))  \(destinations.titles[index])",
+                    detail: "press \(destinations.titles[index].prefix(1).lowercased())",
+                    disabledReason: nil,
+                    isBranch: false
+                )
+            }
+            if destinations.hasMorePages {
+                rows.append(LeaderRow(id: "move-more", key: "0", label: "More columns", detail: nil, disabledReason: nil, isBranch: true))
+            }
+            return rows
+        case .payloads, .links:
+            return choices.filter(\.isAvailable).map { choice in
+                LeaderRow(id: "\(choice.id)-\(choice.key)", key: choice.key, label: choice.label, detail: choice.detail, disabledReason: nil, isBranch: choice.id == "link")
+            }
+        case .projects:
+            guard let menu = projectMenu else { return [] }
+            let projectChoices = LeaderPayload.projectChoices(projects)
+            var rows = menu.visible.map { index in
+                let choice = projectChoices[index]
+                return LeaderRow(id: "project-\(choice.id)", key: menu.pageShortcut(index), label: "\(menu.originalNumber(index))  \(choice.label)", detail: choice.detail, disabledReason: nil, isBranch: false)
+            }
+            if menu.hasMorePages {
+                rows.append(LeaderRow(id: "project-more", key: "0", label: "More projects", detail: nil, disabledReason: nil, isBranch: true))
+            }
+            return rows
+        case .boards:
+            guard let menu = boardMenu else { return [] }
+            var rows = menu.visible.map { index in
+                let target = boardTargets[index]
+                return LeaderRow(id: "board-\(target.cardID)", key: menu.pageShortcut(index), label: "\(menu.originalNumber(index))  \(target.title)", detail: "Kanban board", disabledReason: nil, isBranch: false)
+            }
+            if menu.hasMorePages {
+                rows.append(LeaderRow(id: "board-more", key: "0", label: "More boards", detail: nil, disabledReason: nil, isBranch: true))
+            }
+            return rows
+        }
+    }
+}
+
+@MainActor final class BoardFocusView: NSView {
+    static weak var latest: BoardFocusView?
+    override var acceptsFirstResponder: Bool { true }
+    override func becomeFirstResponder() -> Bool { true }
+}
+
 struct BoardKeyboard: NSViewRepresentable {
     let store: CrowStore
     let rootBoardOpen: Bool
     let paletteOpen: Bool
+    @Binding var leaderOpen: Bool
     func makeNSView(context: Context) -> NSView {
-        let view = NSView(); let coordinator = context.coordinator
+        let view = BoardFocusView(); let coordinator = context.coordinator
+        BoardFocusView.latest = view
+        coordinator.isLeaderOpen = { leaderOpen }
         coordinator.begin = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak coordinator] _ in MainActor.assumeIsolated { coordinator?.menuDepth += 1 } }
         coordinator.end = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { [weak coordinator] _ in MainActor.assumeIsolated { if let coordinator { coordinator.menuDepth = max(0, coordinator.menuDepth - 1) } } }
         coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak coordinator] event in
@@ -2255,6 +3335,22 @@ struct BoardKeyboard: NSViewRepresentable {
             let textResponder = NSApp.keyWindow?.firstResponder is NSTextView || NSApp.keyWindow?.firstResponder is NSTextField
             let keys = event.modifierFlags.intersection([.command, .control, .option, .shift])
             let letter = event.charactersIgnoringModifiers?.lowercased()
+            if coordinator?.isLeaderOpen() == true {
+                if textResponder { NotificationCenter.default.post(name: .crowLeader, object: "escape"); return event }
+                if !keys.intersection([.command, .control, .option]).isEmpty {
+                    // Dismiss the menu, then let the chord continue through normal
+                    // macOS and Crow routing below instead of consuming it here.
+                    NotificationCenter.default.post(name: .crowLeader, object: "escape")
+                } else {
+                    if event.isARepeat { return nil }
+                    let key: String
+                    switch event.keyCode { case 53: key = "escape"; case 51, 117: key = "back"; case 49: key = "space"; case 126: key = "up"; case 125: key = "down"; case 36, 76: key = "return"; default: key = event.characters?.lowercased() ?? "" }
+                    NotificationCenter.default.post(name: .crowLeader, object: key); return nil
+                }
+            }
+            if !textResponder, keys.isEmpty, event.keyCode == 49, !event.isARepeat, store.focused == nil {
+                NotificationCenter.default.post(name: .crowLeader, object: "start"); return nil
+            }
             let boardMove = keys == .command && (["h", "j", "k", "l"].contains(letter ?? "") || [123, 124, 125, 126].contains(Int(event.keyCode)))
             if textResponder && !(store.focused == nil && store.search.isEmpty && boardMove) { return event }
             if store.focused != nil, !store.editing, event.charactersIgnoringModifiers?.lowercased() == "e", event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty { store.beginEdit(); return nil }
@@ -2301,14 +3397,18 @@ struct BoardKeyboard: NSViewRepresentable {
             return nil
         }; return view
     }
-    func updateNSView(_ nsView: NSView, context: Context) { context.coordinator.rootBoardOpen = rootBoardOpen; context.coordinator.paletteOpen = paletteOpen }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.rootBoardOpen = rootBoardOpen
+        context.coordinator.paletteOpen = paletteOpen
+        context.coordinator.isLeaderOpen = { leaderOpen }
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
         if let begin = coordinator.begin { NotificationCenter.default.removeObserver(begin) }
         if let end = coordinator.end { NotificationCenter.default.removeObserver(end) }
     }
-    @MainActor final class Coordinator { var rootBoardOpen = false; var paletteOpen = false; var monitor: Any?; var begin: NSObjectProtocol?; var end: NSObjectProtocol?; var menuDepth = 0 }
+    @MainActor final class Coordinator { var rootBoardOpen = false; var paletteOpen = false; var isLeaderOpen: () -> Bool = { false }; var monitor: Any?; var begin: NSObjectProtocol?; var end: NSObjectProtocol?; var menuDepth = 0 }
 }
 
 extension Notification.Name {
@@ -2318,6 +3418,7 @@ extension Notification.Name {
     static let crowPalette = Notification.Name("CrowPalette")
     static let crowDismissLeaderKey = Notification.Name("CrowDismissLeaderKey")
     static let crowMoveRight = Notification.Name("CrowMoveRight")
+    static let crowLeader = Notification.Name("CrowLeader")
 }
 
 private enum PaletteScope { case all, boards, columns }

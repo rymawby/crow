@@ -7,4 +7,5 @@ These records document current decisions and their consequences; they do not est
 - [003 — Workspace cards and Obsidian board cards](003-board-models.md)
 - [004 — Multiple vaults and wiki resolution](004-vaults-and-wiki-links.md)
 - [005 — Native UI and fixture lock provider](005-native-ui-and-locks.md)
-- [006 — Command palette, standalone recents and board views](006-command-palette-and-board-views.md)
+- [006 — Source-registered leader commands](006-leader-command-registry.md)
+- [007 — Command palette, standalone recents and board views](007-command-palette-and-board-views.md)
