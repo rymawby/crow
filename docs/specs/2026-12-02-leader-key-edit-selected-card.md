@@ -1,6 +1,6 @@
 # Feature: Edit and reveal the selected card with Leader Key
 
-Status: ready for implementation once the parent Leader Key is available
+Status: implemented and verified in native workspace and Obsidian board modes, 2 December 2026. The native UI-test runner still hung before connecting; see Evidence.
 
 Date: 2026-12-02
 
@@ -49,4 +49,25 @@ flowchart LR
 
 ## Evidence and remaining work
 
-The checkout contains separate Markdown and Kanban task editors. Reuse both editors. The `e` and `r` bindings are defaults selected during finalization and are distinct from the parent spec’s documented root keys. Implementation and native verification are pending.
+Implemented on the parent Leader Key from PR #2. Root `e` and `r` are registered in `LeaderUIState.registry`; `CrowStore.leaderEditTarget`, `leaderSourceFile` and the injectable `revealInFinder` step resolve the captured card and recheck lock, authorization, revision and the exact file. Disabled rows carry a reason and never dispatch.
+
+Automated evidence:
+
+- `Tests/CrowCoreTests/LeaderCardActionTests.swift` covers the root bindings, workspace-note and board-task edit targets, stale revisions, vanished tasks, unavailable sources, newly acquired locks, disabled rows, and exact reveal targets in both modes.
+- `swift test` passes 87 tests with 0 failures, including the existing leader, editor, conflict and lock coverage.
+- `scripts/build-app.sh` produces `build/Crow.app`.
+
+Native evidence with disposable Markdown fixtures and an isolated `CROW_WORKSPACE_PATH`:
+
+- `Space e` on a workspace card opened the Markdown editor with keyboard focus in its text area; the source hash did not change. The dirty-close guard offered Keep editing / Discard draft / Save changes, and an explicit save changed only that fixture.
+- `Space e` on a board task opened the existing task editor with the task text focused. Saving changed only that task line and preserved headings, indentation and neighbouring tasks. An external edit made during the draft blocked the save and retained the draft.
+- `Space r` selected the exact workspace note, and the owning board file for a board task, in Finder. A task containing `[[linked]]` still revealed the board rather than the linked note. A locked but readable file was revealed.
+- A locked source showed `Edit selected card…` disabled with “Locked by Agent.” and did not open an editor. A lock acquired after the popup opened was caught at dispatch. Reveal remained available.
+- A missing note produced “The source file is missing or inaccessible.” for reveal and no editor for edit. A board changed externally after the popup opened produced “The card changed. Reopen the command menu.” and no editor.
+- At an 800×600 window the popup kept all root rows and the dismissal/selection footer visible and readable.
+
+Remaining verification gaps:
+
+- Native UI tests remain blocked by the session environment, not by this feature. An untouched parent test fails identically. The unsigned runner is killed before connecting; an ad-hoc-signed rebuild reaches “Timed out while enabling automation mode.” The added `testLeaderEditsWorkspaceCardWithoutChangingSource` and `testLeaderEditsBoardTaskWithoutChangingBoard` were therefore not executed; the same user paths were checked manually instead.
+- The separate Command Palette session owns ⌘⇧P and the palette; this branch does not change that routing or the palette.
+- A full VoiceOver and system appearance-setting pass for the new rows was not repeated.
