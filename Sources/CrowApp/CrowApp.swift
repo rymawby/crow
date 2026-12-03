@@ -28,6 +28,27 @@ struct ImportFailure: Identifiable, Sendable {
     let reason: String
 }
 
+enum CardDestination: Equatable {
+    case workspace(Workflow)
+    case board(cardID: UUID, columnID: Int, expected: Data)
+}
+
+struct CardCreationOutcome: Equatable {
+    let cardID: UUID
+    let itemID: Int?
+    let noteURL: URL?
+    let hidden: Bool
+}
+
+enum NewCardKind { case text, markdown }
+
+struct NewCardRequest: Identifiable {
+    let id = UUID()
+    let kind: NewCardKind
+    let destination: CardDestination
+    let label: String
+}
+
 @MainActor final class CrowStore: ObservableObject {
     @Published var workspace = Workspace() {
         didSet { memberships = Dictionary(uniqueKeysWithValues: workspace.files.map { ($0.id, $0) }) }
@@ -449,6 +470,11 @@ struct ImportFailure: Identifiable, Sendable {
     func recordBoardVisit(_ card: Card) {
         workspace.recordRecentBoard(boardReference(for: card)); persist()
     }
+    func connectOwningVaultIfNeeded(for url: URL) {
+        guard workspace.vaults.isEmpty else { return }
+        connectContainingVault(for: url)
+        if !workspace.vaults.isEmpty { restoreVault() }
+    }
     /// Loads a board that may not be a workspace member. Returns nil (and
     /// surfaces a readable error) when the file is unavailable or unmarked.
     @discardableResult func openBoard(url original: URL) async -> UUID? {
@@ -472,6 +498,7 @@ struct ImportFailure: Identifiable, Sendable {
                     return nil
                 }
             }
+            connectOwningVaultIfNeeded(for: existing.url)
             recordBoardVisit(linkedCards[existing.url.standardizedFileURL] ?? existing)
             return existing.id
         }
@@ -485,6 +512,7 @@ struct ImportFailure: Identifiable, Sendable {
             let card = Card(id: item.id, url: url, snapshot: snapshot, projection: DocumentParser.parse(snapshot.text, filename: url.lastPathComponent), error: nil)
             linkedMemberships[item.id] = item
             linkedCards[url] = card
+            connectOwningVaultIfNeeded(for: url)
             recordBoardVisit(card)
             return card.id
         } catch {
@@ -547,6 +575,302 @@ struct ImportFailure: Identifiable, Sendable {
             return false
         }
     }
+    // MARK: - New Card creation
+
+    func captureFolderURL() -> URL? {
+        guard let bookmark = workspace.captureFolderBookmark else {
+            return workspace.captureFolderPath.map { URL(fileURLWithPath: $0) }
+        }
+        var stale = false
+        return try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+    }
+
+    func setCaptureFolder(_ url: URL) throws {
+        workspace.captureFolderBookmark = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        workspace.captureFolderPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+        persist()
+    }
+
+    func noteDirectory(for destination: CardDestination) throws -> URL {
+        switch destination {
+        case .workspace:
+            guard let folder = captureFolderURL(), usableCaptureFolder(folder) else { throw CardCreationError.requiresCaptureFolder }
+            return folder
+        case .board(let cardID, _, _):
+            guard let card = card(id: cardID) else { throw CardCreationError.noCreationRoot }
+            if let vault = enclosingObsidianVault(for: card.url) { return vault }
+            let connected = workspace.vaults.compactMap { vault -> URL? in
+                let root = URL(fileURLWithPath: vault.path).resolvingSymlinksInPath().standardizedFileURL
+                return card.url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(root.path + "/") ? root : nil
+            }.max { $0.path.count < $1.path.count }
+            if let connected { return connected }
+            guard let folder = captureFolderURL(), usableCaptureFolder(folder) else { throw CardCreationError.requiresCaptureFolder }
+            return folder
+        }
+    }
+
+    private func usableCaptureFolder(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+            && FileManager.default.isWritableFile(atPath: url.path)
+    }
+
+    private func creationRoot(for card: Card) -> URL? {
+        if let vault = enclosingObsidianVault(for: card.url) { return vault }
+        let source = card.url.resolvingSymlinksInPath().standardizedFileURL.path
+        if let connected = workspace.vaults.compactMap({ vault -> URL? in
+            let root = URL(fileURLWithPath: vault.path).resolvingSymlinksInPath().standardizedFileURL
+            return source.hasPrefix(root.path + "/") ? root : nil
+        }).max(by: { $0.path.count < $1.path.count }) { return connected }
+        return captureFolderURL()
+    }
+
+    private func refreshLocksForWrite() throws {
+        do {
+            let locks = try lockProvider.locks()
+            lockProviderError = nil
+            for lock in locks where !fixtureLocks.contains(where: { $0.path == lock.path }) {
+                fixtureLocks.append(lock)
+            }
+        } catch {
+            lockProviderError = error.localizedDescription
+            throw CardCreationError.rejected("Lock state is unavailable. Nothing was written.")
+        }
+    }
+
+    private func saveBoardText(_ text: String, cardID: UUID, expected: Data) throws -> FileSnapshot {
+        guard let source = card(id: cardID), let member = member(id: cardID) else {
+            throw CardCreationError.rejected("The board is unavailable.")
+        }
+        var stale = false
+        guard let target = try? URL(resolvingBookmarkData: member.bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale),
+              target.resolvingSymlinksInPath().standardizedFileURL == source.url.resolvingSymlinksInPath().standardizedFileURL else {
+            throw CardCreationError.rejected("The board reference changed. Reload it before creating a card.")
+        }
+        let access = target.startAccessingSecurityScopedResource()
+        defer { if access { target.stopAccessingSecurityScopedResource() } }
+        return try FileRepository.save(text, to: target, expected: expected)
+    }
+
+    private func createNoteIfNeeded(_ url: URL, text: String, root: URL) throws -> Bool {
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        return try FileRepository.create(text: text, at: url)
+    }
+
+    /// A just-created note should resolve immediately, without waiting for the
+    /// next full vault reindex, when it lives inside an authorized vault.
+    private func registerCreatedNoteInCandidates(_ url: URL) {
+        let standardized = url.resolvingSymlinksInPath().standardizedFileURL
+        let inVault = workspace.vaults.contains { vault in
+            let root = URL(fileURLWithPath: vault.path).resolvingSymlinksInPath().standardizedFileURL
+            return standardized.path.hasPrefix(root.path + "/")
+        } || enclosingObsidianVault(for: standardized) != nil
+        guard inVault, !vaultURLs.contains(where: { $0.resolvingSymlinksInPath().standardizedFileURL == standardized }) else { return }
+        vaultURLs.append(standardized)
+    }
+
+    private func createUniqueNote(base: String, in directory: URL, text: String) throws -> URL {
+        for _ in 0..<100 {
+            let name = CardNaming.availableName(base, in: directory)
+            let url = directory.appendingPathComponent(name + ".md")
+            if try createNoteIfNeeded(url, text: text, root: directory) { return url }
+        }
+        throw CardCreationError.rejected("A free file name could not be found in that folder.")
+    }
+
+    private func registerWorkspaceNote(_ noteURL: URL, status: Workflow) throws -> CardCreationOutcome {
+        let standardized = noteURL.resolvingSymlinksInPath().standardizedFileURL
+        registerCreatedNoteInCandidates(standardized)
+        if let existing = workspace.files.first(where: { url(for: $0).resolvingSymlinksInPath().standardizedFileURL == standardized }),
+           let card = card(id: existing.id) {
+            let hidden = !visible(card)
+            if !hidden { selected = card.id; navigationRequest += 1 }
+            return CardCreationOutcome(cardID: existing.id, itemID: nil, noteURL: standardized, hidden: hidden)
+        }
+        do {
+            let bookmark = try standardized.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+            let item = Membership(bookmark: bookmark, path: standardized.path, override: status)
+            let first = cards.first(where: { self.status($0) == status })?.id
+            workspace.files.append(item)
+            workspace.placeAtTop(item.id, in: status, before: first)
+            let snapshot = try FileRepository.read(standardized)
+            let card = Card(id: item.id, url: standardized, snapshot: snapshot, projection: DocumentParser.parse(snapshot.text, filename: standardized.lastPathComponent), error: nil)
+            cards.append(card)
+            let order = Dictionary(uniqueKeysWithValues: workspace.files.enumerated().map { ($0.element.id, $0.offset) })
+            cards.sort { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
+            persist()
+            refresh()
+            let hidden = !visible(card)
+            if !hidden { selected = card.id; navigationRequest += 1 }
+            return CardCreationOutcome(cardID: item.id, itemID: nil, noteURL: standardized, hidden: hidden)
+        } catch {
+            throw CardCreationError.partiallySaved(message: "The note was saved but the card could not be registered.", noteURL: standardized)
+        }
+    }
+
+    private func hiddenOnBoard(cardID: UUID, item: KanbanBoard.Item) -> Bool {
+        guard let card = card(id: cardID) else { return false }
+        let filter = boardFilter(for: card.url).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !filter.isEmpty else { return false }
+        return !([item.text] + item.details).joined(separator: "\n").localizedCaseInsensitiveContains(filter)
+    }
+
+    func createTextCard(destination: CardDestination, text: String, noteURL: URL? = nil) throws -> CardCreationOutcome {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CardCreationError.emptyText }
+        switch destination {
+        case .board(let cardID, let columnID, let expected):
+            guard !editing, let source = card(id: cardID), let snapshot = source.snapshot, member(id: cardID) != nil else {
+                throw CardCreationError.rejected("The board is unavailable.")
+            }
+            guard snapshot.revision == expected else {
+                reloadLinked(source)
+                throw CardCreationError.rejected("The board changed on disk. Crow reloaded it; try again.")
+            }
+            try refreshLocksForWrite()
+            guard lock(for: source) == nil else {
+                throw CardCreationError.rejected("This board is locked. The card was not created.")
+            }
+            let updated = try KanbanEditor.insertTask(markdown: snapshot.text, columnID: columnID, text: text)
+            do {
+                let saved = try saveBoardText(updated, cardID: cardID, expected: expected)
+                updateSnapshot(saved, for: source)
+                refresh()
+                let board = KanbanBoard(markdown: saved.text)
+                guard let column = board.columns.first(where: { $0.id == columnID }), let item = column.cards.first else {
+                    throw CardCreationError.rejected("The new card could not be read back from the board.")
+                }
+                return CardCreationOutcome(cardID: cardID, itemID: item.id, noteURL: nil, hidden: hiddenOnBoard(cardID: cardID, item: item))
+            } catch let error as CardCreationError {
+                throw error
+            } catch {
+                reloadLinked(source)
+                throw CardCreationError.rejected("The card was not created: \(error.localizedDescription)")
+            }
+        case .workspace(let status):
+            guard let folder = captureFolderURL() else { throw CardCreationError.requiresCaptureFolder }
+            let url: URL
+            if let noteURL {
+                if !FileManager.default.fileExists(atPath: noteURL.path) {
+                    _ = try createNoteIfNeeded(noteURL, text: text, root: folder)
+                }
+                url = noteURL
+            } else {
+                url = try createUniqueNote(base: CardNaming.safeFilename(from: text), in: folder, text: text)
+            }
+            do { return try registerWorkspaceNote(url, status: status) }
+            catch let error as CardCreationError {
+                if case .partiallySaved = error { throw error }
+                throw CardCreationError.partiallySaved(message: error.localizedDescription, noteURL: url)
+            }
+        }
+    }
+
+    func createMarkdownCard(destination: CardDestination, title: String, acceptProposedName: Bool = false, noteURL: URL? = nil) throws -> CardCreationOutcome {
+        let title = try CardNaming.validateTitle(title)
+        switch destination {
+        case .board(let cardID, let columnID, let expected):
+            guard !editing, let source = card(id: cardID), let snapshot = source.snapshot, member(id: cardID) != nil else {
+                throw CardCreationError.rejected("The board is unavailable.")
+            }
+            try refreshLocksForWrite()
+            guard lock(for: source) == nil else {
+                throw CardCreationError.rejected("This board is locked. The card was not created.")
+            }
+            let directory = try noteDirectory(for: destination)
+            var target = noteURL
+            if target == nil {
+                let available = CardNaming.availableName(title, in: directory)
+                if !acceptProposedName, available != title {
+                    throw CardCreationError.requiresName(proposed: available)
+                }
+                target = try createUniqueNote(base: acceptProposedName ? available : title, in: directory, text: "")
+            } else if !FileManager.default.fileExists(atPath: target!.path) {
+                _ = try createNoteIfNeeded(target!, text: "", root: directory)
+            }
+            let note = try unwrapCreatedNote(target)
+            registerCreatedNoteInCandidates(note)
+            let noteName = note.deletingPathExtension().lastPathComponent
+            let updated = try KanbanEditor.insertTask(markdown: snapshot.text, columnID: columnID, text: "[[\(noteName)]]")
+            do {
+                let saved = try saveBoardText(updated, cardID: cardID, expected: expected)
+                updateSnapshot(saved, for: source)
+                refresh()
+                let board = KanbanBoard(markdown: saved.text)
+                guard let column = board.columns.first(where: { $0.id == columnID }), let item = column.cards.first else {
+                    throw CardCreationError.partiallySaved(message: "The board was updated but the new card could not be read back.", noteURL: note)
+                }
+                return CardCreationOutcome(cardID: cardID, itemID: item.id, noteURL: note, hidden: hiddenOnBoard(cardID: cardID, item: item))
+            } catch let error as CardCreationError {
+                throw error
+            } catch {
+                reloadLinked(source)
+                throw CardCreationError.partiallySaved(message: "The board could not be updated: \(error.localizedDescription)", noteURL: note)
+            }
+        case .workspace(let status):
+            let directory = try noteDirectory(for: destination)
+            var target = noteURL
+            if target == nil {
+                let available = CardNaming.availableName(title, in: directory)
+                if !acceptProposedName, available != title {
+                    throw CardCreationError.requiresName(proposed: available)
+                }
+                target = try createUniqueNote(base: acceptProposedName ? available : title, in: directory, text: "")
+            } else if !FileManager.default.fileExists(atPath: target!.path) {
+                _ = try createNoteIfNeeded(target!, text: "", root: directory)
+            }
+            let note = try unwrapCreatedNote(target)
+            return try registerWorkspaceNote(note, status: status)
+        }
+    }
+
+    private func unwrapCreatedNote(_ url: URL?) throws -> URL {
+        guard let url else { throw CardCreationError.rejected("The note could not be created.") }
+        return url
+    }
+
+    func canCreateWikiTarget(sourceCardID: UUID) -> Bool {
+        guard let source = card(id: sourceCardID) else { return false }
+        return creationRoot(for: source) != nil
+    }
+
+    /// Resolve one explicit link activation. Missing, safe targets are created
+    /// on demand; ambiguous links never guess.
+    func createWikiTarget(reference: WikiReference, sourceCardID: UUID) throws -> URL {
+        guard let source = card(id: sourceCardID), let root = creationRoot(for: source) else {
+            throw CardCreationError.noCreationRoot
+        }
+        switch resolveWiki(reference, source: source.url, candidates: wikiCandidates) {
+        case .found(let index):
+            return wikiCandidates[index]
+        case .ambiguous:
+            throw CardCreationError.rejected("That link is ambiguous; use a path before opening it.")
+        case .missing:
+            let created = try WikiTargetCreation.create(reference: reference, root: root)
+            invalidateWikiCache()
+            registerCreatedNoteInCandidates(created.url)
+            if created.created { ensureVaultNote(created.url) }
+            return created.url
+        }
+    }
+
+    func createMissingWikiTarget(cardID: UUID, itemID: Int? = nil) throws -> URL {
+        guard let source = card(id: cardID), let snapshot = source.snapshot else {
+            throw CardCreationError.rejected("The card is unavailable.")
+        }
+        let text: String
+        if let itemID {
+            text = try KanbanEditor.taskMarkdown(markdown: snapshot.text, itemID: itemID)
+        } else {
+            text = snapshot.text
+        }
+        for reference in WikiReference.parse(text) where !reference.embedded {
+            return try createWikiTarget(reference: reference, sourceCardID: cardID)
+        }
+        throw CardCreationError.rejected("This card has no linked note to open.")
+    }
+
     /// Applies a named standalone filter and opens the associated board.
     @discardableResult func openStandaloneView(_ view: StandaloneView) async -> UUID? {
         guard FileManager.default.fileExists(atPath: view.board.path) else {
@@ -1456,7 +1780,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var body: some Scene {
         WindowGroup { ContentView().environmentObject(store).frame(minWidth: 700, minHeight: 480).frame(idealWidth: 1280, idealHeight: 800).onAppear { appDelegate.store = store } }
             .commands {
-                CommandGroup(replacing: .newItem) { Button("Add Markdown files…") { store.add() }.keyboardShortcut("o") }
+                CommandGroup(replacing: .newItem) {
+                    Button("New Card") { NotificationCenter.default.post(name: .crowNewCard, object: nil) }
+                        .keyboardShortcut("n")
+                    Button("Add Markdown files…") { store.add() }
+                        .keyboardShortcut("o")
+                }
                 CommandGroup(after: .newItem) {
                     Button("Command Palette…") { NotificationCenter.default.post(name: .crowPalette, object: nil) }
                         .keyboardShortcut("p", modifiers: [.command, .shift])
@@ -1531,6 +1860,7 @@ struct ContentView: View {
     @State private var boardItemRevision: Data?
     @State private var visibleBoardColumn = 0
     @State private var kanbanCursor = KanbanCursor()
+    @State private var activeBoardColumn: Int?
     @State private var kanbanSelectionValid = true
     @State private var cursorRequest = 0
     @State private var moveScrollRequest = 0
@@ -1573,11 +1903,30 @@ struct ContentView: View {
     @State private var addColumnName = ""
     @State private var addColumnError: String?
     @State private var addColumnBoardID: UUID?
+    @State private var newCardRequest: NewCardRequest?
+    @State private var newCardKind: NewCardKind = .text
+    @State private var newCardText = ""
+    @State private var newCardTitle = ""
+    @State private var newCardError: String?
+    @State private var newCardDestination: CardDestination?
+    @State private var newCardNoteURL: URL?
+    @State private var newCardProposedName: String?
+    @State private var pendingNewCardAfterAddColumn: NewCardKind?
+    @State private var showingColumnChooser = false
+    @State private var pendingColumnChooserKind: NewCardKind?
+    @State private var chooserColumns: [KanbanBoard.Column] = []
+    @State private var newCardPreviousSelection: UUID?
+    @State private var newCardPreviousCursor = KanbanCursor()
+    @State private var newCardPreviousSelectionValid = true
+    @State private var newCardPreviousActiveColumn: Int?
     private let refreshTimer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+    var initialNavigationHistory: NavigationHistory {
+        NavigationHistory(initial: rootBoard.map { .board($0) } ?? .view(store.view))
+    }
     var errorPresented: Binding<Bool> {
         Binding(get: { store.error != nil }, set: { if !$0 { store.error = nil } })
     }
-    var body: some View {
+    var rootContent: some View {
         ZStack {
             let agentOpen = agentManager.presentedSessionID != nil
             HStack(spacing: 0) { sidebar; if let id = rootBoard, let card = store.card(id: id), let snapshot = card.snapshot { kanbanBoard(card, snapshot.text) } else { main } }
@@ -1607,26 +1956,66 @@ struct ContentView: View {
                 }
             }
         }
-        .background(CrowTheme.Palette.deepWater)
-        .foregroundColor(CrowTheme.Palette.paper)
-        .preferredColorScheme(.dark)
-        .animation(store.focused == nil ? CrowTheme.Motion.dismiss(reduceMotion: reduceMotion) : CrowTheme.Motion.expand(reduceMotion: reduceMotion), value: store.focused)
-        .background(BoardKeyboard(store: store, rootBoardOpen: rootBoard != nil, paletteOpen: paletteOpen, agentOpen: agentManager.presentedSessionID != nil, leaderOpen: Binding(get: { leader != nil }, set: { if !$0 { leader = nil } })))
-        .background(WindowCloseProtection(store: store))
-        .task {
-            store.agentManager = agentManager
-            agentManager.attach(store)
-            await store.waitForFileOperations()
-            restoreOpenBoards()
-            if navigationHistory.entries.isEmpty {
-                navigationHistory = NavigationHistory(initial: rootBoard.map { .board($0) } ?? .view(store.view))
-            }
+    }
+
+    var body: some View {
+        interactionContent
+        .alert("Crow", isPresented: errorPresented) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
+        .sheet(isPresented: $store.showingMove) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Move card to…").font(.title2)
+                Text("This changes the board placement, not the Markdown file's status.")
+                moveButton("Triage    T", status: .triage, key: "t")
+                moveButton("Backlog    B", status: .backlog, key: "b")
+                moveButton("Work    W", status: .work, key: "w")
+                moveButton("Done    D", status: .done, key: "d")
+                moveButton("Archive    A", status: .archive, key: "a")
+                Button("Use file status    F") { if let id = store.selected { store.move(id, to: nil) }; store.showingMove = false }.keyboardShortcut("f", modifiers: [])
+                Button("Cancel") { store.showingMove = false }.keyboardShortcut(.cancelAction)
+            }.padding(24).frame(width: 400)
         }
-        .onAppear {
-            if navigationHistory.entries.isEmpty {
-                navigationHistory = NavigationHistory(initial: rootBoard.map { .board($0) } ?? .view(store.view))
-            }
+        .sheet(isPresented: $showingFilter) { filterSheet }
+        .sheet(isPresented: $showingAddColumn, onDismiss: addColumnDismissed) {
+            addColumnSheet
         }
+        .sheet(item: $newCardRequest, onDismiss: {
+            newCardDestination = nil
+            newCardNoteURL = nil
+            restoreBoardFocus()
+        }) { request in
+            newCardComposer(request)
+        }
+        .sheet(isPresented: $showingColumnChooser, onDismiss: {
+            pendingColumnChooserKind = nil
+            restoreBoardFocus()
+        }) {
+            columnChooserSheet
+        }
+    }
+
+    var interactionContent: some View {
+        observedContent
+        .onReceive(NotificationCenter.default.publisher(for: .crowWorkspaceMove)) { notification in
+            guard rootBoard == nil, let direction = notification.object as? String else { return }
+            moveWorkspaceCard(direction)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crowSearch)) { _ in searchFocused = true }
+        .onReceive(NotificationCenter.default.publisher(for: .crowPalette)) { _ in togglePalette() }
+        .onReceive(NotificationCenter.default.publisher(for: .crowNewCard)) { _ in startNewCard(.text) }
+        .onReceive(NotificationCenter.default.publisher(for: .crowMoveRight)) { _ in
+            let responder = NSApp.keyWindow?.firstResponder
+            guard !(responder is NSTextView) && !(responder is NSTextField) else { return }
+            if rootBoard != nil { NotificationCenter.default.post(name: .crowKanbanKey, object: "moveRight") }
+            else { moveWorkspaceCard("moveRight") }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .crowLeader)) { notification in
+            guard let key = notification.object as? String else { return }
+            handleLeader(key)
+        }
+    }
+
+    var observedContent: some View {
+        lifecycleContent
         .onChange(of: store.workspace.defaultBoardID) { id in if let id { openBoard(id) } }
         .onReceive(refreshTimer) { _ in store.poll() }
         .onChange(of: store.view) { newView in
@@ -1638,7 +2027,7 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in leader = nil }
         .onChange(of: rootBoard) { _ in
             leader = nil
-            kanbanFlight = nil; kanbanCursor = KanbanCursor(); kanbanSelectionValid = true; cursorRequest += 1
+            kanbanFlight = nil; kanbanCursor = KanbanCursor(); activeBoardColumn = nil; kanbanSelectionValid = true; cursorRequest += 1
         }
         .onChange(of: reduceMotion) { if $0 { kanbanFlight = nil } }
         .onChange(of: store.search) { _ in store.reconcileSelection() }
@@ -1660,50 +2049,75 @@ struct ContentView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .crowWorkspaceMove)) { notification in
-            guard rootBoard == nil, let direction = notification.object as? String else { return }
-            moveWorkspaceCard(direction)
+    }
+
+    var lifecycleContent: some View {
+        styledContent
+        .task {
+            store.agentManager = agentManager
+            agentManager.attach(store)
+            await store.waitForFileOperations()
+            restoreOpenBoards()
+            if navigationHistory.entries.isEmpty {
+                navigationHistory = initialNavigationHistory
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .crowSearch)) { _ in searchFocused = true }
-        .onReceive(NotificationCenter.default.publisher(for: .crowPalette)) { _ in togglePalette() }
-        .onReceive(NotificationCenter.default.publisher(for: .crowMoveRight)) { _ in
-            let responder = NSApp.keyWindow?.firstResponder
-            guard !(responder is NSTextView) && !(responder is NSTextField) else { return }
-            if rootBoard != nil { NotificationCenter.default.post(name: .crowKanbanKey, object: "moveRight") }
-            else { moveWorkspaceCard("moveRight") }
+        .onAppear {
+            if navigationHistory.entries.isEmpty {
+                navigationHistory = initialNavigationHistory
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .crowLeader)) { notification in
-            guard let key = notification.object as? String else { return }
-            handleLeader(key)
+        .onChange(of: focusedColumnHeader) { value in
+            if let value { activeBoardColumn = value }
         }
-        .alert("Crow", isPresented: errorPresented) { Button("OK") { store.error = nil } } message: { Text(store.error ?? "") }
-        .sheet(isPresented: $store.showingMove) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Move card to…").font(.title2)
-                Text("This changes the board placement, not the Markdown file's status.")
-                moveButton("Triage    T", status: .triage, key: "t")
-                moveButton("Backlog    B", status: .backlog, key: "b")
-                moveButton("Work    W", status: .work, key: "w")
-                moveButton("Done    D", status: .done, key: "d")
-                moveButton("Archive    A", status: .archive, key: "a")
-                Button("Use file status    F") { if let id = store.selected { store.move(id, to: nil) }; store.showingMove = false }.keyboardShortcut("f", modifiers: [])
-                Button("Cancel") { store.showingMove = false }.keyboardShortcut(.cancelAction)
-            }.padding(24).frame(width: 400)
+    }
+
+    var styledContent: some View {
+        rootContent
+        .background(CrowTheme.Palette.deepWater)
+        .foregroundColor(CrowTheme.Palette.paper)
+        .preferredColorScheme(.dark)
+        .animation(store.focused == nil ? CrowTheme.Motion.dismiss(reduceMotion: reduceMotion) : CrowTheme.Motion.expand(reduceMotion: reduceMotion), value: store.focused)
+        .background(BoardKeyboard(store: store, rootBoardOpen: rootBoard != nil, paletteOpen: paletteOpen, agentOpen: agentManager.presentedSessionID != nil, leaderOpen: Binding(get: { leader != nil }, set: { if !$0 { leader = nil } })))
+        .background(WindowCloseProtection(store: store))
+    }
+
+    func addColumnDismissed() {
+        if pendingNewCardAfterAddColumn != nil { pendingNewCardAfterAddColumn = nil }
+        restoreBoardFocus()
+    }
+
+    var addColumnSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Add Column…").font(.title2)
+            TextField("Column name", text: $addColumnName)
+            if let addColumnError { Text(addColumnError).font(.caption).foregroundColor(CrowTheme.Palette.amber) }
+            HStack {
+                Button("Cancel") { pendingNewCardAfterAddColumn = nil; showingAddColumn = false; addColumnError = nil }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Add Column") { commitAddColumn() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(addColumnName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
-        .sheet(isPresented: $showingFilter) { filterSheet }
-        .sheet(isPresented: $showingAddColumn, onDismiss: { restoreBoardFocus() }) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Add Column…").font(.title2)
-                TextField("Column name", text: $addColumnName)
-                if let addColumnError { Text(addColumnError).font(.caption).foregroundColor(CrowTheme.Palette.amber) }
-                HStack {
-                    Button("Cancel") { showingAddColumn = false; addColumnError = nil }.keyboardShortcut(.cancelAction)
-                    Spacer()
-                    Button("Add Column") { commitAddColumn() }.keyboardShortcut(.defaultAction)
-                        .disabled(addColumnName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }.padding(24).frame(width: 380)
+        .padding(24)
+        .frame(width: 380)
+    }
+
+    var columnChooserSheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Choose a column").font(.title2)
+            Text("No column is active and the current filter hides every card. Choose a destination from the full board.")
+                .foregroundColor(CrowTheme.Palette.secondary)
+            ForEach(chooserColumns) { column in
+                Button(column.title) { chooseNewCardColumn(column) }
+            }
+            Button("Cancel") { showingColumnChooser = false; pendingColumnChooserKind = nil }
+                .keyboardShortcut(.cancelAction)
         }
+        .padding(24)
+        .frame(width: 420)
     }
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -2240,6 +2654,177 @@ struct ContentView: View {
             _ = navigateToBoard(id)
         }
     }
+    func startNewCard(_ kind: NewCardKind) {
+        guard newCardRequest == nil, !showingAddColumn, !showingColumnChooser,
+              store.focused == nil, leader == nil, store.workspaceError == nil,
+              NSApp.keyWindow?.attachedSheet == nil else { return }
+        newCardError = nil
+        if rootBoard == nil {
+            let columns = Workflow.allCases.filter { store.view == "All work" || store.workspace.filters.contains(where: { $0.id.uuidString == store.view }) || $0.rawValue == store.view.lowercased() }
+            guard !columns.isEmpty else { return }
+            let active: Workflow
+            if let id = store.selected, let card = store.cards.first(where: { $0.id == id }), store.visible(card), columns.contains(store.status(card)) {
+                active = store.status(card)
+            } else {
+                active = columns[0]
+            }
+            openNewCard(kind, destination: .workspace(active), label: active.label)
+            return
+        }
+        guard let id = rootBoard, let card = store.card(id: id), let snapshot = card.snapshot else { return }
+        let board = KanbanBoard(markdown: snapshot.text)
+        if board.columns.isEmpty {
+            pendingNewCardAfterAddColumn = kind
+            beginAddColumn()
+            return
+        }
+        let filter = store.boardFilter(for: card.url)
+        let display = board.filtered(filter)
+        let hasVisibleCards = display.columns.contains { !$0.cards.isEmpty }
+        if !hasVisibleCards, !filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !kanbanSelectionValid, activeBoardColumn == nil {
+            chooserColumns = board.columns
+            pendingColumnChooserKind = kind
+            showingColumnChooser = true
+            return
+        }
+        let index: Int
+        if let active = activeBoardColumn, display.columns.indices.contains(active) {
+            index = active
+        } else if kanbanSelectionValid, display.columns.indices.contains(kanbanCursor.column) {
+            index = kanbanCursor.column
+        } else if let firstVisible = display.columns.firstIndex(where: { !$0.cards.isEmpty }) {
+            index = firstVisible
+        } else {
+            index = 0
+        }
+        let column = board.columns[index]
+        activeBoardColumn = index
+        openNewCard(kind, destination: .board(cardID: id, columnID: column.id, expected: snapshot.revision), label: column.title)
+    }
+
+    func chooseNewCardColumn(_ column: KanbanBoard.Column) {
+        guard let kind = pendingColumnChooserKind, let id = rootBoard,
+              let snapshot = store.card(id: id)?.snapshot else {
+            showingColumnChooser = false; pendingColumnChooserKind = nil; return
+        }
+        showingColumnChooser = false
+        pendingColumnChooserKind = nil
+        openNewCard(kind, destination: .board(cardID: id, columnID: column.id, expected: snapshot.revision), label: column.title)
+    }
+
+    func openNewCard(_ kind: NewCardKind, destination: CardDestination, label: String) {
+        newCardPreviousSelection = store.selected
+        newCardPreviousCursor = kanbanCursor
+        newCardPreviousSelectionValid = kanbanSelectionValid
+        newCardPreviousActiveColumn = activeBoardColumn
+        newCardKind = kind
+        newCardText = ""
+        newCardTitle = ""
+        newCardError = nil
+        newCardNoteURL = nil
+        newCardProposedName = nil
+        newCardDestination = destination
+        newCardRequest = NewCardRequest(kind: kind, destination: destination, label: label)
+    }
+
+    var newCardNotePreview: String? {
+        guard newCardKind == .markdown, let destination = newCardDestination else { return nil }
+        guard let folder = try? store.noteDirectory(for: destination) else {
+            return "A capture folder will be requested when you create the card."
+        }
+        let trimmed = newCardTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "Choose a title to see the file name." }
+        let valid = (try? CardNaming.validateTitle(trimmed)) ?? trimmed
+        let name = CardNaming.availableName(valid, in: folder)
+        return "Creates \(name).md in \(folder.path)"
+    }
+
+    @ViewBuilder func newCardComposer(_ request: NewCardRequest) -> some View {
+        NewCardComposer(
+            kind: request.kind,
+            destination: request.label.isEmpty ? "Current column" : request.label,
+            text: $newCardText,
+            title: $newCardTitle,
+            error: newCardError,
+            notePreview: newCardNotePreview,
+            onCancel: { newCardRequest = nil },
+            onCreate: { commitNewCard() }
+        )
+    }
+
+    func chooseCaptureFolderForCreation() -> Bool {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use Capture Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        do { try store.setCaptureFolder(url); return true }
+        catch { newCardError = "The capture folder could not be saved: \(error.localizedDescription)"; return false }
+    }
+
+    func commitNewCard() {
+        guard let destination = newCardDestination else { return }
+        do {
+            let outcome: CardCreationOutcome
+            if newCardKind == .text {
+                guard !newCardText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    newCardError = CardCreationError.emptyText.localizedDescription; return
+                }
+                outcome = try store.createTextCard(destination: destination, text: newCardText, noteURL: newCardNoteURL)
+            } else {
+                let acceptingProposal = newCardProposedName == newCardTitle
+                outcome = try store.createMarkdownCard(destination: destination, title: newCardTitle, acceptProposedName: acceptingProposal, noteURL: newCardNoteURL)
+            }
+            finishNewCard(outcome)
+        } catch CardCreationError.requiresCaptureFolder {
+            if chooseCaptureFolderForCreation() { commitNewCard() }
+            else { newCardError = "Choose a capture folder to save this card. Your draft is preserved." }
+        } catch CardCreationError.requiresName(let proposed) {
+            newCardProposedName = proposed
+            newCardTitle = proposed
+            newCardError = "“\(proposed)” is available. Create again to use it, or revise the title."
+        } catch CardCreationError.partiallySaved(let message, let noteURL) {
+            newCardNoteURL = noteURL
+            newCardError = "\(message) The note is saved at \(noteURL.path). Retry to add the card."
+        } catch {
+            newCardError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    func finishNewCard(_ outcome: CardCreationOutcome) {
+        let destination = newCardDestination
+        newCardRequest = nil
+        newCardError = nil
+        newCardNoteURL = nil
+        newCardProposedName = nil
+        if case .board(let boardID, let columnID, _) = destination {
+            if outcome.hidden {
+                kanbanCursor = newCardPreviousCursor
+                kanbanSelectionValid = newCardPreviousSelectionValid
+                activeBoardColumn = newCardPreviousActiveColumn
+                store.announce("Card created · Hidden by filter")
+            } else if let snapshot = store.card(id: boardID)?.snapshot,
+                      let column = KanbanBoard(markdown: snapshot.text).columns.firstIndex(where: { $0.id == columnID }) {
+                kanbanCursor.select(column: column, row: 0)
+                kanbanSelectionValid = true
+                activeBoardColumn = column
+                visibleBoardColumn = column
+                cursorRequest += 1
+                store.announce("Card created.")
+            }
+        } else {
+            if outcome.hidden {
+                store.selected = newCardPreviousSelection
+                store.announce("Card created · Hidden by filter")
+            } else {
+                store.announce("Card created.")
+            }
+        }
+        restoreBoardFocus()
+    }
+
     func beginAddColumn() {
         guard let card = activeBoardCard else {
             store.error = "Open a standalone Obsidian board to add a column."; restoreBoardFocus(); return
@@ -2262,8 +2847,15 @@ struct ContentView: View {
         let index = max(0, updated.columns.count - 1)
         visibleBoardColumn = index
         kanbanCursor.select(column: index, row: 0)
+        activeBoardColumn = index
         kanbanSelectionValid = false
         columnScrollRequest += 1
+        if let kind = pendingNewCardAfterAddColumn {
+            pendingNewCardAfterAddColumn = nil
+            if let column = updated.columns.last, let revision = store.card(id: id)?.snapshot?.revision {
+                openNewCard(kind, destination: .board(cardID: id, columnID: column.id, expected: revision), label: column.title)
+            }
+        }
     }
     func jumpToColumn(_ payload: String) {
         if let status = payload.split(separator: ":").last.flatMap({ Workflow(rawValue: String($0)) }) {
@@ -2461,22 +3053,36 @@ struct ContentView: View {
     func leaderBoardContext() -> (origin: LeaderUIState.Origin, destinations: LeaderDestinations)? {
         if let id = rootBoard, let card = store.card(id: id), let snapshot = card.snapshot {
             let board = KanbanBoard(markdown: snapshot.text)
-            guard board.columns.indices.contains(kanbanCursor.column), board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row) else { return nil }
-            let item = board.columns[kanbanCursor.column].cards[kanbanCursor.row]
-            return (.board(id, item.id, snapshot.revision), LeaderDestinations(titles: board.columns.map(\.title), current: kanbanCursor.column))
+            let column = activeBoardColumn.flatMap { board.columns.indices.contains($0) ? $0 : nil }
+                ?? (board.columns.indices.contains(kanbanCursor.column) ? kanbanCursor.column : 0)
+            let cursorIsActive = activeBoardColumn == nil || activeBoardColumn == kanbanCursor.column
+            let item = cursorIsActive && board.columns.indices.contains(kanbanCursor.column) && board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row)
+                ? board.columns[kanbanCursor.column].cards[kanbanCursor.row].id : nil
+            return (.board(id, item, snapshot.revision), LeaderDestinations(titles: board.columns.map(\.title), current: column))
         }
-        if rootBoard == nil, let id = store.selected, let card = store.card(id: id), let snapshot = card.snapshot, store.visible(card), let index = Workflow.allCases.firstIndex(of: store.status(card)) {
-            return (.workspace(id, store.status(card), snapshot.revision), LeaderDestinations(titles: Workflow.allCases.map(\.label), current: index))
+        if rootBoard == nil {
+            let columns = Workflow.allCases.filter { store.view == "All work" || store.workspace.filters.contains(where: { $0.id.uuidString == store.view }) || $0.rawValue == store.view.lowercased() }
+            guard let fallback = columns.first else { return nil }
+            if let id = store.selected, let card = store.card(id: id), let snapshot = card.snapshot, store.visible(card) {
+                let status = store.status(card)
+                let index = Workflow.allCases.firstIndex(of: status) ?? 0
+                return (.workspace(id, status, snapshot.revision), LeaderDestinations(titles: Workflow.allCases.map(\.label), current: index))
+            }
+            let index = Workflow.allCases.firstIndex(of: fallback) ?? 0
+            return (.workspace(nil, fallback, nil), LeaderDestinations(titles: Workflow.allCases.map(\.label), current: index))
         }
         return nil
     }
     func leaderOriginValid(_ state: LeaderUIState) -> Bool {
         switch state.origin {
         case .workspace(let id, let status, let revision):
-            guard rootBoard == nil, store.selected == id, let card = store.card(id: id), card.snapshot?.revision == revision, store.status(card) == status, store.visible(card) else { return false }
+            guard rootBoard == nil else { return false }
+            guard let id else { return true }
+            guard store.selected == id, let card = store.card(id: id), card.snapshot?.revision == revision, store.status(card) == status, store.visible(card) else { return false }
             return true
         case .board(let id, let item, let revision):
             guard rootBoard == id, let card = store.card(id: id), let snapshot = card.snapshot, snapshot.revision == revision else { return false }
+            guard let item else { return true }
             let board = KanbanBoard(markdown: snapshot.text)
             guard board.columns.indices.contains(kanbanCursor.column), board.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row) else { return false }
             return board.columns[kanbanCursor.column].cards[kanbanCursor.row].id == item
@@ -2508,11 +3114,13 @@ struct ContentView: View {
     }
     func openBoard(_ id: UUID, resetHistory: Bool = true, destination: CrowDestination? = nil) {
         guard let card = store.card(id: id) else { return }
+        store.connectOwningVaultIfNeeded(for: card.url)
         store.registerOpenBoard(cardID: id)
         if resetHistory, rootBoard != id { boardHistory = [] }
         rootBoard = id
         visibleBoardColumn = 0
         kanbanCursor = KanbanCursor()
+        activeBoardColumn = nil
         cursorRequest += 1
         if resetHistory {
             store.recordBoardVisit(card)
@@ -2550,6 +3158,7 @@ struct ContentView: View {
             rootBoard = nil
             visibleBoardColumn = 0
             kanbanCursor = KanbanCursor()
+            activeBoardColumn = nil
             cursorRequest += 1
             if let next = store.workspace.openBoards.last {
                 openBoardRef(next)
@@ -2657,6 +3266,8 @@ struct ContentView: View {
             switch state.level {
             case .root:
                 closeLeader()
+            case .new:
+                state.level = .root; state.highlight = 0; leader = state
             case .apps:
                 state.level = .root; state.highlight = 0; leader = state
             case .payloads:
@@ -2717,6 +3328,7 @@ struct ContentView: View {
             case .action("r", _, _):
                 performLeaderReveal(state)
                 return
+            case .group("n", _, _): state.level = .new
             case .group("j", _, _): state.level = .join
             case .group("m", _, _): state.level = .move
             case .group("a", _, _): state.level = .apps
@@ -2739,6 +3351,17 @@ struct ContentView: View {
             state.highlight = 0
             leader = state
             store.announce(node.label)
+        case .new:
+            guard let row = state.rows.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
+            guard leaderOriginValid(state) else {
+                closeLeader(restoreFocus: false)
+                store.error = "The board changed. Reopen the New commands."
+                restoreBoardFocus()
+                return
+            }
+            let kind: NewCardKind = row.key == "m" ? .markdown : .text
+            closeLeader(restoreFocus: false)
+            startNewCard(kind)
         case .join:
             guard let row = state.rows.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
             if row.key == "p" {
@@ -2875,6 +3498,7 @@ struct ContentView: View {
     func leaderTargetValid(_ state: LeaderUIState) -> Bool {
         switch state.origin {
         case .workspace(let id, _, _):
+            guard let id else { return false }
             return rootBoard == nil && store.selected == id && store.card(id: id) != nil
         case .board(let id, _, _):
             return rootBoard == id && store.card(id: id) != nil
@@ -2964,14 +3588,7 @@ struct ContentView: View {
         }
     }
 
-    func joinFile(target: AgentTarget?) {
-        guard let target else { return }
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
-        panel.prompt = "Join File"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+    func joinURL(_ url: URL, target: AgentTarget) {
         let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
         store.workspace.addJoinFile(
             cardID: target.cardID,
@@ -2982,6 +3599,27 @@ struct ContentView: View {
         )
         store.persist()
         store.announce("Joined \(url.lastPathComponent) as a read-only reference.")
+    }
+
+    func joinFile(target: AgentTarget?) {
+        guard let target else { return }
+        if let itemID = target.itemID, let card = store.card(id: target.cardID), let snapshot = card.snapshot,
+           let text = try? KanbanEditor.taskMarkdown(markdown: snapshot.text, itemID: itemID) {
+            let references = WikiReference.parse(text).filter { !$0.embedded }
+            if references.count == 1,
+               case .missing = store.resolveWiki(references[0], source: card.url, candidates: store.wikiCandidates),
+               let url = try? store.createWikiTarget(reference: references[0], sourceCardID: card.id) {
+                joinURL(url, target: target)
+                return
+            }
+        }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.prompt = "Join File"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        joinURL(url, target: target)
     }
 
     func performLeaderReveal(_ state: LeaderUIState) {
@@ -3084,8 +3722,8 @@ struct ContentView: View {
             return
         }
         switch state.origin {
-        case .workspace(let id, _, let revision):
-            guard Workflow.allCases.indices.contains(index) else { restoreBoardFocus(); return }
+        case .workspace(let optionalID, _, let optionalRevision):
+            guard let id = optionalID, let revision = optionalRevision, Workflow.allCases.indices.contains(index) else { restoreBoardFocus(); return }
             guard (try? store.leaderRead(cardID: id, expected: revision)) != nil else {
                 store.error = "The card changed or is unavailable. Reopen the command menu."
                 restoreBoardFocus()
@@ -3096,8 +3734,8 @@ struct ContentView: View {
             } else {
                 workspaceMoveRequest += 1
             }
-        case .board(let id, let item, let revision):
-            guard let card = store.card(id: id), let snapshot = card.snapshot else { restoreBoardFocus(); return }
+        case .board(let id, let optionalItem, let revision):
+            guard let item = optionalItem, let card = store.card(id: id), let snapshot = card.snapshot else { restoreBoardFocus(); return }
             let board = KanbanBoard(markdown: snapshot.text)
             guard board.columns.indices.contains(index) else { restoreBoardFocus(); return }
             _ = moveBoardItem(card: card, board: board, itemID: item, destinationID: board.columns[index].id, revision: revision)
@@ -3310,7 +3948,13 @@ struct ContentView: View {
                                 ForEach(Array(displayBoard.columns.enumerated()), id: \.offset) { columnIndex, column in
                                     VStack(alignment: .leading, spacing: 8) {
                                         HStack { Text(column.title).font(.headline); Spacer(); Text("\(column.cards.count)") }
+                                            .contentShape(Rectangle())
                                             .focusable().focused($focusedColumnHeader, equals: columnIndex)
+                                            .simultaneousGesture(TapGesture().onEnded {
+                                                activeBoardColumn = columnIndex
+                                                kanbanSelectionValid = false
+                                                focusedColumnHeader = columnIndex
+                                            })
                                             .accessibilityLabel("\(column.title) column")
                                         ScrollViewReader { verticalProxy in
                                         ScrollView(.vertical, showsIndicators: true) {
@@ -3440,26 +4084,25 @@ struct ContentView: View {
                             guard kanbanSelectionValid, displayBoard.columns.indices.contains(kanbanCursor.column), displayBoard.columns[kanbanCursor.column].cards.indices.contains(kanbanCursor.row), let snapshot = card.snapshot else { return }
                             let item = displayBoard.columns[kanbanCursor.column].cards[kanbanCursor.row]
                             if key == "delete" {
-                                if store.removeKanbanItem(boardID: card.id, itemID: item.id, expected: snapshot.revision) { kanbanCursor.select(column: kanbanCursor.column, row: max(0, min(kanbanCursor.row, displayBoard.columns[kanbanCursor.column].cards.count - 2))) }
-                            } else if let ref = WikiReference.parse(item.text).first, case .found(let index) = store.resolveWiki(ref, source: card.url, candidates: store.wikiCandidates) {
-                                let url = store.wikiCandidates[index]
-                                store.ensureVaultNote(url)
-                                if let target = store.cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url }) ?? store.linkedCards[url] { store.open(target); store.beginEdit() }
-                                else {
-                                    Task { @MainActor in
-                                        for _ in 0..<100 {
-                                            try? await Task.sleep(nanoseconds: 50_000_000)
-                                            if let target = store.linkedCards[url] {
-                                                if target.snapshot != nil { store.open(target); store.beginEdit() }
-                                                else { store.error = target.error ?? "Unable to read linked note." }
-                                                return
-                                            }
-                                        }
-                                        store.error = "The linked note could not be loaded."
-                                    }
+                                if store.removeKanbanItem(boardID: card.id, itemID: item.id, expected: snapshot.revision) {
+                                    kanbanCursor.select(column: kanbanCursor.column, row: max(0, min(kanbanCursor.row, displayBoard.columns[kanbanCursor.column].cards.count - 2)))
+                                    activeBoardColumn = kanbanCursor.column
                                 }
-                            } else if !WikiReference.parse(item.text).isEmpty { selectedBoardItem = item }
-                            else { boardItemDraft = item.text; boardItemRevision = snapshot.revision; editBoardItem = item }
+                            } else if let ref = WikiReference.parse(item.text).first {
+                                switch store.resolveWiki(ref, source: card.url, candidates: store.wikiCandidates) {
+                                case .found(let index):
+                                    openLinkedURL(store.wikiCandidates[index], edit: true)
+                                case .missing:
+                                    do {
+                                        let url = try store.createWikiTarget(reference: ref, sourceCardID: card.id)
+                                        openLinkedURL(url, edit: true)
+                                    } catch {
+                                        store.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                                    }
+                                case .ambiguous:
+                                    selectedBoardItem = item
+                                }
+                            } else { boardItemDraft = item.text; boardItemRevision = snapshot.revision; editBoardItem = item }
                             return
                         }
                         let dx = key == "left" ? -1 : key == "right" ? 1 : 0
@@ -3467,6 +4110,7 @@ struct ContentView: View {
                         let counts = displayBoard.columns.map { $0.cards.count }
                         kanbanCursor.move(horizontal: dx, vertical: dy, counts: counts)
                         kanbanSelectionValid = counts.contains { $0 > 0 }
+                        activeBoardColumn = kanbanCursor.column
                         visibleBoardColumn = kanbanCursor.column
                         if let frame = columnFrames[kanbanCursor.column], frame.minX < 0 || frame.maxX > geometry.size.width {
                             let anchor: UnitPoint = frame.minX < 0 ? .leading : .trailing
@@ -3522,6 +4166,7 @@ struct ContentView: View {
         else { withAnimation(.easeOut(duration: 0.28)) { moved = store.moveKanbanItem(boardID: card.id, itemID: itemID, destinationID: destinationID, expected: revision, vertical: vertical) } }
         guard moved else { kanbanFlight = nil; return false }
         kanbanCursor.select(column: destination, row: vertical == 0 ? 0 : sourceRow + vertical)
+        activeBoardColumn = destination
         visibleBoardColumn = destination; moveScrollRequest += 1
         return true
     }
@@ -3533,6 +4178,34 @@ struct ContentView: View {
         if let range = value.range(of: #"\s+\^[A-Za-z0-9-]+$"#, options: .regularExpression) { value.removeSubrange(range) }
         return value
     }
+    func openLinkedURL(_ url: URL, edit: Bool = false) {
+        store.ensureVaultNote(url)
+        func present(_ target: Card) {
+            if !edit, let snapshot = target.snapshot, !KanbanBoard(markdown: snapshot.text).columns.isEmpty {
+                if rootBoard != target.id { selectedBoardItem = nil; _ = navigateToBoard(target.id) }
+            } else {
+                selectedBoardItem = nil
+                store.open(target)
+                if edit { store.beginEdit() }
+            }
+        }
+        if let target = store.cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url.resolvingSymlinksInPath().standardizedFileURL }) ?? store.linkedCards[url] {
+            present(target)
+            return
+        }
+        Task { @MainActor in
+            for _ in 0..<100 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                if let target = store.linkedCards[url] {
+                    if target.snapshot != nil { present(target) }
+                    else { store.error = target.error ?? "Unable to read linked note." }
+                    return
+                }
+            }
+            store.error = "The linked note could not be loaded."
+        }
+    }
+
     @ViewBuilder func wikiLine(_ line: String, source: Card) -> some View {
         let refs = WikiReference.parse(line)
         if refs.isEmpty {
@@ -3568,7 +4241,19 @@ struct ContentView: View {
                             Text("Loading \(ref.label)…").foregroundColor(CrowTheme.Palette.secondary).task(id: url) { store.ensureVaultNote(url) }
                         }
                     case .missing:
-                        if store.vaultIndexing { Text("Searching vault…").foregroundColor(CrowTheme.Palette.secondary) }
+                        if store.canCreateWikiTarget(sourceCardID: source.id) {
+                            HStack {
+                                Text("\(ref.label) — missing").foregroundColor(CrowTheme.Palette.secondary)
+                                Button("Create and open") {
+                                    do {
+                                        let url = try store.createWikiTarget(reference: ref, sourceCardID: source.id)
+                                        openLinkedURL(url)
+                                    } catch {
+                                        store.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                                    }
+                                }
+                            }
+                        } else if store.vaultIndexing { Text("Searching vault…").foregroundColor(CrowTheme.Palette.secondary) }
                         else if let error = store.vaultError { HStack { Text("Vault unavailable: \(error)"); Button("Choose vault…") { store.chooseVault() } } }
                         else if store.workspace.vaults.isEmpty { HStack { Text("Choose your Obsidian vault to resolve \(ref.label)"); Button("Choose vault…") { store.chooseVault() } } }
                         else { Text("\(ref.label) — file not found in vault").foregroundColor(CrowTheme.Palette.secondary) }
@@ -3684,6 +4369,10 @@ struct LeaderUIState {
         .action("e", "Open in default editor", "apps.editor")
     ]
     static let registry = try! LeaderRegistry(nodes: [
+        .group("n", "New", [
+            .action("t", "New text card", "new.text"),
+            .action("m", "New Markdown card…", "new.markdown")
+        ]),
         .action("e", "Edit selected card…", "card.edit"),
         .action("r", "Reveal source in Finder", "card.reveal"),
         .group("m", "Move", []),
@@ -3696,10 +4385,10 @@ struct LeaderUIState {
         .action("k", "Open as Kanban board", "openBoard")
     ])
     enum Origin {
-        case workspace(UUID, Workflow, Data)
-        case board(UUID, Int, Data)
+        case workspace(UUID?, Workflow, Data?)
+        case board(UUID, Int?, Data)
     }
-    enum Level: Equatable { case root, move, apps, payloads, links, projects, boards, join, prompts }
+    enum Level: Equatable { case root, new, move, apps, payloads, links, projects, boards, join, prompts }
     let origin: Origin
     var destinations: LeaderDestinations
     var level: Level = .root
@@ -3722,21 +4411,30 @@ struct LeaderUIState {
 
     var cardID: UUID? {
         switch origin {
-        case .workspace(let id, _, _), .board(let id, _, _): return id
+        case .workspace(let id, _, _): return id
+        case .board(let id, _, _): return id
         }
     }
     var itemID: Int? {
         if case .board(_, let item, _) = origin { return item }
         return nil
     }
+    var hasCardFocus: Bool {
+        switch origin {
+        case .workspace(let id, _, _): return id != nil
+        case .board(_, let item, _): return item != nil
+        }
+    }
     var revision: Data? {
         switch origin {
-        case .workspace(_, _, let revision), .board(_, _, let revision): return revision
+        case .workspace(_, _, let revision): return revision
+        case .board(_, _, let revision): return revision
         }
     }
     var breadcrumb: String {
         switch level {
         case .root: return "Commands"
+        case .new: return "Space › New"
         case .move: return "Space › Move"
         case .apps: return "Space › Apps"
         case .payloads: return "Space › T3 Code"
@@ -3752,6 +4450,7 @@ struct LeaderUIState {
         switch level {
         case .root:
             return Self.registry.nodes.compactMap { node in
+                if !hasCardFocus, node.key != "n" { return nil }
                 if node.key == "k", boardTargets.isEmpty { return nil }
                 let disabledReason: String?
                 switch node.key {
@@ -3764,6 +4463,11 @@ struct LeaderUIState {
                 let detail = node.key == "A" && agentFocusedTask ? "Edits this card's text" : nil
                 return LeaderRow(id: "root-\(node.key)", key: node.key, label: label, detail: detail, disabledReason: disabledReason, isBranch: node.children != nil)
             }
+        case .new:
+            return [
+                LeaderRow(id: "new-text", key: "t", label: "New text card", detail: "Start typing immediately", disabledReason: nil, isBranch: false),
+                LeaderRow(id: "new-markdown", key: "m", label: "New Markdown card…", detail: "Create and reference a note", disabledReason: nil, isBranch: false)
+            ]
         case .join:
             return [
                 LeaderRow(id: "join-prompts", key: "p", label: "Prompts", detail: "Write a spec or a custom prompt", disabledReason: nil, isBranch: true),
@@ -3838,6 +4542,99 @@ struct LeaderUIState {
     }
 }
 
+struct NewCardComposer: View {
+    let kind: NewCardKind
+    let destination: String
+    @Binding var text: String
+    @Binding var title: String
+    let error: String?
+    let notePreview: String?
+    let onCancel: () -> Void
+    let onCreate: () -> Void
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(kind == .text ? "New text card" : "New Markdown card")
+                .font(.title2)
+            Text("Column: \(destination.isEmpty ? "Current column" : destination)")
+                .font(.caption).fontWeight(.semibold)
+                .foregroundColor(CrowTheme.Palette.paper)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                .fixedSize(horizontal: false, vertical: true)
+            if kind == .text {
+                TextEditor(text: $text)
+                    .font(.body)
+                    .frame(minHeight: 132)
+                    .focused($fieldFocused)
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.18)))
+            } else {
+                TextField("Note title", text: $title)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($fieldFocused)
+                    .onSubmit(onCreate)
+                if let notePreview {
+                    Text(notePreview).font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+                }
+            }
+            if let error {
+                Text(error).font(.caption).foregroundColor(CrowTheme.Palette.amber).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(kind == .text ? "Return creates · Shift-Return adds a line · Esc cancels" : "Return creates · Esc cancels")
+                .font(.caption2).foregroundColor(CrowTheme.Palette.secondary)
+            HStack {
+                Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Create Card", action: onCreate)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(kind == .text ? text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 480)
+        .background(ComposerKeyboard(onCommit: onCreate, onCancel: onCancel))
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { fieldFocused = true }
+        }
+    }
+}
+
+/// Routes Return and Escape while the composer is open, leaving Shift-Return
+/// to insert a newline in the multi-line text editor.
+struct ComposerKeyboard: NSViewRepresentable {
+    let onCommit: () -> Void
+    let onCancel: () -> Void
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        view.setFrameSize(.zero)
+        let coordinator = context.coordinator
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak coordinator] event in
+            guard coordinator != nil else { return event }
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.hasMarkedText() { return event }
+            guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return event }
+            if event.keyCode == 53 {
+                onCancel()
+                return nil
+            }
+            guard event.keyCode == 36 || event.keyCode == 76 else { return event }
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, !editor.isFieldEditor {
+                if event.modifierFlags.contains(.shift) { return event }
+                onCommit()
+                return nil
+            }
+            return event
+        }
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+    }
+    final class Coordinator { var monitor: Any? }
+}
+
 @MainActor final class BoardFocusView: NSView {
     static weak var latest: BoardFocusView?
     override var acceptsFirstResponder: Bool { true }
@@ -3867,6 +4664,12 @@ struct BoardKeyboard: NSViewRepresentable {
             }
             if coordinator?.paletteOpen == true { return event }
             if coordinator?.agentOpen == true { return event }
+            if coordinator?.isLeaderOpen() != true, store.focused == nil,
+               event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+               event.charactersIgnoringModifiers?.lowercased() == "n" {
+                NotificationCenter.default.post(name: .crowNewCard, object: nil)
+                return nil
+            }
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "w", store.dirty {
                 if store.close() { window.standardWindowButton(.closeButton)?.isEnabled = true; window.performClose(nil) }
                 return nil
@@ -3961,6 +4764,7 @@ extension Notification.Name {
     static let crowKanbanKey = Notification.Name("CrowKanbanKey")
     static let crowSearch = Notification.Name("CrowSearch")
     static let crowPalette = Notification.Name("CrowPalette")
+    static let crowNewCard = Notification.Name("CrowNewCard")
     static let crowDismissLeaderKey = Notification.Name("CrowDismissLeaderKey")
     static let crowMoveRight = Notification.Name("CrowMoveRight")
     static let crowLeader = Notification.Name("CrowLeader")

@@ -131,8 +131,10 @@ public struct Workspace: Codable, Sendable {
     public var defaultAgentProvider: AgentProviderID = .codex
     public var promptFolderPath: String?
     public var promptFolderBookmark: Data?
+    public var captureFolderPath: String?
+    public var captureFolderBookmark: Data?
     public init() {}
-    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, recentBoards, standaloneViews, openBoards, currentBoardPath, openBoardsInitialized, joinsByCard, agentSessionsByCard, activeAgentSessionByCard, t3RestoresByCard, defaultAgentProvider, promptFolderPath, promptFolderBookmark }
+    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, recentBoards, standaloneViews, openBoards, currentBoardPath, openBoardsInitialized, joinsByCard, agentSessionsByCard, activeAgentSessionByCard, t3RestoresByCard, defaultAgentProvider, promptFolderPath, promptFolderBookmark, captureFolderPath, captureFolderBookmark }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = try c.decodeIfPresent([Membership].self, forKey: .files) ?? []
@@ -158,6 +160,8 @@ public struct Workspace: Codable, Sendable {
         defaultAgentProvider = try c.decodeIfPresent(AgentProviderID.self, forKey: .defaultAgentProvider) ?? .codex
         promptFolderPath = try c.decodeIfPresent(String.self, forKey: .promptFolderPath)
         promptFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .promptFolderBookmark)
+        captureFolderPath = try c.decodeIfPresent(String.self, forKey: .captureFolderPath)
+        captureFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .captureFolderBookmark)
         guard Set(files.map(\.id)).count == files.count,
               Set(filters.map(\.id)).count == filters.count,
               Set(recentBoards.map(\.id)).count == recentBoards.count,

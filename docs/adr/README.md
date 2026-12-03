@@ -11,3 +11,4 @@ These records document current decisions and their consequences; they do not est
 - [007 — Command palette, standalone recents and board views](007-command-palette-and-board-views.md)
 - [008 — In-Crow agent sessions, staging and edit merge](008-agent-session-isolation.md)
 - [008 — Isolated agent sessions and draft-only editing](008-agent-session-isolation.md)
+- [009 — New card creation and missing link targets](009-new-card-creation.md)

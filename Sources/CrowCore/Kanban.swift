@@ -91,6 +91,47 @@ public enum KanbanEditor {
         return lines.map { $0.text + $0.ending }.joined()
     }
 
+    /// Inserts a new top-level task immediately after the identified column
+    /// heading. The column is addressed by its heading line identity, so
+    /// duplicate names remain distinct. Multi-line text becomes the card's
+    /// indented details.
+    public static func insertTask(markdown: String, columnID: Int, text: String) throws -> String {
+        let board = KanbanBoard(markdown: markdown)
+        guard board.columns.contains(where: { $0.id == columnID }) else { throw KanbanMoveError.invalidTarget }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var content = normalized.components(separatedBy: "\n")
+        while content.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { content.removeFirst() }
+        while content.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { content.removeLast() }
+        guard let first = content.first, !first.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw KanbanMoveError.unsafeContent
+        }
+        var entries: [String] = []
+        let trimmed = first.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("- [ ] ") || trimmed.hasPrefix("- [x] ") || trimmed.hasPrefix("- [X] ") {
+            entries.append(first)
+        } else {
+            entries.append("- [ ] " + first)
+        }
+        for line in content.dropFirst() {
+            if line.trimmingCharacters(in: .whitespaces).isEmpty { entries.append("") }
+            else if line.first?.isWhitespace == true { entries.append(line) }
+            else { entries.append("  " + line) }
+        }
+
+        var lines = KanbanText.split(markdown)
+        let preferred = lines.first(where: { !$0.ending.isEmpty })?.ending ?? "\n"
+        let insertion = columnID + 1
+        let hadFinalNewline = lines.last?.ending.isEmpty == false
+        if lines[columnID].ending.isEmpty { lines[columnID].ending = preferred }
+        let newLines = entries.enumerated().map { index, value -> KanbanText.Line in
+            let isLast = index == entries.count - 1
+            let ending = isLast && insertion == lines.count && !hadFinalNewline ? "" : preferred
+            return KanbanText.Line(text: value, ending: ending)
+        }
+        lines.insert(contentsOf: newLines, at: insertion)
+        return lines.map { $0.text + $0.ending }.joined()
+    }
+
     public static func taskMarkdown(markdown: String, itemID: Int) throws -> String {
         let board = KanbanBoard(markdown: markdown)
         guard board.columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else { throw KanbanMoveError.invalidTarget }
