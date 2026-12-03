@@ -1,6 +1,9 @@
 # Feature: Leader Key agent sessions
 
-Status: ready for implementation. Provider compatibility requires verification.
+Status: implemented 3 December 2026. Codex and OpenCode meet the shared provider contract in a
+disposable fixture; Claude is unavailable because its CLI is not installed. T3 native draft creation
+and restore were verified at the model/link level but not by opening a new T3 draft in this pass;
+see Evidence.
 
 Date: 2026-12-02
 
@@ -298,5 +301,109 @@ Open as Kanban board. The Join branch and agent action are new.
 The existing T3 transport opens a repository-targeted, unsent text draft.
 It has no attachment field and caps the prompt at 8,000 UTF-16 units. The joined
 T3 handoff must account for that limit. In-Crow sessions have their own file
-context and should be designed independently of the T3 project model. Session
-integrations and native behavior remain unverified for this feature.
+context and should be designed independently of the T3 project model.
+
+## Implementation and evidence
+
+Implementation is on current `origin/main`; the related core model is
+[`Sources/CrowCore/AgentSessions.swift`](../../Sources/CrowCore/AgentSessions.swift), the PTY owner is
+[`Sources/CrowApp/AgentTerminal.swift`](../../Sources/CrowApp/AgentTerminal.swift), and the split
+editor/terminal panel is
+[`Sources/CrowApp/AgentSessionPanel.swift`](../../Sources/CrowApp/AgentSessionPanel.swift). The
+Leader registry now has root `A` (displayed `⇧A`) and `j`, alongside the existing lowercase `a`
+Apps group. `AgentSessions.swift` also owns join composition, prompt snapshots, prefill planning,
+session history, eligibility, T3 composition and the line-hunk merge used by Direct apply and Review.
+
+### Provider contract verification
+
+Disposable fixtures were created under a temporary directory with an isolated workspace. Codex CLI
+0.172.0 and OpenCode 2.4.2 were installed; `claude` was not installed.
+
+- **Codex** — an embedded PTY ran the real TUI. A bracketed-paste prompt appeared in the editable
+  composer and was not submitted until Return. The staging `draft.md` changed through the agent's
+  edit tool, and Crow's draft merged the conclusion change while the source note stayed byte-for-byte
+  unchanged until explicit `⌘S`. A Codex rollout id was found from `~/.codex/sessions`; `codex resume
+  <id>` reopened the same conversation. Codex's nested Seatbelt sandbox cannot be applied inside
+  Crow's outer profile (`sandbox_apply: Operation not permitted`), so the adapter disables only
+  Codex's inner sandbox (`--dangerously-bypass-approvals-and-sandbox`) and relies on Crow's outer
+  profile. The outer profile denies reads of the original note and writes to the original and
+  reference files.
+- **OpenCode** — an embedded PTY ran with `--standalone` so its private server stays inside Crow's
+  sandbox. A joined prompt appeared editable and unsent; after Return the agent changed the staging
+  conclusion, Crow applied it directly to the unsaved draft, and the source note stayed unchanged
+  until Save. Without `--standalone`, a probe showed the background OpenCode service escaping the
+  outer sandbox and reading the original note, so that mode is not used. The session id is generated
+  by Crow and passed with `--session`, giving exact resume identity.
+- **Claude** — unavailable: `claude` is not installed in this environment. The catalog reports
+  “Claude Code CLI is not installed.” and the provider menu disables it. No fallback claims the
+  contract.
+
+### Automated evidence
+
+`swift test` passed 153 tests with 0 failures. New tests cover join ordering, repeated joins,
+snapshot persistence, file links, prompt-catalog ordering and paging, prefill ordering and
+empty/non-empty resume, batch consumption, T3 composition/limit/restore, eligibility, provider
+availability and resume arguments, per-card history, one-run-per-card concurrency,
+Direct/Review state, Direct apply, Undo state, disjoint manual edits and conflict preservation.
+`scripts/build-app.sh` produced `build/Crow.app`.
+
+The final split panel is `AgentSessionPanel.swift`; `CrowApp` routes `⌘S` to the presented agent draft,
+and the quit guard sees the manager through `store.agentManager`. The full 153-test suite and the
+release build were rerun after that extraction. The native checks below were recorded on the same
+provider/runtime code before the panel file was extracted; the panel itself is the same layout and
+controls.
+
+The split panel was later extracted into `AgentSessionPanel.swift` (CrowApp now renders that view)
+and `⌘S` routing was connected to the presented agent draft and to dirty agent drafts when the panel
+is closed. The final tree passes `swift test` (153 tests) and `scripts/build-app.sh`; the native
+interaction checks below were recorded before that extraction, against the same session, merge,
+terminal and save paths.
+
+The new tests are in
+[`Tests/CrowCoreTests/AgentSessionTests.swift`](../../Tests/CrowCoreTests/AgentSessionTests.swift).
+
+### Native evidence
+
+All native checks used disposable Markdown files and an isolated `CROW_WORKSPACE_PATH`, with
+`CROW_AGENT_STAGING_PATH` under the same temporary fixture. The owner's real workspace and notes were
+not opened.
+
+- `Space j p s` showed the Prompts menu and joined **Write a spec** without opening a session;
+  the card showed `Joined: Write a spec`, and the join persisted in workspace JSON.
+- `Space Shift+A` opened the in-Crow panel from an eligible Markdown card. The Leader root displayed
+  `⇧A Open agent session` distinctly from `a Apps`; a second use resumed the conversation rather
+  than creating one.
+- The Codex terminal showed the joined spec prompt in the editable composer with the status
+  `Prompt ready — edit, then Send`. It did not submit until Return. Sending consumed the joined
+  batch; `Joined` changed to `None`.
+- A Codex run changed the staging conclusion to **A verified new conclusion**. Direct apply showed
+  `Applied to Crow draft`, `Undo AI edit`, and `• Unsaved`; the source file hash and contents were
+  unchanged at that point. `⌘S` then wrote the conclusion, changing only that fixture.
+- A new session using OpenCode (`--standalone`) showed the next joined edit prompt in its editable
+  composer and did not submit until Return. After sending, it changed the staging conclusion to
+  **OpenCode verified conclusion**; Crow showed `Applied to Crow draft` and `• Unsaved` while the
+  source note remained unchanged. The OpenCode conversation id was persisted
+  (`ses_...`) for resume.
+- The native panel was also inspected at an 800×600 window with the terminal, draft, Save, Undo and
+  Review controls still visible. The narrow layout keeps the terminal and draft side by side with
+  the terminal area scrollable.
+- The Codex TUI continues to print plugin-hook warnings from the user's Codex configuration; they are
+  provider diagnostics, not Crow errors. They do not block edits or submission.
+
+### Remaining gaps
+
+- **T3 native draft creation/restore** was not reopened in this pass because the running T3 Code
+  host is also the development harness. The composition, 8,000-unit limit, link delivery guard,
+  batch consumption and restore-ordering rules have automated coverage; the existing non-submitting
+  `t3code://new` adapter is unchanged.
+- Native Review-mode Apply/Reject and a native undo click were not repeated after the final build;
+  the merge/review/undo paths have automated coverage.
+- Concurrent native runs on two cards, archival during a run, and the live quit alert were not
+  repeated after the final build; the run registry, per-card history, archive retention and quit
+  guard are implemented and covered at the model/store level.
+- Claude remains unavailable until its CLI is installed and the adapter passes the same fixture
+  checks.
+- The embedded terminal uses a generated outer Seatbelt profile. On current macOS, nested Seatbelt
+  application from Codex fails, so Codex's inner sandbox is disabled; the outer profile is the
+  enforced boundary and was verified to deny the original note. OpenCode must keep using
+  `--standalone`; removing it silently escapes isolation.

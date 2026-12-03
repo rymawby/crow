@@ -5,6 +5,9 @@ options:
 packages:
   CrowPackage:
     path: .
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm.git
+    exactVersion: 1.10.0
 targets:
   CrowMac:
     type: application
@@ -19,6 +22,8 @@ targets:
     dependencies:
       - package: CrowPackage
         product: CrowCore
+      - package: SwiftTerm
+        product: SwiftTerm
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.crow.development.xcode

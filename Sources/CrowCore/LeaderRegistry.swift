@@ -4,7 +4,7 @@ public indirect enum LeaderNode: Equatable {
     case action(String, String, String)
     case group(String, String, [LeaderNode])
 
-    public var key: String { switch self { case .action(let key, _, _), .group(let key, _, _): return key.lowercased() } }
+    public var key: String { switch self { case .action(let key, _, _), .group(let key, _, _): return key } }
     public var label: String { switch self { case .action(_, let label, _), .group(_, let label, _): return label } }
     public var actionID: String? { if case .action(_, _, let id) = self { return id }; return nil }
     public var children: [LeaderNode]? { if case .group(_, _, let children) = self { return children }; return nil }
@@ -42,7 +42,11 @@ public struct LeaderSession {
     public var path: [String] { levels.map { $0.map(\.label).joined(separator: " / ") } }
     public init(registry: LeaderRegistry, origin: String) { self.origin = origin; self.levels = [registry.nodes] }
     public mutating func input(_ key: String, currentOrigin: String) -> Result {
-        guard isOpen, origin == currentOrigin, let node = nodes.first(where: { $0.key == key.lowercased() }) else { isOpen = false; return .closed }
+        guard isOpen, origin == currentOrigin,
+              let node = nodes.first(where: { $0.key == key }) ?? nodes.first(where: { $0.key == key.lowercased() }) else {
+            isOpen = false
+            return .closed
+        }
         switch node {
         case .group(_, _, let children): levels.append(children); return .branch
         case .action(_, _, let id): isOpen = false; return .action(id)
