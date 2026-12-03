@@ -1,6 +1,6 @@
 # Feature: Add a card to a Kanban board
 
-Status: draft ready for product review
+Status: implemented for local workspace and opened Obsidian boards; cross-machine sync remains deferred. Native keyboard checks were completed at normal and smaller window sizes with disposable fixtures; see evidence below.
 
 Date: 2026-12-03
 
@@ -123,4 +123,16 @@ The keyboard paths define the required entry points. The wireframe is a design r
 
 ## Evidence and remaining work
 
-The current implementation exposes `⌘O` for Markdown import and registers a card-scoped leader menu. The shortcuts in this draft are product requirements for new behavior. The core product decisions are ready for review. The spec interprets the recovery choice as retry within the current composer and preservation of the saved note across relaunch.
+### Test-first evidence (2026-12-03)
+
+- Red: the new `CardCreationNamingTests`, `KanbanInsertTaskTests`, `WikiTargetCreationTests`, `NewCardStoreTests` and `NewCardLeaderTests` were run against stub APIs before implementation. The observed failures were the stub naming results (`Meeting notes` instead of `Meeting notes 3`, unsanitized `# Meeting notes`), unchanged board Markdown after `insertTask`, `notImplemented` from `WikiTargetCreation`, `notImplemented` from the store creation methods, and the New leader group not yet registered. No red claim covers a path that was not executed.
+- Green: `swift test` executed 176 tests with 0 failures. The New Card suite covers filename validation and suffixing, exact-column insertion with duplicate headings, CRLF and final-line preservation, workspace backing-note creation and content preservation, workspace membership at the top of the target column, vault-root Markdown notes, collision proposal and acceptance, missing-link preservation and on-demand nested creation, path escape rejection, lock preservation, stale-revision partial failure, retry reuse without duplicate cards or notes, filtered visibility reporting, immediate vault-note resolution, owning-vault connection on board open, and the New leader group/rows.
+- Native checks used `CROW_WORKSPACE_PATH` pointing at a disposable workspace and a disposable `Vault` with `Board.md` and `.obsidian`; no saved user notes were read or written.
+  - Normal window (1728×1084): `Space n t` opened a focused text composer with destination **Backlog**; Return inserted the card at the top, selected it, and returned focus to the board. `Space n m` opened the title composer, created `Native Note.md` at the vault root and inserted `[[Native Note]]` at the top; the link resolved after the owning vault was connected. `⌘N` inserted a card without a type chooser. A second `⌘N` followed by Escape created neither a card nor a file.
+  - Smaller window (900×560): the composer remained usable and `⌘N` created another card. Add Column created a new empty column, and `⌘N` then inserted the card at the top of that empty column.
+  - A disposable missing link was saved without a target and created on explicit activation only in behavior tests; native keyboard automation did not complete that path.
+- Not completed natively: the zero-column Add Column resume flow (the code path is implemented and shares the tested Add Column/insertion operations, but opening the zero-column fixture through the native card path was not finished), the first workspace capture-folder picker, filter-hidden creation feedback, a lock/stale-revision dialog, and VoiceOver. These remain verification gaps rather than claimed passes.
+
+### Remaining work
+
+The implementation registers `Space n t` / `Space n m` and `⌘N`, uses the workspace capture folder for workspace text and Markdown cards, creates board tasks directly for Obsidian quick text, and creates missing link targets locally on explicit activation. Cross-machine sync is deferred to a later specification. The spec interprets the recovery choice as retry within the current composer while preserving the saved note on disk; relaunch intentionally does not resume an unfinished creation.

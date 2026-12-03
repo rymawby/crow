@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Darwin
 
 public enum FileError: Error, LocalizedError {
     case changed, invalidUTF8, largeFile, bookmarkUnavailable
@@ -85,6 +86,38 @@ public enum FileRepository {
         guard let result else { throw CocoaError(.fileReadUnknown) }
         return try result.get()
     }
+    /// Atomically creates a new UTF-8 file, creating missing parent folders.
+    /// Returns false without touching the existing file when the destination
+    /// already exists.
+    public static func create(text: String, at url: URL) throws -> Bool {
+        var coordinationError: NSError?
+        var result: Result<Bool, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { coordinatedURL in
+            result = Result {
+                try FileManager.default.createDirectory(at: coordinatedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let descriptor = Darwin.open(coordinatedURL.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH)
+                if descriptor < 0 {
+                    if errno == EEXIST { return false }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+                do {
+                    try handle.write(contentsOf: Data(text.utf8))
+                    try handle.synchronize()
+                    try handle.close()
+                    return true
+                } catch {
+                    try? handle.close()
+                    try? FileManager.default.removeItem(at: coordinatedURL)
+                    throw error
+                }
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw CocoaError(.fileWriteUnknown) }
+        return try result.get()
+    }
+
     public static func save(_ text: String, to url: URL, expected: Data) throws -> FileSnapshot {
         var coordinationError: NSError?
         var result: Result<FileSnapshot, Error>?
