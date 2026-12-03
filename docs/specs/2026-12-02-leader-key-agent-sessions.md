@@ -1,6 +1,9 @@
 # Feature: Leader Key agent sessions
 
-Status: ready for implementation. Provider compatibility requires verification.
+Status: implemented 3 December 2026; focused-card targeting amended 3 December 2026. Codex and OpenCode
+meet the shared provider contract in a disposable fixture; Claude is unavailable because its CLI is
+not installed. T3 native draft creation and restore were verified at the model/link level but not by
+opening a new T3 draft in this pass; see Evidence.
 
 Date: 2026-12-02
 
@@ -19,9 +22,11 @@ into an in-Crow session or carry it into a separate T3 Code handoff.
 
 ## Scope and constraints
 
-- **Confirmed** — In-Crow agent editing targets ordinary Markdown file cards
-  in the aggregate workspace. Exclude Obsidian Kanban board documents even
-  when shown as whole-file workspace cards, as well as tasks on opened boards.
+- **Confirmed** — In-Crow agent editing targets the focused card, not merely the
+  containing board. **Amended 3 December 2026:** a board card that is a wiki link to a
+  Markdown file resolves to that file; a plain board card becomes a task-scoped session
+  whose draft is the card text and whose explicit Save writes only that card back into
+  the board. The same focused-card rule applies to edit, reveal, T3 and join actions.
 - **Confirmed** — Host interactive sessions inside Crow and support Codex,
   Claude and OpenCode. Open new sessions with the user's default provider
   selected and allow switching before sending. Show the provider's embedded
@@ -116,7 +121,9 @@ into an in-Crow session or carry it into a separate T3 Code handoff.
 | A prompt is already joined | The user selects it again | A second independent copy appears after the first and participates in composition. |
 | A card has several joins, including repeated entries | The user removes one entry or clears the stack | Removing one leaves the others in order. Clearing removes all entries. Neither action changes the source files. |
 | The composed T3 prompt exceeds 8,000 UTF-16 units | The user completes the choosers | Crow shows the limit and offers to return to payload selection. No link is opened and all joins remain. |
-| A whole-file workspace card represents an Obsidian Kanban board | The user opens Leader Key | The in-Crow agent command is omitted. Existing eligible commands continue to work. |
+| A whole-file workspace card represents an Obsidian Kanban board | The user opens Leader Key | The in-Crow agent command is shown. When a task is focused, the command targets that focused card, not the whole board. Join is available in the same context. |
+| An opened board task is `[[Other note]]` | The user runs edit, reveal, agent, T3, or join | The action targets `Other note`; the board file is not substituted. |
+| An opened board task is plain text | The user runs agent | The session draft is the focused card's Markdown, and explicit Save writes that card back into the board without changing other cards. Reveal is disabled because there is no linked file. |
 | The selected prompt folder changes on disk | The user reopens the Prompts menu | The menu reflects current files and retains the built-in prompt. |
 | Card A has an available T3 restore entry | Crow relaunches or card B hands off to T3 | Card A's restore entry is still available. A subsequent accepted handoff on card A supersedes it. |
 | A T3 restore contains prompts A and B, and the user has since joined C and D | The user restores the handoff | The stack reads A, B, C, D. The restore entry is consumed. |
@@ -298,5 +305,110 @@ Open as Kanban board. The Join branch and agent action are new.
 The existing T3 transport opens a repository-targeted, unsent text draft.
 It has no attachment field and caps the prompt at 8,000 UTF-16 units. The joined
 T3 handoff must account for that limit. In-Crow sessions have their own file
-context and should be designed independently of the T3 project model. Session
-integrations and native behavior remain unverified for this feature.
+context and should be designed independently of the T3 project model.
+
+## Implementation and evidence
+
+Implementation is on current `origin/main`; the related core model is
+[`Sources/CrowCore/AgentSessions.swift`](../../Sources/CrowCore/AgentSessions.swift), the PTY owner is
+[`Sources/CrowApp/AgentTerminal.swift`](../../Sources/CrowApp/AgentTerminal.swift), and the split
+editor/terminal panel is
+[`Sources/CrowApp/AgentSessionPanel.swift`](../../Sources/CrowApp/AgentSessionPanel.swift). The
+Leader registry now has root `A` (displayed `⇧A`) and `j`, alongside the existing lowercase `a`
+Apps group. `AgentSessions.swift` also owns join composition, prompt snapshots, prefill planning,
+session history, eligibility, T3 composition and the line-hunk merge used by Direct apply and Review.
+
+### Provider contract verification
+
+Disposable fixtures were created under a temporary directory with an isolated workspace. Codex CLI
+0.172.0 and OpenCode 2.4.2 were installed; `claude` was not installed.
+
+- **Codex** — an embedded PTY ran the real TUI. A bracketed-paste prompt appeared in the editable
+  composer and was not submitted until Return. The staging `draft.md` changed through the agent's
+  edit tool, and Crow's draft merged the conclusion change while the source note stayed byte-for-byte
+  unchanged until explicit `⌘S`. A Codex rollout id was found from `~/.codex/sessions`; `codex resume
+  <id>` reopened the same conversation. Codex's nested Seatbelt sandbox cannot be applied inside
+  Crow's outer profile (`sandbox_apply: Operation not permitted`), so the adapter disables only
+  Codex's inner sandbox (`--dangerously-bypass-approvals-and-sandbox`) and relies on Crow's outer
+  profile. The outer profile denies reads of the original note and writes to the original and
+  reference files.
+- **OpenCode** — an embedded PTY ran with `--standalone` so its private server stays inside Crow's
+  sandbox. A joined prompt appeared editable and unsent; after Return the agent changed the staging
+  conclusion, Crow applied it directly to the unsaved draft, and the source note stayed unchanged
+  until Save. Without `--standalone`, a probe showed the background OpenCode service escaping the
+  outer sandbox and reading the original note, so that mode is not used. The session id is generated
+  by Crow and passed with `--session`, giving exact resume identity.
+- **Claude** — unavailable: `claude` is not installed in this environment. The catalog reports
+  “Claude Code CLI is not installed.” and the provider menu disables it. No fallback claims the
+  contract.
+
+### Automated evidence
+
+`swift test` passed 156 tests with 0 failures. New tests cover join ordering, repeated joins,
+snapshot persistence, file links, prompt-catalog ordering and paging, prefill ordering and
+empty/non-empty resume, batch consumption, T3 composition/limit/restore, eligibility, board-file
+leader rows, focused linked/plain card resolution, task-scoped drafts/sessions/joins, provider
+availability and resume arguments, per-card history, one-run-per-card concurrency, Direct/Review
+state, Direct apply, Undo state, disjoint manual edits and conflict preservation. `scripts/build-app.sh` produced `build/Crow.app`.
+
+The final split panel is `AgentSessionPanel.swift`; `CrowApp` routes `⌘S` to the presented agent draft,
+and the quit guard sees the manager through `store.agentManager`. Focused Kanban cards use the same
+session UI: a linked card targets its note, while a plain card keeps a task-scoped draft and save
+path. The full suite and release build were rerun after that extraction. The native checks below were recorded on the same provider/runtime
+code before the panel file was extracted; the panel itself is the same layout and controls.
+
+The new core tests are in
+[`Tests/CrowCoreTests/AgentSessionTests.swift`](../../Tests/CrowCoreTests/AgentSessionTests.swift);
+the board-file leader-row regression is in
+[`Tests/CrowCoreTests/LeaderCardActionTests.swift`](../../Tests/CrowCoreTests/LeaderCardActionTests.swift).
+
+### Native evidence
+
+All native checks used disposable Markdown files and an isolated `CROW_WORKSPACE_PATH`, with
+`CROW_AGENT_STAGING_PATH` under the same temporary fixture. The owner's real workspace and notes were
+not opened.
+
+- `Space j p s` showed the Prompts menu and joined **Write a spec** without opening a session;
+  the card showed `Joined: Write a spec`, and the join persisted in workspace JSON.
+- `Space Shift+A` opened the in-Crow panel from an eligible Markdown card. The Leader root displayed
+  `⇧A Open agent session` distinctly from `a Apps`; a second use resumed the conversation rather
+  than creating one.
+- The Codex terminal showed the joined spec prompt in the editable composer with the status
+  `Prompt ready — edit, then Send`. It did not submit until Return. Sending consumed the joined
+  batch; `Joined` changed to `None`.
+- A Codex run changed the staging conclusion to **A verified new conclusion**. Direct apply showed
+  `Applied to Crow draft`, `Undo AI edit`, and `• Unsaved`; the source file hash and contents were
+  unchanged at that point. `⌘S` then wrote the conclusion, changing only that fixture.
+- A new session using OpenCode (`--standalone`) showed the next joined edit prompt in its editable
+  composer and did not submit until Return. After sending, it changed the staging conclusion to
+  **OpenCode verified conclusion**; Crow showed `Applied to Crow draft` and `• Unsaved` while the
+  source note remained unchanged. The OpenCode conversation id was persisted
+  (`ses_...`) for resume.
+- The native panel was also inspected at an 800×600 window with the terminal, draft, Save, Undo and
+  Review controls still visible. The narrow layout keeps the terminal and draft side by side with
+  the terminal area scrollable.
+- On an opened Obsidian Kanban board, the Leader root showed **Join** with **Prompts** and
+  **Join file…**, and **Open agent session for card**. With a plain card focused, choosing the agent
+  action opened the embedded Codex terminal with only that card's Markdown as the draft, not the
+  whole board. No source write happened before explicit Save. This used a temporary copy of the
+  workspace state and the same read-only source note; the original board was not written.
+- The Codex TUI continues to print plugin-hook warnings from the user's Codex configuration; they are
+  provider diagnostics, not Crow errors. They do not block edits or submission.
+
+### Remaining gaps
+
+- **T3 native draft creation/restore** was not reopened in this pass because the running T3 Code
+  host is also the development harness. The composition, 8,000-unit limit, link delivery guard,
+  batch consumption and restore-ordering rules have automated coverage; the existing non-submitting
+  `t3code://new` adapter is unchanged.
+- Native Review-mode Apply/Reject and a native undo click were not repeated after the final build;
+  the merge/review/undo paths have automated coverage.
+- Concurrent native runs on two cards, archival during a run, and the live quit alert were not
+  repeated after the final build; the run registry, per-card history, archive retention and quit
+  guard are implemented and covered at the model/store level.
+- Claude remains unavailable until its CLI is installed and the adapter passes the same fixture
+  checks.
+- The embedded terminal uses a generated outer Seatbelt profile. On current macOS, nested Seatbelt
+  application from Codex fails, so Codex's inner sandbox is disabled; the outer profile is the
+  enforced boundary and was verified to deny the original note. OpenCode must keep using
+  `--standalone`; removing it silently escapes isolation.

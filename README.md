@@ -24,7 +24,34 @@ Opened boards are listed under **Saved views → Open boards** on the left. The 
 
 Leader rows are context-filtered: a row appears only when the focused card can run it now. Inapplicable or unavailable actions are omitted rather than shown as disabled placeholders — for example Open as Kanban board for a non-board card, File because T3 prompt links have no attachment ingress, and a T3 project without a repository identity. A parent group is omitted when it has no applicable rows. Missing capabilities are documented here and in the feature spec instead of being advertised as dead keys.
 
-#### Adding a command or app adapter
+### Agent sessions and joins
+
+With a card highlighted, `Space Shift+A` opens or resumes its in-Crow agent session; lowercase
+`Space a` still opens Apps. On an opened Kanban board, the focused card is the target: a card that is
+a wiki link to a note opens that note's session, while a plain card opens a task-scoped session whose
+draft is only that card and whose Save writes it back into the board. Close the session panel to keep
+a run working in the background. Use **New session** to start a fresh conversation and **History** to reopen an earlier
+one. The split panel pairs Crow's Markdown draft with the provider's real embedded terminal. Direct
+apply is the default; **Review changes** waits for Apply. Only explicit `⌘S` writes the selected
+Markdown file. Only that draft is editable; added references are read-only.
+
+`Space j p` joins a prompt (`s` is **Write a spec**; custom prompts come from the folder in Crow
+Settings). `Space j f` joins a file as read-only context. Joined items are snapshots and persist in
+the workspace; remove one or clear the stack from the agent panel. Joins attach to the focused card,
+including a task-scoped card on an open board. A joined prompt is inserted into the provider's composer,
+where it remains editable and unsent until Return. A successful send consumes the inserted batch.
+`Space a t` keeps its existing payload/project choosers and prefixes the unsent T3 draft with joined
+prompts and file links; after macOS accepts the link, the included joins are consumed and a one-shot
+**Restore joined prompts** action is offered on that card.
+
+Providers: Codex and OpenCode are supported when their CLIs are installed. Crow runs them inside a
+generated outer `sandbox-exec` profile that denies reads of the original note and writes to the
+original or reference files. Codex's inner sandbox is disabled because nested Seatbelt application
+fails inside the outer profile; OpenCode uses `--standalone` so its server stays inside the sandbox.
+Claude is shown unavailable until its CLI is installed and the adapter passes the same checks.
+Provider availability and reasons appear in Settings (`⌘,`).
+
+### Adding a command or app adapter
 
 The command declarations live in `LeaderUIState.registry` and `LeaderUIState.appNodes` in `Sources/CrowApp/CrowApp.swift`, validated by `LeaderRegistry` in `Sources/CrowCore/LeaderRegistry.swift`. Add a sibling group or action with a unique key and stable action ID, add a branch for it in `ContentView.handleLeader`, and add a behavior test before enabling it. Dynamic menu rows (destinations, payloads, links and projects) are built and dispatched from the same `LeaderRow` array in `LeaderUIState.rows`, so a visible row and its key cannot diverge. Keep the action handler pointed at an existing operation and revalidate the card or board revision before dispatching.
 

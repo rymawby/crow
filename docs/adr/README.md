@@ -9,3 +9,5 @@ These records document current decisions and their consequences; they do not est
 - [005 — Native UI and fixture lock provider](005-native-ui-and-locks.md)
 - [006 — Source-registered leader commands](006-leader-command-registry.md)
 - [007 — Command palette, standalone recents and board views](007-command-palette-and-board-views.md)
+- [008 — In-Crow agent sessions, staging and edit merge](008-agent-session-isolation.md)
+- [008 — Isolated agent sessions and draft-only editing](008-agent-session-isolation.md)

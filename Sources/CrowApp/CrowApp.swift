@@ -54,6 +54,15 @@ struct ImportFailure: Identifiable, Sendable {
     @Published var baseline: Data?
     @Published var baselineText = ""
     @Published var conflict: FileSnapshot?
+    struct AgentDraft {
+        var text: String
+        var baseline: Data
+        var baselineText: String
+        var conflict: FileSnapshot?
+        var undoText: String?
+        var dirty: Bool { !FileRepository.equivalentEditorText(text, baselineText) }
+    }
+    @Published var agentDrafts: [AgentTarget: AgentDraft] = [:]
     @Published var error: String?
     @Published var workspaceError: String?
     @Published var search = ""
@@ -79,6 +88,7 @@ struct ImportFailure: Identifiable, Sendable {
     private var importTask: Task<Void, Never>?
     private var readsPaused = false
     private var pendingLocks: [FileLock]?
+    weak var agentManager: AgentSessionManager?
     private let storage: URL
     init(storage override: URL? = nil, lockProvider suppliedProvider: (any LockProvider)? = nil, readFile: @escaping @Sendable (URL) throws -> FileSnapshot = { try FileRepository.read($0) }) {
         self.readFile = readFile
@@ -618,13 +628,61 @@ struct ImportFailure: Identifiable, Sendable {
     struct LeaderRead {
         let text: String
         let sourceURL: URL?
-        let fileURL: URL
+        let fileURL: URL?
         let obsidianURL: URL?
         let fileLabel: String
         let noteLinks: [LeaderChoice]
         var links: [LeaderChoice] {
             LeaderPayload.links(sourceURL: sourceURL, fileURL: fileURL, obsidianURL: obsidianURL, fileLabel: fileLabel, linkedNotes: noteLinks)
         }
+    }
+    /// The logical card under the Leader cursor: a whole workspace file or a
+    /// Kanban card. A Kanban card whose text resolves to a wiki-linked note is
+    /// treated as that note; otherwise it stays a task and uses its own text.
+    enum LeaderFocus {
+        case note(cardID: UUID)
+        case task(boardID: UUID, itemID: Int)
+    }
+    func leaderFocus(cardID: UUID, itemID: Int?) -> LeaderFocus? {
+        guard let card = card(id: cardID), let snapshot = card.snapshot else { return nil }
+        guard let itemID else { return .note(cardID: cardID) }
+        let board = KanbanBoard(markdown: snapshot.text)
+        guard let item = board.columns.lazy.flatMap({ $0.cards }).first(where: { $0.id == itemID }) else { return nil }
+        let text = ([item.text] + item.details).joined(separator: "\n")
+        for reference in WikiReference.parse(text) where !reference.embedded {
+            switch resolveWiki(reference, source: card.url, candidates: wikiCandidates) {
+            case .found(let index):
+                let url = wikiCandidates[index].resolvingSymlinksInPath().standardizedFileURL
+                if let target = cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url }) ?? linkedCards[url] {
+                    return .note(cardID: target.id)
+                }
+                if let target = loadFocusedLinkedCard(url: url) { return .note(cardID: target.id) }
+            case .ambiguous, .missing:
+                continue
+            }
+        }
+        return .task(boardID: cardID, itemID: itemID)
+    }
+
+    /// Load a vault-linked note on demand so a Kanban card that is only
+    /// `[[File]]` resolves to that file without waiting for the vault task.
+    private func loadFocusedLinkedCard(url: URL) -> Card? {
+        let url = url.standardizedFileURL
+        if let existing = linkedCards[url] { return existing }
+        guard let vault = workspace.vaults.filter({
+            url.path.hasPrefix(URL(fileURLWithPath: $0.path).standardizedFileURL.path + "/")
+        }).max(by: { $0.path.count < $1.path.count }) else { return nil }
+        var stale = false
+        guard let root = try? URL(resolvingBookmarkData: vault.bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale), !stale else { return nil }
+        let access = root.startAccessingSecurityScopedResource()
+        defer { if access { root.stopAccessingSecurityScopedResource() } }
+        guard let snapshot = try? FileRepository.read(url),
+              let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) else { return nil }
+        let membership = Membership(bookmark: bookmark, path: url.path)
+        let card = Card(id: membership.id, url: url, snapshot: snapshot, projection: DocumentParser.parse(snapshot.text, filename: url.lastPathComponent), error: nil)
+        linkedMemberships[membership.id] = membership
+        linkedCards[url] = card
+        return card
     }
     struct LeaderBoardTarget: Identifiable, Equatable {
         let cardID: UUID
@@ -702,7 +760,15 @@ struct ImportFailure: Identifiable, Sendable {
         let current = try FileRepository.read(target)
         guard current.revision == expected else { throw FileError.changed }
         let text = try itemID.map { try KanbanEditor.taskMarkdown(markdown: current.text, itemID: $0) } ?? current.text
-        return LeaderRead(text: text, sourceURL: source.projection?.sourceURL, fileURL: target, obsidianURL: obsidianURL(for: target), fileLabel: itemID == nil ? "Source file" : "Owning board", noteLinks: linkedNoteLinks(text: text, source: target))
+        let isTask = itemID != nil
+        return LeaderRead(
+            text: text,
+            sourceURL: isTask ? nil : source.projection?.sourceURL,
+            fileURL: isTask ? nil : target,
+            obsidianURL: isTask ? nil : obsidianURL(for: target),
+            fileLabel: isTask ? "Card" : "Source file",
+            noteLinks: linkedNoteLinks(text: text, source: target)
+        )
     }
     func leaderText(cardID: UUID, expected: Data, itemID: Int? = nil) throws -> String {
         try leaderRead(cardID: cardID, expected: expected, itemID: itemID).text
@@ -778,6 +844,9 @@ struct ImportFailure: Identifiable, Sendable {
     /// Cheap in-memory availability for the popup. Dispatch performs the full
     /// authority, lock and revision recheck.
     func leaderEditDisabledReason(cardID: UUID, itemID: Int?) -> String? {
+        if let focus = leaderFocus(cardID: cardID, itemID: itemID), case .note(let id) = focus, id != cardID {
+            return leaderEditDisabledReason(cardID: id, itemID: nil)
+        }
         guard let card = card(id: cardID), let snapshot = card.snapshot else { return "The source file is unavailable." }
         if let error = lockProviderError { return "Lock state is unavailable: \(error)" }
         if let lock = lock(for: card) { return "Locked by \(lock.owner)." }
@@ -791,10 +860,24 @@ struct ImportFailure: Identifiable, Sendable {
         return nil
     }
 
-    func leaderRevealDisabledReason(cardID: UUID) -> String? {
-        guard card(id: cardID)?.snapshot != nil else { return "The source file is unavailable." }
-        guard member(id: cardID) != nil else { return "The source file reference is unavailable." }
-        return nil
+    func leaderRevealDisabledReason(cardID: UUID, itemID: Int? = nil) -> String? {
+        guard let focus = leaderFocus(cardID: cardID, itemID: itemID) else { return "This card is no longer in the board." }
+        switch focus {
+        case .task:
+            return "This card has no linked file to reveal."
+        case .note(let id):
+            guard card(id: id)?.snapshot != nil else { return "The source file is unavailable." }
+            guard member(id: id) != nil else { return "The source file reference is unavailable." }
+            return nil
+        }
+    }
+
+    func agentTaskTitle(cardID: UUID, itemID: Int) -> String? {
+        guard let text = taskText(cardID: cardID, itemID: itemID) else { return nil }
+        let first = text.split(separator: "\n").first.map(String.init) ?? text
+        let trimmed = first.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stripped = trimmed.replacingOccurrences(of: #"^[-*+]\s*\[[ xX]\]\s*"#, with: "", options: .regularExpression)
+        return stripped.isEmpty ? "Board card" : stripped
     }
     func leaderRenderedText(_ read: LeaderRead, cardID: UUID) -> String {
         guard let card = card(id: cardID) else { return read.text }
@@ -812,6 +895,46 @@ struct ImportFailure: Identifiable, Sendable {
             }
         }
     }
+    func agentReferenceURLs(cardID: UUID) -> [URL] {
+        workspace.joins(cardID: cardID).items.compactMap { item -> URL? in
+            guard let file = item.file else { return nil }
+            if let bookmark = file.bookmark {
+                var stale = false
+                if let resolved = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale), !stale {
+                    return resolved
+                }
+            }
+            return file.url
+        }
+    }
+
+    func promptFolderURL() -> URL? {
+        guard let bookmark = workspace.promptFolderBookmark else {
+            return workspace.promptFolderPath.map { URL(fileURLWithPath: $0) }
+        }
+        var stale = false
+        return try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+    }
+
+    func choosePromptFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Use Prompt Folder"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            workspace.promptFolderBookmark = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+            workspace.promptFolderPath = url.path
+            persist()
+        } catch { self.error = "The prompt folder could not be saved: \(error.localizedDescription)" }
+    }
+
+    func clearPromptFolder() {
+        workspace.promptFolderBookmark = nil
+        workspace.promptFolderPath = nil
+        persist()
+    }
+
     func enclosingObsidianVault(for file: URL) -> URL? {
         var directory = file.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
         while directory.path != "/" {
@@ -882,19 +1005,29 @@ struct ImportFailure: Identifiable, Sendable {
         }
         persist()
     }
-    func prepareT3Draft(cardID: UUID, expected: Data, itemID: Int?, payload: T3PayloadKind, link: URL?, project: T3Project) throws -> URL {
+    struct PreparedT3Draft {
+        let url: URL
+        let includedJoinIDs: [UUID]
+    }
+
+    func prepareT3Draft(cardID: UUID, expected: Data, itemID: Int?, payload: T3PayloadKind, link: URL?, project: T3Project) throws -> PreparedT3Draft {
         guard T3DraftLink.isValidRepository(project.repository) else { throw T3DraftLink.LinkError.invalidRepository }
         let read = try leaderRead(cardID: cardID, expected: expected, itemID: itemID)
-        let text: String
+        let payloadText: String
         switch payload {
-        case .text: text = read.text
-        case .renderedText: text = leaderRenderedText(read, cardID: cardID)
+        case .text: payloadText = read.text
+        case .renderedText: payloadText = leaderRenderedText(read, cardID: cardID)
         case .link:
             guard let link else { throw T3DraftLink.LinkError.empty }
-            text = link.absoluteString
+            payloadText = link.absoluteString
         case .file: throw T3DraftLink.LinkError.empty
         }
-        return try T3DraftLink.make(text: text, repository: project.repository)
+        let joins = workspace.joins(cardID: cardID, itemID: itemID)
+        let text = AgentHandoff.t3Text(joins: joins, payload: payloadText)
+        return PreparedT3Draft(
+            url: try T3DraftLink.make(text: text, repository: project.repository),
+            includedJoinIDs: joins.items.map(\.id)
+        )
     }
     @discardableResult func moveWorkspaceCard(_ id: UUID, to destination: Workflow) -> Bool {
         guard workspaceError == nil, selected == id, let card = cards.first(where: { $0.id == id }), visible(card), status(card) != destination else { return false }
@@ -1027,11 +1160,32 @@ struct ImportFailure: Identifiable, Sendable {
     func open(_ card: Card) { if focused == card.id { return }; if focused != nil && !close() { return }; selected = card.id; focused = card.id; editing = false }
     func beginEdit() { guard lockProviderError == nil, let card = allCards.first(where: { $0.id == focused }), lock(for: card) == nil, let snapshot = card.snapshot else { return }; draft = snapshot.text; baselineText = snapshot.text; baseline = snapshot.revision; conflict = nil; editing = true }
     var dirty: Bool { editing && !FileRepository.equivalentEditorText(draft, baselineText) }
+    var hasDirtyAgentDrafts: Bool { agentDrafts.values.contains { $0.dirty } }
+    func saveCurrentDraft() {
+        if agentManager?.presentedSessionID != nil { _ = agentManager?.savePresented(); return }
+        if let cardID = focused ?? selected, agentDrafts[AgentTarget(cardID: cardID)]?.dirty == true {
+            _ = saveAgentDraft(cardID: cardID)
+            return
+        }
+        if let cardID = focused ?? selected,
+           let target = agentDrafts.keys.first(where: { $0.cardID == cardID && agentDrafts[$0]?.dirty == true }) {
+            _ = saveAgentDraft(cardID: target.cardID, itemID: target.itemID)
+            return
+        }
+        _ = save()
+    }
     @discardableResult func close() -> Bool {
-        if dirty {
+        let dirtyAgentTargets = agentDrafts.filter { $0.value.dirty }.map(\.key)
+        if dirty || !dirtyAgentTargets.isEmpty {
             let alert = NSAlert(); alert.messageText = "Save changes to this draft?"; alert.informativeText = "Your changes have not been saved to the Markdown file."
             alert.addButton(withTitle: "Keep editing"); alert.addButton(withTitle: "Discard draft"); alert.addButton(withTitle: "Save changes")
-            switch alert.runModal() { case .alertSecondButtonReturn: break; case .alertThirdButtonReturn: if !save() { return false }; default: return false }
+            switch alert.runModal() {
+            case .alertSecondButtonReturn: break
+            case .alertThirdButtonReturn:
+                if dirty, !save() { return false }
+                for target in dirtyAgentTargets where !saveAgentDraft(cardID: target.cardID, itemID: target.itemID) { return false }
+            default: return false
+            }
         }
         focused = nil; editing = false; conflict = nil
         return true
@@ -1056,6 +1210,141 @@ struct ImportFailure: Identifiable, Sendable {
         }
         catch { self.error = error.localizedDescription; return false }
     }
+    // MARK: - Agent drafts (separate from the normal focused editor)
+
+    func agentDisabledReason(cardID: UUID, itemID: Int? = nil) -> String? {
+        guard let card = card(id: cardID), card.snapshot != nil else { return "The source file is unavailable." }
+        if let error = lockProviderError { return "Lock state is unavailable: \(error)" }
+        if let itemID {
+            let board = KanbanBoard(markdown: card.snapshot?.text ?? "")
+            guard board.columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else {
+                return "This card is no longer in the board."
+            }
+        }
+        return AgentEligibility.unavailableReason(
+            isWorkspaceCard: member(id: cardID) != nil,
+            sourceAvailable: true,
+            locked: lock(for: card) != nil
+        )
+    }
+
+    func t3RestoreJoinAlbum(cardID: UUID, itemID: Int? = nil) {
+        if workspace.restoreT3Joins(cardID: cardID, itemID: itemID) {
+            persist()
+            announce("Restored joined prompts and files.")
+        }
+    }
+
+    private func taskText(cardID: UUID, itemID: Int) -> String? {
+        guard let card = card(id: cardID), let snapshot = card.snapshot else { return nil }
+        return try? KanbanEditor.taskMarkdown(markdown: snapshot.text, itemID: itemID)
+    }
+
+    @discardableResult
+    func beginAgentDraft(cardID: UUID, itemID: Int? = nil) -> Bool {
+        let target = AgentTarget(cardID: cardID, itemID: itemID)
+        if agentDrafts[target] != nil { return true }
+        guard let card = card(id: cardID), let snapshot = card.snapshot else { return false }
+        let text: String
+        if let itemID {
+            guard let task = taskText(cardID: cardID, itemID: itemID) else { return false }
+            text = task
+        } else {
+            text = snapshot.text
+        }
+        agentDrafts[target] = AgentDraft(text: text, baseline: snapshot.revision, baselineText: text, conflict: nil, undoText: nil)
+        return true
+    }
+
+    func setAgentDraft(cardID: UUID, itemID: Int? = nil, text: String) {
+        let target = AgentTarget(cardID: cardID, itemID: itemID)
+        guard var draft = agentDrafts[target] else { return }
+        draft.text = text
+        agentDrafts[target] = draft
+    }
+
+    /// Applies only the non-conflicting parts of an agent response. The first
+    /// write in a batch records one undo snapshot for the whole batch.
+    func applyAgentDraft(cardID: UUID, itemID: Int? = nil, text: String) {
+        let target = AgentTarget(cardID: cardID, itemID: itemID)
+        guard var draft = agentDrafts[target] else { return }
+        if draft.undoText == nil, draft.text != text { draft.undoText = draft.text }
+        draft.text = text
+        agentDrafts[target] = draft
+    }
+
+    func undoAgentDraft(cardID: UUID, itemID: Int? = nil) {
+        let target = AgentTarget(cardID: cardID, itemID: itemID)
+        guard var draft = agentDrafts[target], let undo = draft.undoText else { return }
+        draft.text = undo
+        draft.undoText = nil
+        agentDrafts[target] = draft
+    }
+
+    @discardableResult
+    func saveAgentDraft(cardID: UUID, itemID: Int? = nil) -> Bool {
+        let target = AgentTarget(cardID: cardID, itemID: itemID)
+        guard var draft = agentDrafts[target], draft.conflict == nil,
+              let card = card(id: cardID), let member = member(id: cardID) else { return false }
+        guard card.snapshot != nil else { error = "The file is unavailable. Your draft is preserved."; return false }
+        do { let current = try lockProvider.locks(); lockProviderError = nil; for lock in current where !fixtureLocks.contains(where: { $0.path == lock.path }) { fixtureLocks.append(lock) } }
+        catch { lockProviderError = error.localizedDescription; self.error = "Lock state is unavailable. Your draft is preserved."; return false }
+        guard lock(for: card) == nil else { error = "This file is locked by \(lock(for: card)?.owner ?? "another system"). Your draft is preserved."; return false }
+        var stale = false
+        guard let file = try? URL(resolvingBookmarkData: member.bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale), !stale, file.standardizedFileURL == card.url.standardizedFileURL else {
+            error = "The file reference changed. Retry to refresh its location before saving."; return false
+        }
+        let access = file.startAccessingSecurityScopedResource(); defer { if access { file.stopAccessingSecurityScopedResource() } }
+        do {
+            let current = try FileRepository.read(file)
+            guard current.revision == draft.baseline else { throw FileError.changed }
+            let updated: String
+            if let itemID {
+                updated = try KanbanEditor.replaceTask(markdown: current.text, itemID: itemID, text: draft.text)
+            } else {
+                updated = FileRepository.preservingLineEndings(draft.text, baseline: draft.baselineText)
+            }
+            let saved = try FileRepository.save(updated, to: file, expected: current.revision)
+            updateSnapshot(saved, for: card)
+            draft.baseline = saved.revision
+            if let itemID {
+                draft.baselineText = (try? KanbanEditor.taskMarkdown(markdown: saved.text, itemID: itemID)) ?? draft.text
+            } else {
+                draft.baselineText = saved.text
+            }
+            draft.conflict = nil
+            draft.undoText = nil
+            agentDrafts[target] = draft
+            refresh()
+            return true
+        } catch FileError.changed {
+            do { draft.conflict = try FileRepository.read(card.url); agentDrafts[target] = draft }
+            catch { self.error = error.localizedDescription }
+            return false
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    func reloadAgentDiskVersion(cardID: UUID, itemID: Int? = nil) {
+        let target = AgentTarget(cardID: cardID, itemID: itemID)
+        guard var draft = agentDrafts[target], let card = card(id: cardID), let snapshot = card.snapshot else { return }
+        if let itemID, let task = try? KanbanEditor.taskMarkdown(markdown: snapshot.text, itemID: itemID) {
+            draft.text = task
+            draft.baselineText = task
+        } else if itemID == nil {
+            draft.text = snapshot.text
+            draft.baselineText = snapshot.text
+        } else {
+            return
+        }
+        draft.baseline = snapshot.revision
+        draft.conflict = nil
+        draft.undoText = nil
+        agentDrafts[target] = draft
+    }
+
     func reloadDiskVersion() {
         guard let card = allCards.first(where: { $0.id == focused }) else { return }
         let alert = NSAlert(); alert.messageText = "Discard your draft?"; alert.informativeText = "Reloading replaces the draft with the current disk version."
@@ -1111,6 +1400,9 @@ struct ImportFailure: Identifiable, Sendable {
     }
     func remove(_ id: UUID) {
         if focused == id && !close() { return }
+        agentManager?.removeCard(id)
+        agentDrafts = agentDrafts.filter { $0.key.cardID != id }
+        workspace.removeAgentState(cardID: id)
         if let card = cards.first(where: { $0.id == id }) {
             let path = card.url.resolvingSymlinksInPath().standardizedFileURL.path
             workspace.openBoards.removeAll { $0.path == path }
@@ -1145,6 +1437,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var store: CrowStore?
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let store else { return .terminateNow }
+        if let manager = store.agentManager, manager.hasActiveRuns {
+            let alert = NSAlert()
+            alert.messageText = "Agent runs are still active"
+            alert.informativeText = "Stay to keep the runs going, or stop them and quit. Completed conversation history is kept."
+            alert.addButton(withTitle: "Stay")
+            alert.addButton(withTitle: "Stop runs and quit")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            manager.stopAll()
+        }
         return store.close() ? .terminateNow : .terminateCancel
     }
 }
@@ -1160,7 +1461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     Button("Command Palette…") { NotificationCenter.default.post(name: .crowPalette, object: nil) }
                         .keyboardShortcut("p", modifiers: [.command, .shift])
                 }
-                CommandGroup(replacing: .saveItem) { Button("Save changes") { store.save() }.keyboardShortcut("s").disabled(!store.editing) }
+                CommandGroup(replacing: .saveItem) { Button("Save changes") { store.saveCurrentDraft() }.keyboardShortcut("s").disabled(!store.editing && !store.hasDirtyAgentDrafts) }
                 CommandMenu("Card") {
                     Button("Open selected") { if let card = store.cards.first(where: { $0.id == store.selected }) { store.open(card) } }.keyboardShortcut(.return, modifiers: [])
                     Button("Move selected…") { store.promptMoveSelected() }.keyboardShortcut("m", modifiers: [.command, .shift]).disabled(store.selected == nil || store.focused != nil)
@@ -1169,6 +1470,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     Button("Remove selected from board") { if let id = store.selected { store.remove(id) } }
                 }
             }
+        Settings {
+            AgentSettingsView().environmentObject(store)
+        }
+    }
+}
+
+struct AgentSettingsView: View {
+    @EnvironmentObject var store: CrowStore
+    var body: some View {
+        Form {
+            Section("Agent providers") {
+                Picker("Default provider", selection: Binding(
+                    get: { store.workspace.defaultAgentProvider },
+                    set: { store.workspace.defaultAgentProvider = $0; store.persist() }
+                )) {
+                    ForEach(AgentProviderID.allCases) { provider in Text(provider.title).tag(provider) }
+                }
+                ForEach(AgentProviderCatalog.capabilities(), id: \.provider) { capability in
+                    HStack(alignment: .top) {
+                        Text(capability.provider.title)
+                        Spacer()
+                        if capability.isAvailable {
+                            Text("Available").foregroundColor(.secondary)
+                        } else {
+                            Text(capability.unavailableReason ?? "Unavailable").foregroundColor(.orange)
+                        }
+                    }
+                }
+            }
+            Section("Prompt folder") {
+                Text(store.workspace.promptFolderPath ?? "Using the built-in Write a spec prompt only")
+                    .font(.caption).foregroundColor(.secondary)
+                HStack {
+                    Button("Choose folder…") { store.choosePromptFolder() }
+                    Button("Clear") { store.clearPromptFolder() }.disabled(store.workspace.promptFolderPath == nil)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
     }
 }
 
@@ -1225,6 +1566,7 @@ struct ContentView: View {
     @State private var paletteOriginResponder: NSResponder?
     @State private var paletteOriginWasEditor = false
     @FocusState private var paletteFocused: Bool
+    @StateObject private var agentManager = AgentSessionManager()
     @State private var leader: LeaderUIState? = nil
     @FocusState private var boardItemFocused: Bool
     @State private var showingAddColumn = false
@@ -1237,13 +1579,17 @@ struct ContentView: View {
     }
     var body: some View {
         ZStack {
+            let agentOpen = agentManager.presentedSessionID != nil
             HStack(spacing: 0) { sidebar; if let id = rootBoard, let card = store.card(id: id), let snapshot = card.snapshot { kanbanBoard(card, snapshot.text) } else { main } }
-                .blur(radius: store.focused == nil ? 0 : 5)
-                .disabled(store.focused != nil || paletteOpen)
-                .accessibilityHidden(store.focused != nil || paletteOpen)
+                .blur(radius: store.focused == nil && !agentOpen ? 0 : 5)
+                .disabled(store.focused != nil || paletteOpen || agentOpen)
+                .accessibilityHidden(store.focused != nil || paletteOpen || agentOpen)
                 .focusable(rootBoard == nil).focused($boardFocused)
             if let id = store.focused, let card = store.card(id: id) {
                 detail(card).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
+            }
+            if let sid = agentManager.presentedSessionID, let runtime = agentManager.runtime(sessionID: sid) {
+                AgentSessionPanel(runtime: runtime, store: store, manager: agentManager).zIndex(3).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
             }
             if paletteOpen {
                 Color.black.opacity(0.32).ignoresSafeArea().onTapGesture { closePalette(restoreFocus: true) }
@@ -1265,9 +1611,11 @@ struct ContentView: View {
         .foregroundColor(CrowTheme.Palette.paper)
         .preferredColorScheme(.dark)
         .animation(store.focused == nil ? CrowTheme.Motion.dismiss(reduceMotion: reduceMotion) : CrowTheme.Motion.expand(reduceMotion: reduceMotion), value: store.focused)
-        .background(BoardKeyboard(store: store, rootBoardOpen: rootBoard != nil, paletteOpen: paletteOpen, leaderOpen: Binding(get: { leader != nil }, set: { if !$0 { leader = nil } })))
+        .background(BoardKeyboard(store: store, rootBoardOpen: rootBoard != nil, paletteOpen: paletteOpen, agentOpen: agentManager.presentedSessionID != nil, leaderOpen: Binding(get: { leader != nil }, set: { if !$0 { leader = nil } })))
         .background(WindowCloseProtection(store: store))
         .task {
+            store.agentManager = agentManager
+            agentManager.attach(store)
             await store.waitForFileOperations()
             restoreOpenBoards()
             if navigationHistory.entries.isEmpty {
@@ -2245,11 +2593,16 @@ struct ContentView: View {
     }
     func leaderRead(_ state: LeaderUIState) -> CrowStore.LeaderRead? {
         do {
-            switch state.origin {
-            case .workspace(let id, _, let revision):
+            guard let cardID = state.cardID, let focus = store.leaderFocus(cardID: cardID, itemID: state.itemID) else {
+                throw LeaderActionError.unavailable
+            }
+            switch focus {
+            case .note(let id):
+                guard let revision = store.card(id: id)?.snapshot?.revision else { throw LeaderActionError.unavailable }
                 return try store.leaderRead(cardID: id, expected: revision)
-            case .board(let id, let item, let revision):
-                return try store.leaderRead(cardID: id, expected: revision, itemID: item)
+            case .task(let boardID, let itemID):
+                guard let revision = store.card(id: boardID)?.snapshot?.revision else { throw LeaderActionError.unavailable }
+                return try store.leaderRead(cardID: boardID, expected: revision, itemID: itemID)
             }
         } catch {
             store.error = "The card changed or is unavailable. Reopen the command menu."
@@ -2258,7 +2611,7 @@ struct ContentView: View {
         }
     }
     func handleLeader(_ key: String) {
-        if key == "start" {
+        if key == "start" || key == "start-A" {
             guard store.focused == nil, leader == nil, store.workspaceError == nil, NSApp.keyWindow?.attachedSheet == nil else { return }
             guard let context = leaderBoardContext() else { return }
             let cardID: UUID?
@@ -2268,9 +2621,20 @@ struct ContentView: View {
             case .board(let id, let item, _): cardID = id; itemID = item
             }
             let boardTargets = cardID.map { store.leaderBoardTargets(cardID: $0, itemID: itemID) } ?? []
-            let hasObsidian = cardID
+            let focus = cardID.flatMap { store.leaderFocus(cardID: $0, itemID: itemID) }
+            let hasObsidian = focus
+                .flatMap { focus -> UUID? in
+                    if case .note(let id) = focus { return id }
+                    return nil
+                }
                 .flatMap { store.obsidianAppURL(cardID: $0) }
                 .map { NSWorkspace.shared.urlForApplication(toOpen: $0) != nil } ?? false
+            let agentDisabledReason: String?
+            switch focus {
+            case .note(let id)?: agentDisabledReason = store.agentDisabledReason(cardID: id)
+            case .task(let boardID, let itemID)?: agentDisabledReason = store.agentDisabledReason(cardID: boardID, itemID: itemID)
+            case nil: agentDisabledReason = "The card is unavailable."
+            }
             leader = LeaderUIState(
                 origin: context.origin,
                 destinations: context.destinations,
@@ -2278,9 +2642,12 @@ struct ContentView: View {
                 hasT3Target: store.t3Projects.contains { T3DraftLink.isValidRepository($0.repository) },
                 hasObsidian: hasObsidian,
                 editDisabledReason: cardID.flatMap { store.leaderEditDisabledReason(cardID: $0, itemID: itemID) },
-                revealDisabledReason: cardID.flatMap { store.leaderRevealDisabledReason(cardID: $0) }
+                revealDisabledReason: cardID.flatMap { store.leaderRevealDisabledReason(cardID: $0, itemID: itemID) },
+                agentDisabledReason: agentDisabledReason,
+                agentFocusedTask: focus.map { if case .task = $0 { return true }; return false } ?? false
             )
             store.announce("Commands. \(leader?.rows.map(\.label).joined(separator: ", ") ?? "").")
+            if key == "start-A" { handleLeader("A") }
             return
         }
         guard var state = leader else { return }
@@ -2313,6 +2680,14 @@ struct ContentView: View {
             case .move:
                 if state.destinations.back() { state.highlight = 0; leader = state }
                 else { state.level = .root; state.highlight = 0; leader = state }
+            case .join:
+                state.level = .root; state.highlight = 0; leader = state
+            case .prompts:
+                if var menu = state.promptMenu, menu.back() {
+                    state.promptMenu = menu; state.highlight = 0; leader = state
+                } else {
+                    state.level = .join; state.highlight = 0; leader = state
+                }
             }
             return
         }
@@ -2329,16 +2704,20 @@ struct ContentView: View {
         }
         switch state.level {
         case .root:
-            guard let visible = state.rows.first(where: { $0.key == key.lowercased() }),
+            guard let visible = state.rows.first(where: { $0.key == key }) ?? state.rows.first(where: { $0.key == key.lowercased() }),
                   let node = LeaderUIState.registry.nodes.first(where: { $0.key == visible.key }) else { closeLeader(); return }
             if let reason = visible.disabledReason { store.announce(reason); return }
             switch node {
+            case .action("A", _, _):
+                performLeaderAgent(state)
+                return
             case .action("e", _, _):
                 performLeaderEdit(state)
                 return
             case .action("r", _, _):
                 performLeaderReveal(state)
                 return
+            case .group("j", _, _): state.level = .join
             case .group("m", _, _): state.level = .move
             case .group("a", _, _): state.level = .apps
             case .action("k", _, _):
@@ -2360,6 +2739,37 @@ struct ContentView: View {
             state.highlight = 0
             leader = state
             store.announce(node.label)
+        case .join:
+            guard let row = state.rows.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
+            if row.key == "p" {
+                state.prompts = PromptCatalog.prompts(folder: store.promptFolderURL())
+                state.promptMenu = PromptMenu(prompts: state.prompts)
+                state.level = .prompts
+                state.highlight = 0
+                leader = state
+                store.announce("Prompts")
+            } else if row.key == "f" {
+                closeLeader(restoreFocus: false)
+                joinFile(target: leaderJoinTarget(state))
+                restoreBoardFocus()
+            } else {
+                closeLeader()
+            }
+        case .prompts:
+            guard var menu = state.promptMenu else { closeLeader(); return }
+            switch menu.select(key) {
+            case .page:
+                state.promptMenu = menu; state.highlight = 0; leader = state
+            case .cancel:
+                closeLeader()
+            case .prompt(let id):
+                guard let prompt = state.prompts.first(where: { $0.id == id }), let target = leaderJoinTarget(state) else { closeLeader(); return }
+                closeLeader(restoreFocus: false)
+                store.workspace.addJoinPrompt(cardID: target.cardID, itemID: target.itemID, name: prompt.name, text: prompt.text)
+                store.persist()
+                store.announce("Joined \(prompt.name).")
+                restoreBoardFocus()
+            }
         case .apps:
             guard let row = state.rows.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
             if row.key == "o" {
@@ -2471,14 +2881,23 @@ struct ContentView: View {
         }
     }
     func performLeaderEdit(_ state: LeaderUIState) {
-        guard leaderTargetValid(state), let cardID = state.cardID, let revision = state.revision else {
+        guard leaderTargetValid(state), let cardID = state.cardID,
+              let focus = store.leaderFocus(cardID: cardID, itemID: state.itemID) else {
             closeLeader(restoreFocus: false)
             store.error = LeaderActionError.stale.localizedDescription
             restoreBoardFocus()
             return
         }
         do {
-            let target = try store.leaderEditTarget(cardID: cardID, expected: revision, itemID: state.itemID)
+            let target: LeaderEditTarget
+            switch focus {
+            case .note(let id):
+                guard let revision = store.card(id: id)?.snapshot?.revision else { throw LeaderActionError.stale }
+                target = try store.leaderEditTarget(cardID: id, expected: revision, itemID: nil)
+            case .task(let boardID, let itemID):
+                guard let revision = store.card(id: boardID)?.snapshot?.revision else { throw LeaderActionError.stale }
+                target = try store.leaderEditTarget(cardID: boardID, expected: revision, itemID: itemID)
+            }
             switch target {
             case .note(let id):
                 guard let card = store.card(id: id) else { throw LeaderActionError.unavailable }
@@ -2509,6 +2928,62 @@ struct ContentView: View {
             restoreBoardFocus()
         }
     }
+    func performLeaderAgent(_ state: LeaderUIState) {
+        guard let cardID = state.cardID, leaderTargetValid(state),
+              let focus = store.leaderFocus(cardID: cardID, itemID: state.itemID) else {
+            closeLeader(restoreFocus: false)
+            store.error = "The focused card is unavailable."
+            restoreBoardFocus()
+            return
+        }
+        let reason: String?
+        switch focus {
+        case .note(let id): reason = store.agentDisabledReason(cardID: id)
+        case .task(let boardID, let itemID): reason = store.agentDisabledReason(cardID: boardID, itemID: itemID)
+        }
+        if let reason {
+            closeLeader(restoreFocus: false)
+            store.error = reason
+            restoreBoardFocus()
+            return
+        }
+        closeLeader(restoreFocus: false)
+        let opened: AgentTerminalRuntime?
+        switch focus {
+        case .note(let id): opened = agentManager.openSession(cardID: id)
+        case .task(let boardID, let itemID): opened = agentManager.openSession(cardID: boardID, itemID: itemID)
+        }
+        if opened == nil { restoreBoardFocus() }
+    }
+
+    func leaderJoinTarget(_ state: LeaderUIState) -> AgentTarget? {
+        guard let cardID = state.cardID, let focus = store.leaderFocus(cardID: cardID, itemID: state.itemID) else { return nil }
+        switch focus {
+        case .note(let id): return AgentTarget(cardID: id)
+        case .task(let boardID, let itemID): return AgentTarget(cardID: boardID, itemID: itemID)
+        }
+    }
+
+    func joinFile(target: AgentTarget?) {
+        guard let target else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+        panel.prompt = "Join File"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        store.workspace.addJoinFile(
+            cardID: target.cardID,
+            itemID: target.itemID,
+            name: url.deletingPathExtension().lastPathComponent,
+            path: url.path,
+            bookmark: bookmark
+        )
+        store.persist()
+        store.announce("Joined \(url.lastPathComponent) as a read-only reference.")
+    }
+
     func performLeaderReveal(_ state: LeaderUIState) {
         guard let cardID = state.cardID, leaderTargetValid(state) else {
             closeLeader(restoreFocus: false)
@@ -2517,7 +2992,12 @@ struct ContentView: View {
             return
         }
         do {
-            let url = try store.leaderSourceFile(cardID: cardID)
+            guard let focus = store.leaderFocus(cardID: cardID, itemID: state.itemID) else { throw LeaderActionError.unavailable }
+            let url: URL
+            switch focus {
+            case .note(let id): url = try store.leaderSourceFile(cardID: id)
+            case .task: throw LeaderActionError.unavailable
+            }
             closeLeader(restoreFocus: false)
             store.revealInFinder(url)
             store.announce("Revealed \(url.lastPathComponent) in Finder.")
@@ -2546,22 +3026,39 @@ struct ContentView: View {
             store.error = "The card changed. Reopen the command menu."
             return
         }
-        guard let payload = state.payloadKind, let cardID = state.cardID, let revision = state.revision else { closeLeader(); return }
+        guard let payload = state.payloadKind, let cardID = state.cardID,
+              let focus = store.leaderFocus(cardID: cardID, itemID: state.itemID) else { closeLeader(); return }
+        let targetCardID: UUID
+        let targetItemID: Int?
+        let revision: Data
+        switch focus {
+        case .note(let id):
+            guard let current = store.card(id: id)?.snapshot?.revision else { closeLeader(); return }
+            targetCardID = id; targetItemID = nil; revision = current
+        case .task(let boardID, let itemID):
+            guard let current = store.card(id: boardID)?.snapshot?.revision else { closeLeader(); return }
+            targetCardID = boardID; targetItemID = itemID; revision = current
+        }
         let link = state.selectedLink.flatMap { $0.value.flatMap(URL.init(string:)) }
         closeLeader()
         do {
-            let url = try store.prepareT3Draft(cardID: cardID, expected: revision, itemID: state.itemID, payload: payload, link: link, project: project)
-            guard NSWorkspace.shared.urlForApplication(toOpen: url) != nil else {
+            let prepared = try store.prepareT3Draft(cardID: targetCardID, expected: revision, itemID: targetItemID, payload: payload, link: link, project: project)
+            guard NSWorkspace.shared.urlForApplication(toOpen: prepared.url) != nil else {
                 store.error = "T3 Code is not installed or does not handle draft links on this Mac."
                 return
             }
-            guard NSWorkspace.shared.open(url) else {
+            guard NSWorkspace.shared.open(prepared.url) else {
                 store.error = "T3 Code could not open the draft link. The project or payload may be unavailable."
                 return
             }
+            if !prepared.includedJoinIDs.isEmpty {
+                let consumed = store.workspace.consumeJoins(cardID: targetCardID, itemID: targetItemID, ids: prepared.includedJoinIDs)
+                store.workspace.recordT3Restore(cardID: targetCardID, itemID: targetItemID, items: consumed)
+                store.persist()
+            }
             store.announce("T3 draft prepared in \(project.title). Review it before sending.")
         } catch T3DraftLink.LinkError.tooLong {
-            store.error = "This card is too long for a T3 prompt link (8,000 characters). Choose Link, or shorten the note."
+            store.error = "That handoff is too long for a T3 prompt link (8,000 UTF-16 units). Go back and choose a smaller payload; all joined prompts are preserved."
         } catch T3DraftLink.LinkError.invalidRepository {
             store.error = "\(project.title) does not expose a repository that a T3 prompt link can target."
         } catch {
@@ -2649,7 +3146,7 @@ struct ContentView: View {
             handleLeader(row.key)
         } label: {
             HStack(alignment: .top, spacing: 10) {
-                Text(row.key.lowercased())
+                Text(row.key == "A" ? "⇧A" : row.key.lowercased())
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundColor(row.disabledReason == nil ? CrowTheme.Palette.deepWater : CrowTheme.Palette.secondary)
                     .frame(minWidth: 24)
@@ -2737,6 +3234,11 @@ struct ContentView: View {
                 Text(card.projection?.title ?? card.url.deletingPathExtension().lastPathComponent).font(CrowTheme.TypeScale.cardTitle).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
                 if let p = card.projection, !p.preview.isEmpty { Text(p.preview).font(.subheadline).foregroundColor(CrowTheme.Palette.secondary).lineLimit(3) }
                 if let p = card.projection, !p.tags.isEmpty { Text(p.tags.map { "#" + $0 }.joined(separator: "  ")).font(.caption).foregroundColor(CrowTheme.Palette.seafoam) }
+                let joined = store.workspace.joins(cardID: card.id)
+                if !joined.items.isEmpty { Text("Joined: " + joined.items.map(\.displayName).joined(separator: ", ")).font(.caption).foregroundColor(CrowTheme.Palette.violet).lineLimit(2) }
+                if agentManager.isRunning(cardID: card.id) { Text("Agent working").font(.caption).foregroundColor(CrowTheme.Palette.seafoam) }
+                if store.agentDrafts.contains(where: { $0.key.cardID == card.id && $0.value.dirty }) { Text("Agent edit · unsaved").font(.caption).foregroundColor(CrowTheme.Palette.amber) }
+                if store.workspace.t3Restore(cardID: card.id) != nil { Text("T3 handoff restorable").font(.caption).foregroundColor(CrowTheme.Palette.secondary) }
                 if let error = card.error { Text(error).font(.caption).foregroundColor(CrowTheme.Palette.amber) }
                 if let lock = store.lock(for: card) { Text("Locked · \(lock.owner)").font(.caption).foregroundColor(CrowTheme.Palette.amber) }
                 if let warnings = card.projection?.warnings, !warnings.isEmpty { Text("Metadata warning").font(.caption).foregroundColor(CrowTheme.Palette.amber).help(warnings.joined(separator: "\n")) }
@@ -2752,6 +3254,7 @@ struct ContentView: View {
         .contextMenu {
             if card.snapshot != nil { Button("Open as Kanban board") { _ = navigateToBoard(card.id) } }
             Menu("Move to…") { ForEach(Workflow.allCases) { status in Button(status.label) { store.move(card.id, to: status) } }; Button("Use file status") { store.move(card.id, to: nil) } }
+            if store.workspace.t3Restore(cardID: card.id) != nil { Button("Restore joined prompts") { store.t3RestoreJoinAlbum(cardID: card.id) } }
             Button("Locate…") { store.locate(card.id) }; Button("Retry") { store.refresh() }; if card.error == FileError.largeFile.localizedDescription { Button("Load large file…") { store.approveLargeFile(card.id) } }; Button("Remove from board") { store.remove(card.id) }
         }
     }
@@ -3101,7 +3604,7 @@ struct ContentView: View {
                 }
                 HStack {
                     if card.snapshot == nil { Button("Locate…") { store.locate(card.id) }; Button("Retry") { store.refresh() }; if card.error == FileError.largeFile.localizedDescription { Button("Load large file…") { store.approveLargeFile(card.id) } }; Button("Remove from board") { store.focused = nil; store.remove(card.id) } }
-                    else { Button("Open as Kanban board") { if store.close() { _ = navigateToBoard(card.id) } }; if store.workspace.files.contains(where: { $0.id == card.id }) { Button(store.workspace.defaultBoardID == card.id ? "Clear default board" : "Set as default board") { if store.workspace.defaultBoardID == card.id { store.workspace.defaultBoardID = nil; store.persist() } else if store.close() { store.workspace.defaultBoardID = card.id; store.connectContainingVault(for: card.url); store.persist(); store.restoreVault(); _ = navigateToBoard(card.id) } } }; Button("Edit Markdown") { store.beginEdit() }.disabled(store.lock(for: card) != nil || store.lockProviderError != nil); Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([card.url]) }; Button("Open in default editor") { NSWorkspace.shared.open(card.url) }.disabled(store.lock(for: card) != nil || store.lockProviderError != nil); if let url = card.projection?.sourceURL { Link("Open source", destination: url) } }
+                    else { Button("Open as Kanban board") { if store.close() { _ = navigateToBoard(card.id) } }; if store.workspace.files.contains(where: { $0.id == card.id }) { Button(store.workspace.defaultBoardID == card.id ? "Clear default board" : "Set as default board") { if store.workspace.defaultBoardID == card.id { store.workspace.defaultBoardID = nil; store.persist() } else if store.close() { store.workspace.defaultBoardID = card.id; store.connectContainingVault(for: card.url); store.persist(); store.restoreVault(); _ = navigateToBoard(card.id) } } }; Button("Edit Markdown") { store.beginEdit() }.disabled(store.lock(for: card) != nil || store.lockProviderError != nil); Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([card.url]) }; Button("Open in default editor") { NSWorkspace.shared.open(card.url) }.disabled(store.lock(for: card) != nil || store.lockProviderError != nil); if store.workspace.t3Restore(cardID: card.id) != nil { Button("Restore joined prompts") { store.t3RestoreJoinAlbum(cardID: card.id) } }; if let url = card.projection?.sourceURL { Link("Open source", destination: url) } }
                 }
             }
         }.padding(24).frame(maxWidth: 760, maxHeight: 650).foregroundColor(CrowTheme.Palette.focusInk).background(CrowTheme.Palette.focusSurface, in: RoundedRectangle(cornerRadius: CrowTheme.Radius.focusedCard)).shadow(radius: 30).padding(32).environment(\.colorScheme, .light).accessibilityElement(children: .contain)
@@ -3185,13 +3688,18 @@ struct LeaderUIState {
         .action("r", "Reveal source in Finder", "card.reveal"),
         .group("m", "Move", []),
         .group("a", "Apps", appNodes),
+        .group("j", "Join", [
+            .group("p", "Prompts", []),
+            .action("f", "Join files…", "join.files")
+        ]),
+        .action("A", "Open agent session", "agent.open"),
         .action("k", "Open as Kanban board", "openBoard")
     ])
     enum Origin {
         case workspace(UUID, Workflow, Data)
         case board(UUID, Int, Data)
     }
-    enum Level: Equatable { case root, move, apps, payloads, links, projects, boards }
+    enum Level: Equatable { case root, move, apps, payloads, links, projects, boards, join, prompts }
     let origin: Origin
     var destinations: LeaderDestinations
     var level: Level = .root
@@ -3203,10 +3711,14 @@ struct LeaderUIState {
     var projects: [T3Project] = []
     var boardTargets: [CrowStore.LeaderBoardTarget] = []
     var boardMenu: LeaderDestinations?
+    var prompts: [PromptTemplate] = []
+    var promptMenu: PromptMenu?
     var hasT3Target = false
     var hasObsidian = false
     var editDisabledReason: String?
     var revealDisabledReason: String?
+    var agentDisabledReason: String?
+    var agentFocusedTask = false
 
     var cardID: UUID? {
         switch origin {
@@ -3231,6 +3743,8 @@ struct LeaderUIState {
         case .links: return "Space › T3 Code › Link"
         case .projects: return "Space › T3 Code › \(payloadKind?.label ?? "Project")"
         case .boards: return "Space › Kanban boards"
+        case .join: return "Space › Join"
+        case .prompts: return "Space › Join › Prompts"
         }
     }
     var scrollHeight: CGFloat { min(CGFloat(max(1, rows.count)) * 54, 320) }
@@ -3243,10 +3757,27 @@ struct LeaderUIState {
                 switch node.key {
                 case "e": disabledReason = editDisabledReason
                 case "r": disabledReason = revealDisabledReason
+                case "A": disabledReason = agentDisabledReason
                 default: disabledReason = nil
                 }
-                return LeaderRow(id: "root-\(node.key)", key: node.key, label: node.label, detail: nil, disabledReason: disabledReason, isBranch: node.children != nil)
+                let label = node.key == "A" && agentFocusedTask ? "Open agent session for card" : node.label
+                let detail = node.key == "A" && agentFocusedTask ? "Edits this card's text" : nil
+                return LeaderRow(id: "root-\(node.key)", key: node.key, label: label, detail: detail, disabledReason: disabledReason, isBranch: node.children != nil)
             }
+        case .join:
+            return [
+                LeaderRow(id: "join-prompts", key: "p", label: "Prompts", detail: "Write a spec or a custom prompt", disabledReason: nil, isBranch: true),
+                LeaderRow(id: "join-file", key: "f", label: "Join file…", detail: "Read-only reference", disabledReason: nil, isBranch: false)
+            ]
+        case .prompts:
+            guard let menu = promptMenu else { return [] }
+            var rows = menu.visible.map { prompt in
+                LeaderRow(id: "prompt-\(prompt.id)", key: prompt.key == "s" ? "s" : numericKey(prompt, in: menu), label: prompt.name, detail: prompt.key == "s" ? "Built-in prompt" : "Custom prompt", disabledReason: nil, isBranch: false)
+            }
+            if menu.hasMorePages {
+                rows.append(LeaderRow(id: "prompt-more", key: "0", label: "More prompts", detail: nil, disabledReason: nil, isBranch: true))
+            }
+            return rows
         case .apps:
             return Self.appNodes.filter { node in
                 switch node.key {
@@ -3299,6 +3830,12 @@ struct LeaderUIState {
             return rows
         }
     }
+
+    private func numericKey(_ prompt: PromptTemplate, in menu: PromptMenu) -> String {
+        let custom = menu.visible.filter { $0.key != "s" }
+        guard let index = custom.firstIndex(where: { $0.id == prompt.id }) else { return prompt.key }
+        return String(index + 1)
+    }
 }
 
 @MainActor final class BoardFocusView: NSView {
@@ -3311,6 +3848,7 @@ struct BoardKeyboard: NSViewRepresentable {
     let store: CrowStore
     let rootBoardOpen: Bool
     let paletteOpen: Bool
+    let agentOpen: Bool
     @Binding var leaderOpen: Bool
     func makeNSView(context: Context) -> NSView {
         let view = BoardFocusView(); let coordinator = context.coordinator
@@ -3328,6 +3866,7 @@ struct BoardKeyboard: NSViewRepresentable {
                 NotificationCenter.default.post(name: .crowPalette, object: nil); return nil
             }
             if coordinator?.paletteOpen == true { return event }
+            if coordinator?.agentOpen == true { return event }
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "w", store.dirty {
                 if store.close() { window.standardWindowButton(.closeButton)?.isEnabled = true; window.performClose(nil) }
                 return nil
@@ -3335,6 +3874,11 @@ struct BoardKeyboard: NSViewRepresentable {
             let textResponder = NSApp.keyWindow?.firstResponder is NSTextView || NSApp.keyWindow?.firstResponder is NSTextField
             let keys = event.modifierFlags.intersection([.command, .control, .option, .shift])
             let letter = event.charactersIgnoringModifiers?.lowercased()
+            if !textResponder, store.focused == nil, coordinator?.rootBoardOpen == false,
+               keys == .shift, letter == "a", !event.isARepeat {
+                NotificationCenter.default.post(name: .crowLeader, object: "start-A")
+                return nil
+            }
             if coordinator?.isLeaderOpen() == true {
                 if textResponder { NotificationCenter.default.post(name: .crowLeader, object: "escape"); return event }
                 if !keys.intersection([.command, .control, .option]).isEmpty {
@@ -3344,7 +3888,7 @@ struct BoardKeyboard: NSViewRepresentable {
                 } else {
                     if event.isARepeat { return nil }
                     let key: String
-                    switch event.keyCode { case 53: key = "escape"; case 51, 117: key = "back"; case 49: key = "space"; case 126: key = "up"; case 125: key = "down"; case 36, 76: key = "return"; default: key = event.characters?.lowercased() ?? "" }
+                    switch event.keyCode { case 53: key = "escape"; case 51, 117: key = "back"; case 49: key = "space"; case 126: key = "up"; case 125: key = "down"; case 36, 76: key = "return"; default: key = event.characters ?? "" }
                     NotificationCenter.default.post(name: .crowLeader, object: key); return nil
                 }
             }
@@ -3400,6 +3944,7 @@ struct BoardKeyboard: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.rootBoardOpen = rootBoardOpen
         context.coordinator.paletteOpen = paletteOpen
+        context.coordinator.agentOpen = agentOpen
         context.coordinator.isLeaderOpen = { leaderOpen }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -3408,7 +3953,7 @@ struct BoardKeyboard: NSViewRepresentable {
         if let begin = coordinator.begin { NotificationCenter.default.removeObserver(begin) }
         if let end = coordinator.end { NotificationCenter.default.removeObserver(end) }
     }
-    @MainActor final class Coordinator { var rootBoardOpen = false; var paletteOpen = false; var isLeaderOpen: () -> Bool = { false }; var monitor: Any?; var begin: NSObjectProtocol?; var end: NSObjectProtocol?; var menuDepth = 0 }
+    @MainActor final class Coordinator { var rootBoardOpen = false; var paletteOpen = false; var agentOpen = false; var isLeaderOpen: () -> Bool = { false }; var monitor: Any?; var begin: NSObjectProtocol?; var end: NSObjectProtocol?; var menuDepth = 0 }
 }
 
 extension Notification.Name {
@@ -3607,7 +4152,7 @@ struct WindowCloseProtection: NSViewRepresentable {
         func windowShouldClose(_ sender: NSWindow) -> Bool {
             if approvedClose { approvedClose = false; return original?.windowShouldClose?(sender) ?? true }
             guard let store else { return original?.windowShouldClose?(sender) ?? true }
-            guard store.dirty else { _ = store.close(); return original?.windowShouldClose?(sender) ?? true }
+            guard store.dirty || store.hasDirtyAgentDrafts else { _ = store.close(); return original?.windowShouldClose?(sender) ?? true }
             guard !awaitingDecision else { return false }
             awaitingDecision = true
             DispatchQueue.main.async { [weak self, weak sender] in

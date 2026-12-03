@@ -172,7 +172,7 @@ final class LeaderCardActionTests: XCTestCase {
 
     // MARK: - Reveal target resolution
 
-    @MainActor func testRevealUsesExactWorkspaceNoteAndOwningBoardFile() async throws {
+    @MainActor func testRevealUsesExactWorkspaceNoteAndLinkedBoardTask() async throws {
         let root = try fixtureRoot()
         let note = root.appendingPathComponent("note.md")
         let linked = root.appendingPathComponent("linked.md")
@@ -195,14 +195,27 @@ final class LeaderCardActionTests: XCTestCase {
 
         revealed.removeAll()
         let boardCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "Board.md" }))
+        let linkedCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "linked.md" }))
         let item = try XCTUnwrap(KanbanBoard(markdown: "## Do\n- [ ] Task [[linked]]\n").columns.first?.cards.first)
-        _ = try store.leaderEditTarget(cardID: boardCard.id, expected: try XCTUnwrap(boardCard.snapshot?.revision), itemID: item.id)
-        let revealedBoard = try store.leaderSourceFile(cardID: boardCard.id)
-        store.revealInFinder(revealedBoard)
-        XCTAssertTrue(sameFile(revealedBoard, boardURL))
+        let focus = try XCTUnwrap(store.leaderFocus(cardID: boardCard.id, itemID: item.id))
+        guard case .note(let targetID) = focus else { return XCTFail("Expected the linked note, got \(focus)") }
+        XCTAssertEqual(targetID, linkedCard.id)
+        XCTAssertNil(store.leaderRevealDisabledReason(cardID: boardCard.id, itemID: item.id))
+        let revealedLinked = try store.leaderSourceFile(cardID: targetID)
+        store.revealInFinder(revealedLinked)
         XCTAssertEqual(revealed.count, 1)
-        XCTAssertTrue(sameFile(revealed[0], boardURL))
-        XCTAssertFalse(sameFile(revealed[0], linked), "A board task must reveal its owning board, not a linked note.")
+        XCTAssertTrue(sameFile(revealed[0], linked))
+        XCTAssertFalse(sameFile(revealed[0], boardURL), "A linked board card must reveal its linked note, not the board.")
+
+        let plainBoard = root.appendingPathComponent("Plain.md")
+        try Data("## Do\n- [ ] Plain task\n".utf8).write(to: plainBoard)
+        await importFiles([plainBoard], into: store)
+        let plainCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "Plain.md" }))
+        let plainItem = try XCTUnwrap(KanbanBoard(markdown: "## Do\n- [ ] Plain task\n").columns.first?.cards.first)
+        guard case .task = try XCTUnwrap(store.leaderFocus(cardID: plainCard.id, itemID: plainItem.id)) else {
+            return XCTFail("Expected a plain task focus")
+        }
+        XCTAssertEqual(store.leaderRevealDisabledReason(cardID: plainCard.id, itemID: plainItem.id), "This card has no linked file to reveal.")
     }
 
     @MainActor func testRevealReportsUnavailableSourceWithoutInvokingFinder() async throws {
@@ -269,5 +282,62 @@ final class LeaderCardActionTests: XCTestCase {
         )
         XCTAssertNil(unavailable.rows.first { $0.key == "e" }?.disabledReason)
         XCTAssertEqual(unavailable.rows.first { $0.key == "r" }?.disabledReason, "The source file is unavailable.")
+    }
+
+    @MainActor func testBoardFileExposesJoinAndAgentRows() async throws {
+        let root = try fixtureRoot()
+        let board = root.appendingPathComponent("board.md")
+        try Data("---\n\nkanban-plugin: board\n\n---\n\n## Backlog\n- [ ] Task\n".utf8).write(to: board)
+        let store = store(at: root)
+        await importFiles([board], into: store)
+        let card = try XCTUnwrap(store.cards.first)
+        let revision = try XCTUnwrap(card.snapshot?.revision)
+
+        XCTAssertNil(store.agentDisabledReason(cardID: card.id))
+
+        let state = LeaderUIState(
+            origin: .board(card.id, 0, revision),
+            destinations: LeaderDestinations(titles: ["Backlog"], current: 0),
+            agentDisabledReason: nil,
+            agentFocusedTask: true
+        )
+        XCTAssertNotNil(state.rows.first { $0.key == "j" }, "Join must be visible from an open board.")
+        XCTAssertEqual(state.rows.first { $0.key == "A" }?.label, "Open agent session for card")
+        XCTAssertNil(state.rows.first { $0.key == "A" }?.disabledReason)
+
+        let unavailable = LeaderUIState(
+            origin: .workspace(card.id, .triage, revision),
+            destinations: LeaderDestinations(titles: Workflow.allCases.map(\.label), current: 0),
+            agentDisabledReason: "The source file is locked."
+        )
+        XCTAssertNotNil(unavailable.rows.first { $0.key == "j" })
+        XCTAssertEqual(unavailable.rows.first { $0.key == "A" }?.disabledReason, "The source file is locked.")
+    }
+
+    @MainActor func testAgentTaskDraftSavesBackToTheFocusedCard() async throws {
+        let root = try fixtureRoot()
+        let boardURL = root.appendingPathComponent("board.md")
+        let original = "## Backlog\n- [ ] First card\n- [ ] Focused card\n  Detail line\n- [ ] Last card\n"
+        try Data(original.utf8).write(to: boardURL)
+        let store = store(at: root)
+        await importFiles([boardURL], into: store)
+        let card = try XCTUnwrap(store.cards.first)
+        let item = try XCTUnwrap(KanbanBoard(markdown: original).columns.first?.cards[1])
+
+        XCTAssertTrue(store.beginAgentDraft(cardID: card.id, itemID: item.id))
+        let target = AgentTarget(cardID: card.id, itemID: item.id)
+        let draft = try XCTUnwrap(store.agentDrafts[target])
+        XCTAssertTrue(draft.text.contains("Focused card"))
+        XCTAssertFalse(draft.text.contains("First card"), "A task draft must contain only the focused card.")
+
+        store.setAgentDraft(cardID: card.id, itemID: item.id, text: "- [ ] Focused card updated\n  New detail\n")
+        XCTAssertEqual(try String(contentsOf: boardURL, encoding: .utf8), original, "Editing a task draft must not write the board.")
+        XCTAssertTrue(store.saveAgentDraft(cardID: card.id, itemID: item.id))
+
+        let saved = try String(contentsOf: boardURL, encoding: .utf8)
+        XCTAssertTrue(saved.contains("- [ ] Focused card updated\n  New detail\n"))
+        XCTAssertTrue(saved.contains("- [ ] First card"))
+        XCTAssertTrue(saved.contains("- [ ] Last card"))
+        XCTAssertFalse(store.agentDrafts[target]?.dirty ?? true)
     }
 }

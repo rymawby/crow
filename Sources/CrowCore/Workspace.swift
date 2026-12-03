@@ -124,8 +124,15 @@ public struct Workspace: Codable, Sendable {
     public var openBoards: [OpenBoardRef] = []
     public var currentBoardPath: String?
     public var openBoardsInitialized = false
+    public var joinsByCard: [String: JoinStack] = [:]
+    public var agentSessionsByCard: [String: [AgentSessionRecord]] = [:]
+    public var activeAgentSessionByCard: [String: UUID] = [:]
+    public var t3RestoresByCard: [String: T3RestoreEntry] = [:]
+    public var defaultAgentProvider: AgentProviderID = .codex
+    public var promptFolderPath: String?
+    public var promptFolderBookmark: Data?
     public init() {}
-    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, recentBoards, standaloneViews, openBoards, currentBoardPath, openBoardsInitialized }
+    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, recentBoards, standaloneViews, openBoards, currentBoardPath, openBoardsInitialized, joinsByCard, agentSessionsByCard, activeAgentSessionByCard, t3RestoresByCard, defaultAgentProvider, promptFolderPath, promptFolderBookmark }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = try c.decodeIfPresent([Membership].self, forKey: .files) ?? []
@@ -144,6 +151,13 @@ public struct Workspace: Codable, Sendable {
         openBoards = try c.decodeIfPresent([OpenBoardRef].self, forKey: .openBoards) ?? []
         currentBoardPath = try c.decodeIfPresent(String.self, forKey: .currentBoardPath)
         openBoardsInitialized = try c.decodeIfPresent(Bool.self, forKey: .openBoardsInitialized) ?? false
+        joinsByCard = try c.decodeIfPresent([String: JoinStack].self, forKey: .joinsByCard) ?? [:]
+        agentSessionsByCard = try c.decodeIfPresent([String: [AgentSessionRecord]].self, forKey: .agentSessionsByCard) ?? [:]
+        activeAgentSessionByCard = try c.decodeIfPresent([String: UUID].self, forKey: .activeAgentSessionByCard) ?? [:]
+        t3RestoresByCard = try c.decodeIfPresent([String: T3RestoreEntry].self, forKey: .t3RestoresByCard) ?? [:]
+        defaultAgentProvider = try c.decodeIfPresent(AgentProviderID.self, forKey: .defaultAgentProvider) ?? .codex
+        promptFolderPath = try c.decodeIfPresent(String.self, forKey: .promptFolderPath)
+        promptFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .promptFolderBookmark)
         guard Set(files.map(\.id)).count == files.count,
               Set(filters.map(\.id)).count == filters.count,
               Set(recentBoards.map(\.id)).count == recentBoards.count,
@@ -184,5 +198,142 @@ public struct Workspace: Codable, Sendable {
         var item = files.remove(at: index)
         item.override = status
         files.append(item)
+    }
+
+    // MARK: - Joined prompts, files and agent sessions
+
+    private func targetKey(cardID: UUID, itemID: Int?) -> String { AgentTarget(cardID: cardID, itemID: itemID).key }
+
+    public func joins(cardID: UUID, itemID: Int? = nil) -> JoinStack {
+        joinsByCard[targetKey(cardID: cardID, itemID: itemID)] ?? JoinStack()
+    }
+
+    @discardableResult
+    public mutating func addJoinPrompt(cardID: UUID, itemID: Int? = nil, name: String, text: String, id: UUID = UUID()) -> UUID {
+        var stack = joins(cardID: cardID, itemID: itemID)
+        let joinID = stack.addPrompt(name: name, text: text, id: id)
+        joinsByCard[targetKey(cardID: cardID, itemID: itemID)] = stack
+        return joinID
+    }
+
+    @discardableResult
+    public mutating func addJoinFile(cardID: UUID, itemID: Int? = nil, name: String, path: String, bookmark: Data? = nil, id: UUID = UUID()) -> UUID {
+        var stack = joins(cardID: cardID, itemID: itemID)
+        let joinID = stack.addFile(name: name, path: path, bookmark: bookmark, id: id)
+        joinsByCard[targetKey(cardID: cardID, itemID: itemID)] = stack
+        return joinID
+    }
+
+    public mutating func removeJoin(cardID: UUID, itemID: Int? = nil, id: UUID) {
+        var stack = joins(cardID: cardID, itemID: itemID)
+        stack.remove(id)
+        joinsByCard[targetKey(cardID: cardID, itemID: itemID)] = stack
+    }
+
+    public mutating func clearJoins(cardID: UUID, itemID: Int? = nil) {
+        joinsByCard[targetKey(cardID: cardID, itemID: itemID)] = JoinStack()
+    }
+
+    @discardableResult
+    public mutating func consumeJoins(cardID: UUID, itemID: Int? = nil, ids: [UUID]) -> [JoinItem] {
+        var stack = joins(cardID: cardID, itemID: itemID)
+        let consumed = Set(ids)
+        let included = stack.items.filter { consumed.contains($0.id) }
+        stack.consume(ids)
+        joinsByCard[targetKey(cardID: cardID, itemID: itemID)] = stack
+        return included
+    }
+
+    public func t3Restore(cardID: UUID, itemID: Int? = nil) -> T3RestoreEntry? {
+        t3RestoresByCard[targetKey(cardID: cardID, itemID: itemID)]
+    }
+
+    public mutating func recordT3Restore(cardID: UUID, itemID: Int? = nil, items: [JoinItem], at date: Date = Date()) {
+        guard !items.isEmpty else { t3RestoresByCard.removeValue(forKey: targetKey(cardID: cardID, itemID: itemID)); return }
+        t3RestoresByCard[targetKey(cardID: cardID, itemID: itemID)] = T3RestoreEntry(items: items, consumedAt: date)
+    }
+
+    @discardableResult
+    public mutating func restoreT3Joins(cardID: UUID, itemID: Int? = nil) -> Bool {
+        guard let restore = t3RestoresByCard.removeValue(forKey: targetKey(cardID: cardID, itemID: itemID)) else { return false }
+        var stack = joins(cardID: cardID, itemID: itemID)
+        stack.items = restore.items + stack.items
+        joinsByCard[targetKey(cardID: cardID, itemID: itemID)] = stack
+        return true
+    }
+
+    public func agentSessions(cardID: UUID, itemID: Int? = nil) -> [AgentSessionRecord] {
+        Array((agentSessionsByCard[targetKey(cardID: cardID, itemID: itemID)] ?? []).reversed())
+    }
+
+    public func agentSession(id: UUID) -> AgentSessionRecord? {
+        agentSessionsByCard.values.lazy.flatMap { $0 }.first { $0.id == id }
+    }
+
+    public func activeAgentSession(cardID: UUID, itemID: Int? = nil) -> AgentSessionRecord? {
+        guard let id = activeAgentSessionByCard[targetKey(cardID: cardID, itemID: itemID)] else { return nil }
+        return agentSession(id: id)
+    }
+
+    @discardableResult
+    public mutating func newAgentSession(
+        cardID: UUID,
+        itemID: Int? = nil,
+        provider: AgentProviderID,
+        conversationID: String?,
+        title: String = "Agent session",
+        editMode: AgentEditMode = .direct,
+        at date: Date = Date()
+    ) -> AgentSessionRecord {
+        let record = AgentSessionRecord(
+            cardID: cardID,
+            boardItemID: itemID,
+            provider: provider,
+            conversationID: conversationID,
+            createdAt: date,
+            updatedAt: date,
+            title: title,
+            status: .idle,
+            editMode: editMode
+        )
+        let key = targetKey(cardID: cardID, itemID: itemID)
+        agentSessionsByCard[key, default: []].append(record)
+        activeAgentSessionByCard[key] = record.id
+        return record
+    }
+
+    public mutating func updateAgentSession(_ record: AgentSessionRecord) {
+        let key = targetKey(cardID: record.cardID, itemID: record.boardItemID)
+        var records = agentSessionsByCard[key] ?? []
+        guard let index = records.firstIndex(where: { $0.id == record.id }) else { return }
+        records[index] = record
+        agentSessionsByCard[key] = records
+    }
+
+    public mutating func setActiveAgentSession(cardID: UUID, itemID: Int? = nil, id: UUID?) {
+        let key = targetKey(cardID: cardID, itemID: itemID)
+        if let id { activeAgentSessionByCard[key] = id }
+        else { activeAgentSessionByCard.removeValue(forKey: key) }
+    }
+
+    public mutating func setActiveAgentSession(cardID: UUID, itemID: Int? = nil, sessionID: UUID?) {
+        setActiveAgentSession(cardID: cardID, itemID: itemID, id: sessionID)
+    }
+
+    public mutating func setAgentEditMode(sessionID: UUID, mode: AgentEditMode, at date: Date = Date()) {
+        guard var record = agentSession(id: sessionID) else { return }
+        record.editMode = mode
+        record.updatedAt = date
+        updateAgentSession(record)
+    }
+
+    public mutating func removeAgentState(cardID: UUID) {
+        let whole = targetKey(cardID: cardID, itemID: nil)
+        let prefix = whole + "#"
+        func matches(_ key: String) -> Bool { key == whole || key.hasPrefix(prefix) }
+        joinsByCard = joinsByCard.filter { !matches($0.key) }
+        agentSessionsByCard = agentSessionsByCard.filter { !matches($0.key) }
+        activeAgentSessionByCard = activeAgentSessionByCard.filter { !matches($0.key) }
+        t3RestoresByCard = t3RestoresByCard.filter { !matches($0.key) }
     }
 }

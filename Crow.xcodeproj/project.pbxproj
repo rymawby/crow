@@ -7,13 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		2EBD4B3B9976DF2766691581 /* AgentSessionPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8EB1A99AA26C8E298B03F54 /* AgentSessionPanel.swift */; };
 		3AD13503F2972803EEDAA415 /* CrowCore in Frameworks */ = {isa = PBXBuildFile; productRef = 1EE52D23C764E6E6F2E3CA2D /* CrowCore */; };
 		5641AB7AEF53A42000C96FC8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 88E6A1A4DAE8C6B9A3DBEFE1 /* Assets.xcassets */; };
+		7B9A9AE9150BDA713CD762FC /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 3A0302C1457CF5AC8DCB5BC0 /* SwiftTerm */; };
 		890075C4D8ECC2C02BF9F8F3 /* CrowApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7646DBA4712DDCE91AA28C9 /* CrowApp.swift */; };
 		9006CA662BCD83AA9E1AC980 /* CrowMark.png in Resources */ = {isa = PBXBuildFile; fileRef = C339BF9093F829DCB2041C60 /* CrowMark.png */; };
 		A17203FD4CB3544C3A7A7C93 /* CrowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4193825892ACFF1B6BE93078 /* CrowUITests.swift */; };
 		A2004023721B8C36615FBF3B /* CrowTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08A2621743B0CEE02DA32D16 /* CrowTheme.swift */; };
 		EAEF6A7446CBC090BBCBCF51 /* Slack.svg in Resources */ = {isa = PBXBuildFile; fileRef = 74F6C400B1F4D207C61D7188 /* Slack.svg */; };
+		FFC58A57046E31E06F0291F0 /* AgentTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CAD62514EFD99A2603E2581 /* AgentTerminal.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -29,13 +32,15 @@
 /* Begin PBXFileReference section */
 		08A2621743B0CEE02DA32D16 /* CrowTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrowTheme.swift; sourceTree = "<group>"; };
 		2A462A5734C58DBBC1D9E032 /* CrowUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CrowUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
-		3EC08B192220B181A434C5B3 /* t3-39bb7177-1bc50e1c297b2164 */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "t3-39bb7177-1bc50e1c297b2164"; path = .; sourceTree = SOURCE_ROOT; };
 		4193825892ACFF1B6BE93078 /* CrowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrowUITests.swift; sourceTree = "<group>"; };
+		55DEEAB28942904C33758482 /* t3-3f24add6-7441bfb413e3e895 */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "t3-3f24add6-7441bfb413e3e895"; path = .; sourceTree = SOURCE_ROOT; };
 		74F6C400B1F4D207C61D7188 /* Slack.svg */ = {isa = PBXFileReference; path = Slack.svg; sourceTree = "<group>"; };
+		7CAD62514EFD99A2603E2581 /* AgentTerminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTerminal.swift; sourceTree = "<group>"; };
 		88E6A1A4DAE8C6B9A3DBEFE1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		C339BF9093F829DCB2041C60 /* CrowMark.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = CrowMark.png; sourceTree = "<group>"; };
 		F247082BC35BA110E4730A14 /* CrowMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CrowMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F7646DBA4712DDCE91AA28C9 /* CrowApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrowApp.swift; sourceTree = "<group>"; };
+		F8EB1A99AA26C8E298B03F54 /* AgentSessionPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSessionPanel.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -44,6 +49,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				3AD13503F2972803EEDAA415 /* CrowCore in Frameworks */,
+				7B9A9AE9150BDA713CD762FC /* SwiftTerm in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -102,7 +108,7 @@
 		9318993AA5D14FAD4678BCE4 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
-				3EC08B192220B181A434C5B3 /* t3-39bb7177-1bc50e1c297b2164 */,
+				55DEEAB28942904C33758482 /* t3-3f24add6-7441bfb413e3e895 */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -110,6 +116,8 @@
 		F17C700B7BB915B7CCD935E3 /* CrowApp */ = {
 			isa = PBXGroup;
 			children = (
+				F8EB1A99AA26C8E298B03F54 /* AgentSessionPanel.swift */,
+				7CAD62514EFD99A2603E2581 /* AgentTerminal.swift */,
 				F7646DBA4712DDCE91AA28C9 /* CrowApp.swift */,
 				08A2621743B0CEE02DA32D16 /* CrowTheme.swift */,
 			);
@@ -135,6 +143,7 @@
 			name = CrowMac;
 			packageProductDependencies = (
 				1EE52D23C764E6E6F2E3CA2D /* CrowCore */,
+				3A0302C1457CF5AC8DCB5BC0 /* SwiftTerm */,
 			);
 			productName = CrowMac;
 			productReference = F247082BC35BA110E4730A14 /* CrowMac.app */;
@@ -182,6 +191,7 @@
 			mainGroup = 19496BAFC18CA285F1D341DB;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				53BA2EE6B110D22890D65F02 /* XCRemoteSwiftPackageReference "SwiftTerm" */,
 				6073FCC4FCF0E8E9B5564ED7 /* XCLocalSwiftPackageReference "." */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -213,6 +223,8 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				2EBD4B3B9976DF2766691581 /* AgentSessionPanel.swift in Sources */,
+				FFC58A57046E31E06F0291F0 /* AgentTerminal.swift in Sources */,
 				890075C4D8ECC2C02BF9F8F3 /* CrowApp.swift in Sources */,
 				A2004023721B8C36615FBF3B /* CrowTheme.swift in Sources */,
 			);
@@ -475,10 +487,26 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		53BA2EE6B110D22890D65F02 /* XCRemoteSwiftPackageReference "SwiftTerm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.10.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		1EE52D23C764E6E6F2E3CA2D /* CrowCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = CrowCore;
+		};
+		3A0302C1457CF5AC8DCB5BC0 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 53BA2EE6B110D22890D65F02 /* XCRemoteSwiftPackageReference "SwiftTerm" */;
+			productName = SwiftTerm;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
