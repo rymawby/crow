@@ -270,4 +270,33 @@ final class LeaderCardActionTests: XCTestCase {
         XCTAssertNil(unavailable.rows.first { $0.key == "e" }?.disabledReason)
         XCTAssertEqual(unavailable.rows.first { $0.key == "r" }?.disabledReason, "The source file is unavailable.")
     }
+
+    @MainActor func testBoardFileExposesJoinAndAgentRows() async throws {
+        let root = try fixtureRoot()
+        let board = root.appendingPathComponent("board.md")
+        try Data("---\n\nkanban-plugin: board\n\n---\n\n## Backlog\n- [ ] Task\n".utf8).write(to: board)
+        let store = store(at: root)
+        await importFiles([board], into: store)
+        let card = try XCTUnwrap(store.cards.first)
+        let revision = try XCTUnwrap(card.snapshot?.revision)
+
+        XCTAssertNil(store.agentDisabledReason(cardID: card.id))
+
+        let state = LeaderUIState(
+            origin: .board(card.id, 0, revision),
+            destinations: LeaderDestinations(titles: ["Backlog"], current: 0),
+            agentDisabledReason: nil
+        )
+        XCTAssertNotNil(state.rows.first { $0.key == "j" }, "Join must be visible from an open board.")
+        XCTAssertEqual(state.rows.first { $0.key == "A" }?.label, "Open agent session for board file")
+        XCTAssertNil(state.rows.first { $0.key == "A" }?.disabledReason)
+
+        let unavailable = LeaderUIState(
+            origin: .workspace(card.id, .triage, revision),
+            destinations: LeaderDestinations(titles: Workflow.allCases.map(\.label), current: 0),
+            agentDisabledReason: "The source file is locked."
+        )
+        XCTAssertNotNil(unavailable.rows.first { $0.key == "j" })
+        XCTAssertEqual(unavailable.rows.first { $0.key == "A" }?.disabledReason, "The source file is locked.")
+    }
 }

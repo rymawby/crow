@@ -408,14 +408,10 @@ public enum AgentHandoff {
 public enum AgentEligibility {
     public static func unavailableReason(
         isWorkspaceCard: Bool,
-        isKanbanBoardDocument: Bool,
-        isBoardTask: Bool,
         sourceAvailable: Bool,
         locked: Bool
     ) -> String? {
-        if isBoardTask { return "Kanban board tasks cannot open an in-Crow session." }
         if !isWorkspaceCard { return "Only workspace file cards can open an in-Crow session." }
-        if isKanbanBoardDocument { return "Obsidian Kanban board documents cannot open an in-Crow session." }
         if !sourceAvailable { return "The source file is unavailable." }
         if locked { return "The source file is locked." }
         return nil
@@ -689,6 +685,11 @@ public struct AgentReview: Equatable {
 
     public var hasChanges: Bool { proposed != base }
     public var conflicts: [AgentEditConflict] { result.conflicts }
+    /// Recompute at approval time so edits made while the review is open are
+    /// preserved instead of being overwritten by the earlier proposal.
+    public func resolvedResult(current: String) -> AgentEditResult {
+        AgentEditMerger.merge(base: base, proposed: proposed, current: current)
+    }
     public mutating func apply() { current = result.text }
     public mutating func reject() { current = base }
 }

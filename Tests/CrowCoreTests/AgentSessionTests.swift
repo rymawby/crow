@@ -170,12 +170,11 @@ final class AgentSessionTests: XCTestCase {
 
     // MARK: - Eligibility and providers
 
-    func testOnlyOrdinaryWorkspaceMarkdownCardsAreEligible() {
-        XCTAssertNil(AgentEligibility.unavailableReason(isWorkspaceCard: true, isKanbanBoardDocument: false, isBoardTask: false, sourceAvailable: true, locked: false))
-        XCTAssertEqual(AgentEligibility.unavailableReason(isWorkspaceCard: true, isKanbanBoardDocument: true, isBoardTask: false, sourceAvailable: true, locked: false), "Obsidian Kanban board documents cannot open an in-Crow session.")
-        XCTAssertEqual(AgentEligibility.unavailableReason(isWorkspaceCard: false, isKanbanBoardDocument: false, isBoardTask: true, sourceAvailable: true, locked: false), "Kanban board tasks cannot open an in-Crow session.")
-        XCTAssertEqual(AgentEligibility.unavailableReason(isWorkspaceCard: true, isKanbanBoardDocument: false, isBoardTask: false, sourceAvailable: false, locked: false), "The source file is unavailable.")
-        XCTAssertEqual(AgentEligibility.unavailableReason(isWorkspaceCard: true, isKanbanBoardDocument: false, isBoardTask: false, sourceAvailable: true, locked: true), "The source file is locked.")
+    func testEligibilityRequiresWorkspaceCardAvailableAndUnlocked() {
+        XCTAssertNil(AgentEligibility.unavailableReason(isWorkspaceCard: true, sourceAvailable: true, locked: false))
+        XCTAssertEqual(AgentEligibility.unavailableReason(isWorkspaceCard: false, sourceAvailable: true, locked: false), "Only workspace file cards can open an in-Crow session.")
+        XCTAssertEqual(AgentEligibility.unavailableReason(isWorkspaceCard: true, sourceAvailable: false, locked: false), "The source file is unavailable.")
+        XCTAssertEqual(AgentEligibility.unavailableReason(isWorkspaceCard: true, sourceAvailable: true, locked: true), "The source file is locked.")
     }
 
     func testProviderCatalogReportsSpecificUnavailableReasons() {

@@ -1135,13 +1135,10 @@ struct ImportFailure: Identifiable, Sendable {
     // MARK: - Agent drafts (separate from the normal focused editor)
 
     func agentDisabledReason(cardID: UUID, itemID: Int? = nil) -> String? {
-        guard let card = card(id: cardID), let snapshot = card.snapshot else { return "The source file is unavailable." }
+        guard let card = card(id: cardID), card.snapshot != nil else { return "The source file is unavailable." }
         if let error = lockProviderError { return "Lock state is unavailable: \(error)" }
-        let boardDocument = itemID == nil && KanbanMarker.isBoard(markdown: snapshot.text)
         return AgentEligibility.unavailableReason(
-            isWorkspaceCard: memberships[cardID] != nil,
-            isKanbanBoardDocument: boardDocument,
-            isBoardTask: itemID != nil,
+            isWorkspaceCard: member(id: cardID) != nil,
             sourceAvailable: true,
             locked: lock(for: card) != nil
         )
@@ -2501,9 +2498,7 @@ struct ContentView: View {
             let hasObsidian = cardID
                 .flatMap { store.obsidianAppURL(cardID: $0) }
                 .map { NSWorkspace.shared.urlForApplication(toOpen: $0) != nil } ?? false
-            let eligible = cardID.map { id in
-                itemID == nil && store.member(id: id) != nil && !(store.card(id: id)?.snapshot.map { KanbanMarker.isBoard(markdown: $0.text) } ?? false)
-            } ?? false
+            let agentDisabledReason = cardID.flatMap { store.agentDisabledReason(cardID: $0, itemID: itemID) }
             leader = LeaderUIState(
                 origin: context.origin,
                 destinations: context.destinations,
@@ -2512,8 +2507,7 @@ struct ContentView: View {
                 hasObsidian: hasObsidian,
                 editDisabledReason: cardID.flatMap { store.leaderEditDisabledReason(cardID: $0, itemID: itemID) },
                 revealDisabledReason: cardID.flatMap { store.leaderRevealDisabledReason(cardID: $0) },
-                agentEligible: eligible,
-                agentDisabledReason: eligible ? cardID.flatMap { store.agentDisabledReason(cardID: $0, itemID: itemID) } : nil
+                agentDisabledReason: agentDisabledReason
             )
             store.announce("Commands. \(leader?.rows.map(\.label).joined(separator: ", ") ?? "").")
             if key == "start-A" { handleLeader("A") }
@@ -2789,13 +2783,13 @@ struct ContentView: View {
         }
     }
     func performLeaderAgent(_ state: LeaderUIState) {
-        guard case .workspace(let cardID, _, _) = state.origin, state.itemID == nil, leaderTargetValid(state) else {
+        guard let cardID = state.cardID, leaderTargetValid(state) else {
             closeLeader(restoreFocus: false)
             store.error = "Agent sessions are available only for workspace file cards."
             restoreBoardFocus()
             return
         }
-        if let reason = store.agentDisabledReason(cardID: cardID) {
+        if let reason = store.agentDisabledReason(cardID: cardID, itemID: state.itemID) {
             closeLeader(restoreFocus: false)
             store.error = reason
             restoreBoardFocus()
@@ -3542,7 +3536,6 @@ struct LeaderUIState {
     var hasObsidian = false
     var editDisabledReason: String?
     var revealDisabledReason: String?
-    var agentEligible = false
     var agentDisabledReason: String?
 
     var cardID: UUID? {
@@ -3578,7 +3571,6 @@ struct LeaderUIState {
         case .root:
             return Self.registry.nodes.compactMap { node in
                 if node.key == "k", boardTargets.isEmpty { return nil }
-                if (node.key == "A" || node.key == "j"), !agentEligible { return nil }
                 let disabledReason: String?
                 switch node.key {
                 case "e": disabledReason = editDisabledReason
@@ -3586,7 +3578,9 @@ struct LeaderUIState {
                 case "A": disabledReason = agentDisabledReason
                 default: disabledReason = nil
                 }
-                return LeaderRow(id: "root-\(node.key)", key: node.key, label: node.label, detail: nil, disabledReason: disabledReason, isBranch: node.children != nil)
+                let label = node.key == "A" && itemID != nil ? "Open agent session for board file" : node.label
+                let detail = node.key == "A" && itemID != nil ? "Edits the board's Markdown" : nil
+                return LeaderRow(id: "root-\(node.key)", key: node.key, label: label, detail: detail, disabledReason: disabledReason, isBranch: node.children != nil)
             }
         case .join:
             return [

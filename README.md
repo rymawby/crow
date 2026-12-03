@@ -27,19 +27,21 @@ Leader rows are context-filtered: a row appears only when the focused card can r
 ### Agent sessions and joins
 
 With a file card highlighted, `Space Shift+A` opens or resumes its in-Crow agent session; lowercase
-`Space a` still opens Apps. Close the session panel to keep a run working in the background. Use
-**New session** to start a fresh conversation and **History** to reopen an earlier one. The split
-panel pairs Crow's Markdown draft with the provider's real embedded terminal. Direct apply is the
-default; **Review changes** waits for Apply. Only explicit `⌘S` writes the selected Markdown file.
-Only that draft is editable; added references are read-only.
+`Space a` still opens Apps. On an opened Kanban board or board task, the session targets the owning
+board's Markdown file, and the row says so. Close the session panel to keep a run working in the
+background. Use **New session** to start a fresh conversation and **History** to reopen an earlier
+one. The split panel pairs Crow's Markdown draft with the provider's real embedded terminal. Direct
+apply is the default; **Review changes** waits for Apply. Only explicit `⌘S` writes the selected
+Markdown file. Only that draft is editable; added references are read-only.
 
 `Space j p` joins a prompt (`s` is **Write a spec**; custom prompts come from the folder in Crow
 Settings). `Space j f` joins a file as read-only context. Joined items are snapshots and persist in
-the workspace; remove one or clear the stack from the agent panel. A joined prompt is inserted into
-the provider's composer, where it remains editable and unsent until Return. A successful send
-consumes the inserted batch. `Space a t` keeps its existing payload/project choosers and prefixes the
-unsent T3 draft with joined prompts and file links; after macOS accepts the link, the included joins
-are consumed and **Restore joined prompts** is offered on that card until the next handoff.
+the workspace; remove one or clear the stack from the agent panel. Joins are available from an open
+board too and attach to the board file. A joined prompt is inserted into the provider's composer,
+where it remains editable and unsent until Return. A successful send consumes the inserted batch.
+`Space a t` keeps its existing payload/project choosers and prefixes the unsent T3 draft with joined
+prompts and file links; after macOS accepts the link, the included joins are consumed and a one-shot
+**Restore joined prompts** action is offered on that card.
 
 Providers: Codex and OpenCode are supported when their CLIs are installed. Crow runs them inside a
 generated outer `sandbox-exec` profile that denies reads of the original note and writes to the
