@@ -226,11 +226,27 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertTrue(state.begin(cardID: a))
         XCTAssertFalse(state.begin(cardID: a))
         XCTAssertTrue(state.begin(cardID: b))
-        XCTAssertEqual(state.activeCardIDs, [a, b])
+        XCTAssertTrue(state.isActive(cardID: a))
+        XCTAssertTrue(state.isActive(cardID: b))
         state.finish(cardID: a)
         XCTAssertTrue(state.begin(cardID: a))
         state.stopAll()
-        XCTAssertTrue(state.activeCardIDs.isEmpty)
+        XCTAssertTrue(state.activeTargetKeys.isEmpty)
+    }
+
+    func testTaskSessionsAndJoinsAreScopedToTheFocusedCard() {
+        var workspace = Workspace()
+        let boardID = UUID()
+        let fileSession = workspace.newAgentSession(cardID: boardID, provider: .codex, conversationID: "file")
+        let taskSession = workspace.newAgentSession(cardID: boardID, itemID: 7, provider: .codex, conversationID: "task")
+        XCTAssertEqual(workspace.agentSessions(cardID: boardID).map(\.id), [fileSession.id])
+        XCTAssertEqual(workspace.agentSessions(cardID: boardID, itemID: 7).map(\.id), [taskSession.id])
+        XCTAssertEqual(workspace.activeAgentSession(cardID: boardID, itemID: 7)?.id, taskSession.id)
+
+        workspace.addJoinPrompt(cardID: boardID, name: "File join", text: "file")
+        workspace.addJoinPrompt(cardID: boardID, itemID: 7, name: "Task join", text: "task")
+        XCTAssertEqual(workspace.joins(cardID: boardID).items.map(\.displayName), ["File join"])
+        XCTAssertEqual(workspace.joins(cardID: boardID, itemID: 7).items.map(\.displayName), ["Task join"])
     }
 
     func testNewSessionStartsInDirectApplyAndReviewIsSessionLocal() {

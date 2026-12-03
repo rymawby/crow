@@ -52,8 +52,9 @@ shared contract is shown unavailable rather than silently replaced.
 - The merge is line-hunk based. A very large response falls back to whole-document replacement only
   when the current draft is unchanged; otherwise it is surfaced as a conflict.
 
-An opened Obsidian Kanban board or board task resolves to the owning board Markdown file. The agent
-edits that whole file, and joined context attaches to it; the session does not invent a task-only
-write path. The Leader row is labelled as a board-file session in that context. Provider verification
+An opened Obsidian Kanban card resolves to the focused card. A card that is a wiki link to a note
+targets that note; a plain card gets a task-scoped session whose draft is only the card's Markdown,
+and explicit Save replaces only that card block in the board. Joined context uses the same focused
+target. Provider verification
 is recorded in [the agent-session feature spec](../specs/2026-12-02-leader-key-agent-sessions.md):
 Codex 0.172.0 and OpenCode 2.4.2 passed; Claude was unavailable because its CLI was not installed.

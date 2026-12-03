@@ -1,6 +1,6 @@
 # Feature: Leader Key agent sessions
 
-Status: implemented 3 December 2026; board-file targeting amended 3 December 2026. Codex and OpenCode
+Status: implemented 3 December 2026; focused-card targeting amended 3 December 2026. Codex and OpenCode
 meet the shared provider contract in a disposable fixture; Claude is unavailable because its CLI is
 not installed. T3 native draft creation and restore were verified at the model/link level but not by
 opening a new T3 draft in this pass; see Evidence.
@@ -22,10 +22,11 @@ into an in-Crow session or carry it into a separate T3 Code handoff.
 
 ## Scope and constraints
 
-- **Confirmed** — In-Crow agent editing targets Markdown file cards in the aggregate
-  workspace. **Amended 3 December 2026:** an opened Obsidian Kanban board, and a task
-  inside it, resolve to the owning board Markdown file; the agent edits that whole file.
-  This keeps the source-of-truth model instead of inventing a task-only edit path.
+- **Confirmed** — In-Crow agent editing targets the focused card, not merely the
+  containing board. **Amended 3 December 2026:** a board card that is a wiki link to a
+  Markdown file resolves to that file; a plain board card becomes a task-scoped session
+  whose draft is the card text and whose explicit Save writes only that card back into
+  the board. The same focused-card rule applies to edit, reveal, T3 and join actions.
 - **Confirmed** — Host interactive sessions inside Crow and support Codex,
   Claude and OpenCode. Open new sessions with the user's default provider
   selected and allow switching before sending. Show the provider's embedded
@@ -120,7 +121,9 @@ into an in-Crow session or carry it into a separate T3 Code handoff.
 | A prompt is already joined | The user selects it again | A second independent copy appears after the first and participates in composition. |
 | A card has several joins, including repeated entries | The user removes one entry or clears the stack | Removing one leaves the others in order. Clearing removes all entries. Neither action changes the source files. |
 | The composed T3 prompt exceeds 8,000 UTF-16 units | The user completes the choosers | Crow shows the limit and offers to return to payload selection. No link is opened and all joins remain. |
-| A whole-file workspace card represents an Obsidian Kanban board | The user opens Leader Key | The in-Crow agent command is shown and targets the board's Markdown file. On an opened board or board task it is labelled as a board-file session; Join is available in the same context. |
+| A whole-file workspace card represents an Obsidian Kanban board | The user opens Leader Key | The in-Crow agent command is shown. When a task is focused, the command targets that focused card, not the whole board. Join is available in the same context. |
+| An opened board task is `[[Other note]]` | The user runs edit, reveal, agent, T3, or join | The action targets `Other note`; the board file is not substituted. |
+| An opened board task is plain text | The user runs agent | The session draft is the focused card's Markdown, and explicit Save writes that card back into the board without changing other cards. Reveal is disabled because there is no linked file. |
 | The selected prompt folder changes on disk | The user reopens the Prompts menu | The menu reflects current files and retains the built-in prompt. |
 | Card A has an available T3 restore entry | Crow relaunches or card B hands off to T3 | Card A's restore entry is still available. A subsequent accepted handoff on card A supersedes it. |
 | A T3 restore contains prompts A and B, and the user has since joined C and D | The user restores the handoff | The stack reads A, B, C, D. The restore entry is consumed. |
@@ -341,16 +344,17 @@ Disposable fixtures were created under a temporary directory with an isolated wo
 
 ### Automated evidence
 
-`swift test` passed 154 tests with 0 failures. New tests cover join ordering, repeated joins,
+`swift test` passed 156 tests with 0 failures. New tests cover join ordering, repeated joins,
 snapshot persistence, file links, prompt-catalog ordering and paging, prefill ordering and
 empty/non-empty resume, batch consumption, T3 composition/limit/restore, eligibility, board-file
-leader rows, provider availability and resume arguments, per-card history, one-run-per-card
-concurrency, Direct/Review state, Direct apply, Undo state, disjoint manual edits and conflict
-preservation. `scripts/build-app.sh` produced `build/Crow.app`.
+leader rows, focused linked/plain card resolution, task-scoped drafts/sessions/joins, provider
+availability and resume arguments, per-card history, one-run-per-card concurrency, Direct/Review
+state, Direct apply, Undo state, disjoint manual edits and conflict preservation. `scripts/build-app.sh` produced `build/Crow.app`.
 
 The final split panel is `AgentSessionPanel.swift`; `CrowApp` routes `⌘S` to the presented agent draft,
-and the quit guard sees the manager through `store.agentManager`. The full suite and release build
-were rerun after that extraction. The native checks below were recorded on the same provider/runtime
+and the quit guard sees the manager through `store.agentManager`. Focused Kanban cards use the same
+session UI: a linked card targets its note, while a plain card keeps a task-scoped draft and save
+path. The full suite and release build were rerun after that extraction. The native checks below were recorded on the same provider/runtime
 code before the panel file was extracted; the panel itself is the same layout and controls.
 
 The new core tests are in
@@ -384,10 +388,10 @@ not opened.
   Review controls still visible. The narrow layout keeps the terminal and draft side by side with
   the terminal area scrollable.
 - On an opened Obsidian Kanban board, the Leader root showed **Join** with **Prompts** and
-  **Join file…**, and **Open agent session for board file**. Choosing the agent action opened the
-  embedded Codex terminal with the board's Markdown as the draft; no source write happened before
-  explicit Save. This used a temporary copy of the workspace state and the same read-only source
-  note; the original board was not written.
+  **Join file…**, and **Open agent session for card**. With a plain card focused, choosing the agent
+  action opened the embedded Codex terminal with only that card's Markdown as the draft, not the
+  whole board. No source write happened before explicit Save. This used a temporary copy of the
+  workspace state and the same read-only source note; the original board was not written.
 - The Codex TUI continues to print plugin-hook warnings from the user's Codex configuration; they are
   provider diagnostics, not Crow errors. They do not block edits or submission.
 

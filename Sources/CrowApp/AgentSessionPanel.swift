@@ -9,8 +9,8 @@ struct AgentSessionPanel: View {
 
     private var draft: Binding<String> {
         Binding(
-            get: { store.agentDrafts[runtime.cardID]?.text ?? "" },
-            set: { store.setAgentDraft(cardID: runtime.cardID, text: $0) }
+            get: { store.agentDrafts[runtime.target]?.text ?? "" },
+            set: { store.setAgentDraft(cardID: runtime.cardID, itemID: runtime.itemID, text: $0) }
         )
     }
 
@@ -36,7 +36,7 @@ struct AgentSessionPanel: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.card(id: runtime.cardID)?.projection?.title ?? "Agent session").font(.title3.bold())
+                Text(runtime.itemID.flatMap { store.agentTaskTitle(cardID: runtime.cardID, itemID: $0) } ?? store.card(id: runtime.cardID)?.projection?.title ?? "Agent session").font(.title3.bold())
                 Text("\(runtime.record.provider.title) · \(runtime.statusText)").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
             }
             Spacer()
@@ -62,7 +62,7 @@ struct AgentSessionPanel: View {
         Menu("New session") {
             ForEach(manager.availableProviders, id: \.provider) { capability in
                 Button(capability.provider.title) {
-                    manager.newSession(cardID: runtime.cardID, provider: capability.provider)
+                    manager.newSession(cardID: runtime.cardID, itemID: runtime.itemID, provider: capability.provider)
                 }
                 .disabled(runtime.runActive)
             }
@@ -71,7 +71,7 @@ struct AgentSessionPanel: View {
 
     private var historyMenu: some View {
         Menu("History") {
-            ForEach(manager.sessionHistory(cardID: runtime.cardID)) { session in
+            ForEach(manager.sessionHistory(cardID: runtime.cardID, itemID: runtime.itemID)) { session in
                 Button("\(session.provider.title) · \(session.updatedAt.formatted(date: .abbreviated, time: .shortened))\(session.id == runtime.recordID ? " · current" : "")") {
                     manager.resume(record: session)
                 }
@@ -82,14 +82,17 @@ struct AgentSessionPanel: View {
     private var joinedBar: some View {
         HStack(spacing: 6) {
             Text("Joined").font(.caption.bold())
-            if store.workspace.joins(cardID: runtime.cardID).items.isEmpty {
+            if store.workspace.joins(cardID: runtime.cardID, itemID: runtime.itemID).items.isEmpty {
                 Text("None").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
             }
-            ForEach(store.workspace.joins(cardID: runtime.cardID).items) { item in
+            ForEach(store.workspace.joins(cardID: runtime.cardID, itemID: runtime.itemID).items) { item in
                 joinChip(item)
             }
-            if !store.workspace.joins(cardID: runtime.cardID).items.isEmpty {
-                Button("Clear") { store.workspace.clearJoins(cardID: runtime.cardID); store.persist() }.font(.caption)
+            if !store.workspace.joins(cardID: runtime.cardID, itemID: runtime.itemID).items.isEmpty {
+                Button("Clear") { store.workspace.clearJoins(cardID: runtime.cardID, itemID: runtime.itemID); store.persist() }.font(.caption)
+            }
+            if store.workspace.t3Restore(cardID: runtime.cardID, itemID: runtime.itemID) != nil {
+                Button("Restore joined prompts") { store.t3RestoreJoinAlbum(cardID: runtime.cardID, itemID: runtime.itemID) }.font(.caption)
             }
             Spacer()
             Button("Add reference…") { manager.addReference(to: runtime) }.font(.caption)
@@ -104,7 +107,7 @@ struct AgentSessionPanel: View {
             Text(item.displayName).font(.caption)
             if item.isReadOnlyReference { Text("read-only").font(.caption2).foregroundColor(CrowTheme.Palette.secondary) }
             Button {
-                store.workspace.removeJoin(cardID: runtime.cardID, id: item.id)
+                store.workspace.removeJoin(cardID: runtime.cardID, itemID: runtime.itemID, id: item.id)
                 store.persist()
             } label: { Image(systemName: "xmark.circle.fill") }
             .buttonStyle(.plain)
@@ -129,10 +132,10 @@ struct AgentSessionPanel: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Crow Markdown draft").font(.headline)
-                if store.agentDrafts[runtime.cardID]?.dirty == true { Text("• Unsaved").foregroundColor(CrowTheme.Palette.amber) }
+                if store.agentDrafts[runtime.target]?.dirty == true { Text("• Unsaved").foregroundColor(CrowTheme.Palette.amber) }
                 Spacer()
-                if store.agentDrafts[runtime.cardID]?.undoText != nil {
-                    Button("Undo AI edit") { store.undoAgentDraft(cardID: runtime.cardID); runtime.statusText = "Undone" }
+                if store.agentDrafts[runtime.target]?.undoText != nil {
+                    Button("Undo AI edit") { store.undoAgentDraft(cardID: runtime.cardID, itemID: runtime.itemID); runtime.statusText = "Undone" }
                 }
                 Button("Save") { runtime.save() }.keyboardShortcut("s", modifiers: .command)
             }
@@ -145,10 +148,10 @@ struct AgentSessionPanel: View {
                 .background(Color.black.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.14)))
                 .frame(minWidth: 260, minHeight: 220)
-            if let conflict = store.agentDrafts[runtime.cardID]?.conflict {
+            if let conflict = store.agentDrafts[runtime.target]?.conflict {
                 HStack {
                     Text("The file changed on disk. Your draft is preserved.").font(.caption)
-                    Button("Reload disk version") { store.reloadAgentDiskVersion(cardID: runtime.cardID) }.font(.caption)
+                    Button("Reload disk version") { store.reloadAgentDiskVersion(cardID: runtime.cardID, itemID: runtime.itemID) }.font(.caption)
                 }.foregroundColor(CrowTheme.Palette.amber)
             }
             if let review = runtime.pendingReview { reviewPane(review) }

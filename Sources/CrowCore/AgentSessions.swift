@@ -156,6 +156,22 @@ public enum AgentProviderCatalog {
 
 // MARK: - Joined prompts and files
 
+/// Identifies the focused card an agent session belongs to. A whole workspace
+/// file uses `itemID == nil`; a Kanban card uses the board file plus its item.
+public struct AgentTarget: Hashable, Codable, Sendable {
+    public var cardID: UUID
+    public var itemID: Int?
+    public init(cardID: UUID, itemID: Int? = nil) {
+        self.cardID = cardID
+        self.itemID = itemID
+    }
+    public var key: String {
+        if let itemID { return "\(cardID.uuidString)#\(itemID)" }
+        return cardID.uuidString
+    }
+    public var isTask: Bool { itemID != nil }
+}
+
 public struct JoinedPrompt: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var name: String
@@ -431,6 +447,7 @@ public enum AgentSessionStatus: String, Codable, Sendable {
 public struct AgentSessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var cardID: UUID
+    public var boardItemID: Int?
     public var provider: AgentProviderID
     public var conversationID: String?
     public var createdAt: Date
@@ -442,6 +459,7 @@ public struct AgentSessionRecord: Codable, Identifiable, Equatable, Sendable {
     public init(
         id: UUID = UUID(),
         cardID: UUID,
+        boardItemID: Int? = nil,
         provider: AgentProviderID,
         conversationID: String?,
         createdAt: Date = Date(),
@@ -450,19 +468,22 @@ public struct AgentSessionRecord: Codable, Identifiable, Equatable, Sendable {
         status: AgentSessionStatus = .idle,
         editMode: AgentEditMode = .direct
     ) {
-        self.id = id; self.cardID = cardID; self.provider = provider
-        self.conversationID = conversationID
+        self.id = id; self.cardID = cardID; self.boardItemID = boardItemID
+        self.provider = provider; self.conversationID = conversationID
         self.createdAt = createdAt; self.updatedAt = updatedAt
         self.title = title; self.status = status; self.editMode = editMode
     }
 
+    public var target: AgentTarget { AgentTarget(cardID: cardID, itemID: boardItemID) }
+
     private enum CodingKeys: String, CodingKey {
-        case id, cardID, provider, conversationID, createdAt, updatedAt, title, status, editMode
+        case id, cardID, boardItemID, provider, conversationID, createdAt, updatedAt, title, status, editMode
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         cardID = try c.decode(UUID.self, forKey: .cardID)
+        boardItemID = try c.decodeIfPresent(Int.self, forKey: .boardItemID)
         provider = try c.decodeIfPresent(AgentProviderID.self, forKey: .provider) ?? .codex
         conversationID = try c.decodeIfPresent(String.self, forKey: .conversationID)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -482,16 +503,17 @@ public struct T3RestoreEntry: Codable, Equatable, Sendable {
 }
 
 public struct AgentRunRegistry: Equatable, Sendable {
-    private var active: [UUID] = []
+    private var active: [String] = []
     public init() {}
-    public var activeCardIDs: [UUID] { active }
-    public func isActive(cardID: UUID) -> Bool { active.contains(cardID) }
-    public mutating func begin(cardID: UUID) -> Bool {
-        guard !active.contains(cardID) else { return false }
-        active.append(cardID)
+    public var activeTargetKeys: [String] { active }
+    public func isActive(cardID: UUID, itemID: Int? = nil) -> Bool { active.contains(AgentTarget(cardID: cardID, itemID: itemID).key) }
+    public mutating func begin(cardID: UUID, itemID: Int? = nil) -> Bool {
+        let key = AgentTarget(cardID: cardID, itemID: itemID).key
+        guard !active.contains(key) else { return false }
+        active.append(key)
         return true
     }
-    public mutating func finish(cardID: UUID) { active.removeAll { $0 == cardID } }
+    public mutating func finish(cardID: UUID, itemID: Int? = nil) { active.removeAll { $0 == AgentTarget(cardID: cardID, itemID: itemID).key } }
     public mutating func stopAll() { active.removeAll() }
 }
 

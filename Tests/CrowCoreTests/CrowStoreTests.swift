@@ -54,8 +54,8 @@ final class CrowStoreTests: XCTestCase {
         XCTAssertEqual(read.links.map(\.key), ["1", "2"])
         let boardCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "board.md" }))
         let boardRead = try store.leaderRead(cardID: boardCard.id, expected: try XCTUnwrap(boardCard.snapshot?.revision), itemID: 1)
-        XCTAssertEqual(boardRead.fileLabel, "Owning board")
-        XCTAssertEqual(boardRead.links.first?.label, "Owning board")
+        XCTAssertEqual(boardRead.fileLabel, "Card")
+        XCTAssertFalse(boardRead.links.contains { $0.label == "Card" })
         XCTAssertTrue(boardRead.links.contains { $0.label == "Other" })
     }
     @MainActor func testOpenBoardRefsPersistAndResolveWorkspaceCard() async throws {

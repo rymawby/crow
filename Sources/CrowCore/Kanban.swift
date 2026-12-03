@@ -115,6 +115,40 @@ public enum KanbanEditor {
         return lines.map { $0.text + $0.ending }.joined()
     }
 
+    /// Replaces the complete task block, including indented detail lines, while
+    /// keeping the surrounding board text and line-ending convention intact.
+    public static func replaceTask(markdown: String, itemID: Int, text: String) throws -> String {
+        let board = KanbanBoard(markdown: markdown)
+        guard board.columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else { throw KanbanMoveError.invalidTarget }
+        var lines = KanbanText.split(markdown)
+        var end = itemID + 1
+        while end < lines.count {
+            let line = lines[end].text
+            if line.first?.isWhitespace == true && !line.trimmingCharacters(in: .whitespaces).isEmpty { end += 1; continue }
+            if line.trimmingCharacters(in: .whitespaces).isEmpty {
+                var next = end
+                while next < lines.count && lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { next += 1 }
+                if next < lines.count && lines[next].text.first?.isWhitespace == true && !lines[next].text.trimmingCharacters(in: .whitespaces).isEmpty { end = next; continue }
+            }
+            break
+        }
+        let preferred = lines[itemID].ending.isEmpty ? (lines.first(where: { !$0.ending.isEmpty })?.ending ?? "\n") : lines[itemID].ending
+        var replacement = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+        while replacement.last?.isEmpty == true { replacement.removeLast() }
+        guard var first = replacement.first else { throw KanbanMoveError.invalidTarget }
+        let trimmed = first.trimmingCharacters(in: .whitespaces)
+        if !trimmed.hasPrefix("- [ ]"), !trimmed.hasPrefix("- [x]"), !trimmed.hasPrefix("- [X]"), !trimmed.hasPrefix("-") {
+            first = String(lines[itemID].text.prefix(6)) + first
+            replacement[0] = first
+        }
+        let newLines = replacement.enumerated().map { index, value in
+            KanbanText.Line(text: value, ending: index == replacement.count - 1 ? (lines[end - 1].ending.isEmpty ? "" : preferred) : preferred)
+        }
+        lines.replaceSubrange(itemID..<end, with: newLines)
+        return lines.map { $0.text + $0.ending }.joined()
+    }
+
     public static func remove(markdown: String, itemID: Int) throws -> String {
         let board = KanbanBoard(markdown: markdown)
         guard board.columns.contains(where: { $0.cards.contains(where: { $0.id == itemID }) }) else { throw KanbanMoveError.invalidTarget }

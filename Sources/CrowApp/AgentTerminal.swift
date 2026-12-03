@@ -23,6 +23,7 @@ final class CrowAgentTerminalView: LocalProcessTerminalView {
 final class AgentTerminalRuntime: ObservableObject {
     let recordID: UUID
     let cardID: UUID
+    let itemID: Int?
     let provider: AgentProviderID
     let root: URL
     let workspace: URL
@@ -41,6 +42,8 @@ final class AgentTerminalRuntime: ObservableObject {
 
     weak var store: CrowStore?
     weak var manager: AgentSessionManager?
+
+    var target: AgentTarget { AgentTarget(cardID: cardID, itemID: itemID) }
 
     private var pollTimer: Timer?
     private var prefillTimer: Timer?
@@ -61,6 +64,7 @@ final class AgentTerminalRuntime: ObservableObject {
     init(record: AgentSessionRecord, store: CrowStore, manager: AgentSessionManager, joins: JoinStack) {
         self.recordID = record.id
         self.cardID = record.cardID
+        self.itemID = record.boardItemID
         self.provider = record.provider
         self.record = record
         self.store = store
@@ -95,7 +99,7 @@ final class AgentTerminalRuntime: ObservableObject {
     private func prepareStaging() {
         do {
             try FileManager.default.createDirectory(at: workspace.appendingPathComponent("references"), withIntermediateDirectories: true)
-            guard let store, let draft = store.agentDrafts[cardID] else { throw FileError.bookmarkUnavailable }
+            guard let store, let draft = store.agentDrafts[target] else { throw FileError.bookmarkUnavailable }
             try draft.text.write(to: workspace.appendingPathComponent("draft.md"), atomically: true, encoding: .utf8)
             try "# Crow agent session\n\nEdit only `draft.md`. Everything in `references/` is read-only context. Do not write outside this directory.\n"
                 .write(to: workspace.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
@@ -303,11 +307,11 @@ final class AgentTerminalRuntime: ObservableObject {
 
     private func submit() {
         guard let store, let manager else { return }
-        guard manager.beginRun(cardID: cardID) else {
+        guard manager.beginRun(cardID: cardID, itemID: itemID) else {
             store.error = "A run is already active for this card."
             return
         }
-        baselineAtSend = store.agentDrafts[cardID]?.text ?? ""
+        baselineAtSend = store.agentDrafts[target]?.text ?? ""
         mergeBase = baselineAtSend
         seenStaging = baselineAtSend
         lastChange = Date()
@@ -322,7 +326,7 @@ final class AgentTerminalRuntime: ObservableObject {
             startConversationDetection()
         }
         if !insertedBatch.isEmpty {
-            store.workspace.consumeJoins(cardID: cardID, ids: insertedBatch)
+            store.workspace.consumeJoins(cardID: cardID, itemID: itemID, ids: insertedBatch)
             insertedBatch = []
             store.persist()
         }
@@ -354,7 +358,7 @@ final class AgentTerminalRuntime: ObservableObject {
     }
 
     private func apply(proposed: String, store: CrowStore) {
-        guard var draft = store.agentDrafts[cardID] else { return }
+        guard var draft = store.agentDrafts[target] else { return }
         if record.editMode == .review {
             pendingReview = AgentReview(base: mergeBase, proposed: proposed, current: draft.text)
             conflicts = pendingReview?.conflicts ?? []
@@ -363,8 +367,8 @@ final class AgentTerminalRuntime: ObservableObject {
         }
         let result = AgentEditMerger.merge(base: mergeBase, proposed: proposed, current: draft.text)
         if result.appliedCount > 0 {
-            store.applyAgentDraft(cardID: cardID, text: result.text)
-            draft = store.agentDrafts[cardID] ?? draft
+            store.applyAgentDraft(cardID: cardID, itemID: itemID, text: result.text)
+            draft = store.agentDrafts[target] ?? draft
         }
         conflicts = result.conflicts
         mergeBase = proposed
@@ -376,8 +380,9 @@ final class AgentTerminalRuntime: ObservableObject {
 
     func applyReview() {
         guard let review = pendingReview, let store else { return }
-        store.applyAgentDraft(cardID: cardID, text: review.result.text)
-        conflicts = review.conflicts
+        let result = review.resolvedResult(current: store.agentDrafts[target]?.text ?? "")
+        store.applyAgentDraft(cardID: cardID, itemID: itemID, text: result.text)
+        conflicts = result.conflicts
         mergeBase = review.proposed
         pendingReview = nil
         statusText = review.conflicts.isEmpty ? "Applied to Crow draft" : "Conflict — review"
@@ -391,13 +396,13 @@ final class AgentTerminalRuntime: ObservableObject {
 
     func undoAgentEdit() {
         guard let store else { return }
-        store.undoAgentDraft(cardID: cardID)
+        store.undoAgentDraft(cardID: cardID, itemID: itemID)
     }
 
     @discardableResult
     func save() -> Bool {
         guard let store else { return false }
-        if store.saveAgentDraft(cardID: cardID) {
+        if store.saveAgentDraft(cardID: cardID, itemID: itemID) {
             statusText = "Saved"
             return true
         }
@@ -412,7 +417,7 @@ final class AgentTerminalRuntime: ObservableObject {
         store?.workspace.updateAgentSession(record)
         store?.persist()
         if statusText == "Working…" || statusText == "" { statusText = message }
-        manager?.finishRun(cardID: cardID)
+        manager?.finishRun(cardID: cardID, itemID: itemID)
     }
 
     func processEnded(_ exitCode: Int32?) {
@@ -429,7 +434,7 @@ final class AgentTerminalRuntime: ObservableObject {
             record.status = .interrupted
             store?.workspace.updateAgentSession(record)
             store?.persist()
-            manager?.finishRun(cardID: cardID)
+            manager?.finishRun(cardID: cardID, itemID: itemID)
         }
         statusText = "Stopped"
     }
@@ -532,8 +537,11 @@ final class AgentSessionManager: ObservableObject {
     }
 
     var availableProviders: [AgentProviderCapability] { capabilities.filter(\.isAvailable) }
-    var runningCount: Int { runs.activeCardIDs.count }
-    var hasActiveRuns: Bool { !runs.activeCardIDs.isEmpty }
+    var runningCount: Int { runs.activeTargetKeys.count }
+    var hasActiveRuns: Bool { !runs.activeTargetKeys.isEmpty }
+    func isRunning(cardID: UUID) -> Bool {
+        runtimes.values.contains { $0.cardID == cardID && $0.runActive }
+    }
 
     func refresh() { revision += 1 }
 
@@ -543,16 +551,16 @@ final class AgentSessionManager: ObservableObject {
         return support.appendingPathComponent(recordID.uuidString).appendingPathComponent("workspace")
     }
 
-    func runtime(cardID: UUID) -> AgentTerminalRuntime? {
+    func runtime(cardID: UUID, itemID: Int? = nil) -> AgentTerminalRuntime? {
         guard let store else { return nil }
-        guard let record = store.workspace.activeAgentSession(cardID: cardID) else { return nil }
+        guard let record = store.workspace.activeAgentSession(cardID: cardID, itemID: itemID) else { return nil }
         return runtimes[record.id]
     }
 
     func runtime(sessionID: UUID) -> AgentTerminalRuntime? { runtimes[sessionID] }
 
     @discardableResult
-    func openSession(cardID: UUID, provider: AgentProviderID? = nil) -> AgentTerminalRuntime? {
+    func openSession(cardID: UUID, itemID: Int? = nil, provider: AgentProviderID? = nil) -> AgentTerminalRuntime? {
         guard let store else { return nil }
         if let reason = store.agentDisabledReason(cardID: cardID) {
             store.error = reason
@@ -565,16 +573,18 @@ final class AgentSessionManager: ObservableObject {
             return nil
         }
         let record: AgentSessionRecord
-        if let active = store.workspace.activeAgentSession(cardID: cardID) {
+        if let active = store.workspace.activeAgentSession(cardID: cardID, itemID: itemID) {
             record = active
-        } else if let existing = store.workspace.agentSessions(cardID: cardID).first {
+        } else if let existing = store.workspace.agentSessions(cardID: cardID, itemID: itemID).first {
             record = existing
-            store.workspace.setActiveAgentSession(cardID: cardID, id: existing.id)
+            store.workspace.setActiveAgentSession(cardID: cardID, itemID: itemID, id: existing.id)
         } else {
             record = store.workspace.newAgentSession(
                 cardID: cardID,
+                itemID: itemID,
                 provider: selected,
-                conversationID: selected == .opencode ? "ses_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() : nil
+                conversationID: selected == .opencode ? "ses_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() : nil,
+                title: itemID.flatMap { store.agentTaskTitle(cardID: cardID, itemID: $0) } ?? "Agent session"
             )
         }
         if let recordCapability = capabilities.first(where: { $0.provider == record.provider }), !recordCapability.isAvailable {
@@ -592,17 +602,17 @@ final class AgentSessionManager: ObservableObject {
             }
         }
         if let runtime = runtimes[record.id] {
-            runtime.updateJoins(store.workspace.joins(cardID: cardID))
+            runtime.updateJoins(store.workspace.joins(cardID: cardID, itemID: itemID))
             presentedSessionID = record.id
             return runtime
         }
-        guard store.beginAgentDraft(cardID: cardID) else {
+        guard store.beginAgentDraft(cardID: cardID, itemID: itemID) else {
             store.error = "The card could not be prepared for an agent session."
             return nil
         }
         var adjusted = resumedRecord
         if adjusted.conversationID == nil { adjusted.provider = selected }
-        let runtime = AgentTerminalRuntime(record: adjusted, store: store, manager: self, joins: store.workspace.joins(cardID: cardID))
+        let runtime = AgentTerminalRuntime(record: adjusted, store: store, manager: self, joins: store.workspace.joins(cardID: cardID, itemID: itemID))
         runtimes[record.id] = runtime
         store.workspace.updateAgentSession(adjusted)
         store.persist()
@@ -613,9 +623,9 @@ final class AgentSessionManager: ObservableObject {
     }
 
     @discardableResult
-    func newSession(cardID: UUID, provider: AgentProviderID) -> AgentTerminalRuntime? {
+    func newSession(cardID: UUID, itemID: Int? = nil, provider: AgentProviderID) -> AgentTerminalRuntime? {
         guard let store else { return nil }
-        guard !runs.isActive(cardID: cardID) else {
+        guard !runs.isActive(cardID: cardID, itemID: itemID) else {
             store.error = "Stop the active run before starting a new conversation on this card."
             return nil
         }
@@ -623,11 +633,11 @@ final class AgentSessionManager: ObservableObject {
             store.error = capabilities.first(where: { $0.provider == provider })?.unavailableReason ?? "That provider is unavailable."
             return nil
         }
-        guard store.beginAgentDraft(cardID: cardID) else { return nil }
+        guard store.beginAgentDraft(cardID: cardID, itemID: itemID) else { return nil }
         let conversation = provider == .opencode ? "ses_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() : nil
         let record = store.workspace.newAgentSession(cardID: cardID, provider: provider, conversationID: conversation)
         store.persist()
-        let runtime = AgentTerminalRuntime(record: record, store: store, manager: self, joins: store.workspace.joins(cardID: cardID))
+        let runtime = AgentTerminalRuntime(record: record, store: store, manager: self, joins: store.workspace.joins(cardID: cardID, itemID: itemID))
         runtimes[record.id] = runtime
         presentedSessionID = record.id
         runtime.start()
@@ -638,7 +648,7 @@ final class AgentSessionManager: ObservableObject {
     @discardableResult
     func resume(record: AgentSessionRecord) -> AgentTerminalRuntime? {
         guard let store else { return nil }
-        guard !runs.isActive(cardID: record.cardID) else {
+        guard !runs.isActive(cardID: record.cardID, itemID: record.boardItemID) else {
             store.error = "Stop the active run before reopening another conversation on this card."
             return nil
         }
@@ -647,16 +657,16 @@ final class AgentSessionManager: ObservableObject {
             return nil
         }
         if let runtime = runtimes[record.id] {
-            runtime.updateJoins(store.workspace.joins(cardID: record.cardID))
-            store.workspace.setActiveAgentSession(cardID: record.cardID, id: record.id)
+            runtime.updateJoins(store.workspace.joins(cardID: record.cardID, itemID: record.boardItemID))
+            store.workspace.setActiveAgentSession(cardID: record.cardID, itemID: record.boardItemID, id: record.id)
             store.persist()
             presentedSessionID = record.id
             return runtime
         }
-        guard store.beginAgentDraft(cardID: record.cardID) else { return nil }
-        let runtime = AgentTerminalRuntime(record: record, store: store, manager: self, joins: store.workspace.joins(cardID: record.cardID))
+        guard store.beginAgentDraft(cardID: record.cardID, itemID: record.boardItemID) else { return nil }
+        let runtime = AgentTerminalRuntime(record: record, store: store, manager: self, joins: store.workspace.joins(cardID: record.cardID, itemID: record.boardItemID))
         runtimes[record.id] = runtime
-        store.workspace.setActiveAgentSession(cardID: record.cardID, id: record.id)
+        store.workspace.setActiveAgentSession(cardID: record.cardID, itemID: record.boardItemID, id: record.id)
         store.persist()
         presentedSessionID = record.id
         runtime.start()
@@ -688,7 +698,7 @@ final class AgentSessionManager: ObservableObject {
         record.conversationID = provider == .opencode ? "ses_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() : nil
         store?.workspace.updateAgentSession(record)
         store?.persist()
-        let replacement = AgentTerminalRuntime(record: record, store: store!, manager: self, joins: store?.workspace.joins(cardID: record.cardID) ?? JoinStack())
+        let replacement = AgentTerminalRuntime(record: record, store: store!, manager: self, joins: store?.workspace.joins(cardID: record.cardID, itemID: record.boardItemID) ?? JoinStack())
         runtimes[record.id] = replacement
         presentedSessionID = record.id
         replacement.start()
@@ -712,14 +722,14 @@ final class AgentSessionManager: ObservableObject {
         refresh()
     }
 
-    func beginRun(cardID: UUID) -> Bool {
-        let began = runs.begin(cardID: cardID)
+    func beginRun(cardID: UUID, itemID: Int? = nil) -> Bool {
+        let began = runs.begin(cardID: cardID, itemID: itemID)
         if began { refresh() }
         return began
     }
 
-    func finishRun(cardID: UUID) {
-        runs.finish(cardID: cardID)
+    func finishRun(cardID: UUID, itemID: Int? = nil) {
+        runs.finish(cardID: cardID, itemID: itemID)
         refresh()
     }
 
@@ -730,20 +740,19 @@ final class AgentSessionManager: ObservableObject {
     }
 
     func removeCard(_ cardID: UUID) {
-        if let id = store?.workspace.activeAgentSession(cardID: cardID)?.id, let runtime = runtimes[id] {
-            runtime.stop()
-            runtimes.removeValue(forKey: id)
-        }
-        if let runtime = runtime(cardID: cardID) {
+        let targets = runtimes.values.filter { $0.cardID == cardID }
+        for runtime in targets {
             runtime.stop()
             runtimes.removeValue(forKey: runtime.recordID)
         }
+        for itemID in Set(targets.compactMap(\.itemID)) { runs.finish(cardID: cardID, itemID: itemID) }
         runs.finish(cardID: cardID)
-        if presentedSessionID == nil { refresh() }
+        if let presentedSessionID, !runtimes.keys.contains(presentedSessionID) { self.presentedSessionID = nil }
+        refresh()
     }
 
-    func sessionHistory(cardID: UUID) -> [AgentSessionRecord] {
-        store?.workspace.agentSessions(cardID: cardID) ?? []
+    func sessionHistory(cardID: UUID, itemID: Int? = nil) -> [AgentSessionRecord] {
+        store?.workspace.agentSessions(cardID: cardID, itemID: itemID) ?? []
     }
 
     func setEditMode(_ mode: AgentEditMode, runtime: AgentTerminalRuntime) {
