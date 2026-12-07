@@ -24,6 +24,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleVersion</key><string>1</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>CFBundleURLTypes</key><array>
+<dict><key>CFBundleTypeRole</key><string>Viewer</string><key>CFBundleURLName</key><string>Crow capture</string><key>CFBundleURLSchemes</key><array><string>crow</string></array></dict>
+<dict><key>CFBundleTypeRole</key><string>Viewer</string><key>CFBundleURLName</key><string>Linkage reference</string><key>CFBundleURLSchemes</key><array><string>linkage</string></array></dict>
+</array>
 </dict></plist>
 PLIST
 codesign --force --deep --sign - "$app"

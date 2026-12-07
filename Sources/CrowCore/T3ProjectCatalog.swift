@@ -5,17 +5,24 @@ import Foundation
 /// Crow cannot enumerate T3 Code projects through a supported public API. The
 /// owner registers the projects they want in a small JSON file and points
 /// `CROW_T3_PROJECTS_PATH` at it (or keeps it at the default location below).
-/// A project needs a `owner/name` repository identity because that is the only
-/// project selector T3 Code's prompt links accept.
+/// A `repository` (`owner/name`) enables the manual draft link; `path` or a
+/// real T3 project `id` enables the supported `t3 thread start` CLI used by
+/// automation. `provider` and `model` are optional defaults.
 public enum T3ProjectCatalog {
     public struct Entry: Codable, Equatable {
         public var id: String?
         public var title: String
         public var repository: String?
-        public init(id: String? = nil, title: String, repository: String?) {
+        public var path: String?
+        public var provider: String?
+        public var model: String?
+        public init(id: String? = nil, title: String, repository: String?, path: String? = nil, provider: String? = nil, model: String? = nil) {
             self.id = id
             self.title = title
             self.repository = repository
+            self.path = path
+            self.provider = provider
+            self.model = model
         }
     }
 
@@ -37,7 +44,7 @@ public enum T3ProjectCatalog {
     public static func decode(_ data: Data) -> [T3Project]? {
         guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return nil }
         return entries.enumerated().map { index, entry in
-            T3Project(id: entry.id ?? "project-\(index)", title: entry.title, repository: entry.repository)
+            T3Project(id: entry.id ?? "project-\(index)", title: entry.title, repository: entry.repository, path: entry.path, provider: entry.provider, model: entry.model)
         }
     }
 }

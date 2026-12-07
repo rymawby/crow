@@ -12,6 +12,18 @@ targets:
   CrowMac:
     type: application
     platform: macOS
+    info:
+      path: Crow-Info.plist
+      properties:
+        CFBundleDisplayName: Crow
+        LSMinimumSystemVersion: '13.0'
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Viewer
+            CFBundleURLName: Crow capture
+            CFBundleURLSchemes: [crow]
+          - CFBundleTypeRole: Viewer
+            CFBundleURLName: Linkage reference
+            CFBundleURLSchemes: [linkage]
     sources:
       - path: Sources/CrowApp
         excludes: [Resources]

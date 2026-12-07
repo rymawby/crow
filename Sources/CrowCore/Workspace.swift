@@ -133,8 +133,22 @@ public struct Workspace: Codable, Sendable {
     public var promptFolderBookmark: Data?
     public var captureFolderPath: String?
     public var captureFolderBookmark: Data?
+    public var inboxItems: [InboxItem] = []
+    public var inboxRequests: [String: InboxRequestRecord] = [:]
+    public var linkageEntries: [LinkageEntry] = []
+    public var linkageActionHotkey: LinkageHotkey?
+    public var linkageHistoryHotkey: LinkageHotkey?
+    public var linkageLaunchAtLogin: Bool?
+    /// Acknowledged plaintext automation configuration. External edits become
+    /// pending until their exact revision is acknowledged.
+    public var automationRulesText: String?
+    public var automationRulesRevision: String?
+    public var automationScriptFolderPath: String?
+    public var automationScriptFolderBookmark: Data?
+    public var automationScriptRevisions: [String: String] = [:]
+    public var automationRuns: [AutomationRun] = []
     public init() {}
-    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, recentBoards, standaloneViews, openBoards, currentBoardPath, openBoardsInitialized, joinsByCard, agentSessionsByCard, activeAgentSessionByCard, t3RestoresByCard, defaultAgentProvider, promptFolderPath, promptFolderBookmark, captureFolderPath, captureFolderBookmark }
+    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, recentBoards, standaloneViews, openBoards, currentBoardPath, openBoardsInitialized, joinsByCard, agentSessionsByCard, activeAgentSessionByCard, t3RestoresByCard, defaultAgentProvider, promptFolderPath, promptFolderBookmark, captureFolderPath, captureFolderBookmark, inboxItems, inboxRequests, linkageEntries, linkageActionHotkey, linkageHistoryHotkey, linkageLaunchAtLogin, automationRulesText, automationRulesRevision, automationScriptFolderPath, automationScriptFolderBookmark, automationScriptRevisions, automationRuns }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = try c.decodeIfPresent([Membership].self, forKey: .files) ?? []
@@ -162,10 +176,23 @@ public struct Workspace: Codable, Sendable {
         promptFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .promptFolderBookmark)
         captureFolderPath = try c.decodeIfPresent(String.self, forKey: .captureFolderPath)
         captureFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .captureFolderBookmark)
+        inboxItems = try c.decodeIfPresent([InboxItem].self, forKey: .inboxItems) ?? []
+        inboxRequests = try c.decodeIfPresent([String: InboxRequestRecord].self, forKey: .inboxRequests) ?? [:]
+        linkageEntries = try c.decodeIfPresent([LinkageEntry].self, forKey: .linkageEntries) ?? []
+        linkageActionHotkey = try c.decodeIfPresent(LinkageHotkey.self, forKey: .linkageActionHotkey)
+        linkageHistoryHotkey = try c.decodeIfPresent(LinkageHotkey.self, forKey: .linkageHistoryHotkey)
+        linkageLaunchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .linkageLaunchAtLogin)
+        automationRulesText = try c.decodeIfPresent(String.self, forKey: .automationRulesText)
+        automationRulesRevision = try c.decodeIfPresent(String.self, forKey: .automationRulesRevision)
+        automationScriptFolderPath = try c.decodeIfPresent(String.self, forKey: .automationScriptFolderPath)
+        automationScriptFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .automationScriptFolderBookmark)
+        automationScriptRevisions = try c.decodeIfPresent([String: String].self, forKey: .automationScriptRevisions) ?? [:]
+        automationRuns = try c.decodeIfPresent([AutomationRun].self, forKey: .automationRuns) ?? []
         guard Set(files.map(\.id)).count == files.count,
               Set(filters.map(\.id)).count == filters.count,
               Set(recentBoards.map(\.id)).count == recentBoards.count,
-              Set(standaloneViews.map(\.id)).count == standaloneViews.count else {            throw DecodingError.dataCorruptedError(forKey: .files, in: c, debugDescription: "Workspace contains duplicate identifiers.")
+              Set(standaloneViews.map(\.id)).count == standaloneViews.count,
+              Set(inboxItems.map(\.id)).count == inboxItems.count else {            throw DecodingError.dataCorruptedError(forKey: .files, in: c, debugDescription: "Workspace contains duplicate identifiers.")
         }
     }
     /// Records a successfully opened board, deduplicating by resolved path and

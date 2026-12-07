@@ -47,10 +47,18 @@ public struct T3Project: Equatable, Identifiable, Sendable {
     public let title: String
     /// `owner/name` used by T3 Code's prompt-link project matching.
     public let repository: String?
-    public init(id: String, title: String, repository: String?) {
+    /// Optional T3 project id or a path inside the project, used by the
+    /// supported `t3 thread start` CLI.
+    public let path: String?
+    public let provider: String?
+    public let model: String?
+    public init(id: String, title: String, repository: String?, path: String? = nil, provider: String? = nil, model: String? = nil) {
         self.id = id
         self.title = title
         self.repository = repository
+        self.path = path
+        self.provider = provider
+        self.model = model
     }
 }
 

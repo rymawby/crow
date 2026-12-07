@@ -98,6 +98,11 @@ struct NewCardRequest: Identifiable {
     @Published var showingMove = false
     @Published var fixtureLocks: [FileLock] = []
     @Published var lockProviderError: String?
+    @Published var pendingCapture: PendingCapture?
+    @Published var automationPendingChanges: [AutomationPendingChange] = []
+    @Published var automationNotice: String?
+    var deferredCaptureURLs: [URL] = []
+    var automationTrackingTask: Task<Void, Never>?
     private let lockProvider: any LockProvider
     private let readFile: @Sendable (URL) throws -> FileSnapshot
     let t3Projects: [T3Project]
@@ -110,7 +115,7 @@ struct NewCardRequest: Identifiable {
     private var readsPaused = false
     private var pendingLocks: [FileLock]?
     weak var agentManager: AgentSessionManager?
-    private let storage: URL
+    let storage: URL
     init(storage override: URL? = nil, lockProvider suppliedProvider: (any LockProvider)? = nil, readFile: @escaping @Sendable (URL) throws -> FileSnapshot = { try FileRepository.read($0) }) {
         self.readFile = readFile
         self.t3Projects = T3ProjectCatalog.load()
@@ -124,7 +129,7 @@ struct NewCardRequest: Identifiable {
             do {
                 let saved = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: storage))
                 workspace = saved
-                if ["All work", "Backlog", "Triage", "Work"].contains(saved.activeView) || saved.filters.contains(where: { $0.id.uuidString == saved.activeView }) { view = saved.activeView }
+                if ["All work", "Backlog", "Triage", "Work", "Inbox"].contains(saved.activeView) || saved.filters.contains(where: { $0.id.uuidString == saved.activeView }) { view = saved.activeView }
             } catch { workspaceError = error.localizedDescription }
         }
         memberships = Dictionary(uniqueKeysWithValues: workspace.files.map { ($0.id, $0) })
@@ -145,7 +150,7 @@ struct NewCardRequest: Identifiable {
         do {
             let loaded = try JSONDecoder().decode(Workspace.self, from: Data(contentsOf: storage))
             workspace = loaded; workspaceError = nil
-            view = ["All work", "Backlog", "Triage", "Work"].contains(loaded.activeView) || loaded.filters.contains(where: { $0.id.uuidString == loaded.activeView }) ? loaded.activeView : "All work"
+            view = ["All work", "Backlog", "Triage", "Work", "Inbox"].contains(loaded.activeView) || loaded.filters.contains(where: { $0.id.uuidString == loaded.activeView }) ? loaded.activeView : "All work"
             refresh()
         } catch { workspaceError = error.localizedDescription }
     }
@@ -616,7 +621,7 @@ struct NewCardRequest: Identifiable {
             && FileManager.default.isWritableFile(atPath: url.path)
     }
 
-    private func creationRoot(for card: Card) -> URL? {
+    func creationRoot(for card: Card) -> URL? {
         if let vault = enclosingObsidianVault(for: card.url) { return vault }
         let source = card.url.resolvingSymlinksInPath().standardizedFileURL.path
         if let connected = workspace.vaults.compactMap({ vault -> URL? in
@@ -626,7 +631,7 @@ struct NewCardRequest: Identifiable {
         return captureFolderURL()
     }
 
-    private func refreshLocksForWrite() throws {
+    func refreshLocksForWrite() throws {
         do {
             let locks = try lockProvider.locks()
             lockProviderError = nil
@@ -653,7 +658,7 @@ struct NewCardRequest: Identifiable {
         return try FileRepository.save(text, to: target, expected: expected)
     }
 
-    private func createNoteIfNeeded(_ url: URL, text: String, root: URL) throws -> Bool {
+    func createNoteIfNeeded(_ url: URL, text: String, root: URL) throws -> Bool {
         let access = root.startAccessingSecurityScopedResource()
         defer { if access { root.stopAccessingSecurityScopedResource() } }
         return try FileRepository.create(text: text, at: url)
@@ -671,7 +676,7 @@ struct NewCardRequest: Identifiable {
         vaultURLs.append(standardized)
     }
 
-    private func createUniqueNote(base: String, in directory: URL, text: String) throws -> URL {
+    func createUniqueNote(base: String, in directory: URL, text: String) throws -> URL {
         for _ in 0..<100 {
             let name = CardNaming.availableName(base, in: directory)
             let url = directory.appendingPathComponent(name + ".md")
@@ -680,7 +685,7 @@ struct NewCardRequest: Identifiable {
         throw CardCreationError.rejected("A free file name could not be found in that folder.")
     }
 
-    private func registerWorkspaceNote(_ noteURL: URL, status: Workflow) throws -> CardCreationOutcome {
+    func registerWorkspaceNote(_ noteURL: URL, status: Workflow) throws -> CardCreationOutcome {
         let standardized = noteURL.resolvingSymlinksInPath().standardizedFileURL
         registerCreatedNoteInCandidates(standardized)
         if let existing = workspace.files.first(where: { url(for: $0).resolvingSymlinksInPath().standardizedFileURL == standardized }),
@@ -710,7 +715,7 @@ struct NewCardRequest: Identifiable {
         }
     }
 
-    private func hiddenOnBoard(cardID: UUID, item: KanbanBoard.Item) -> Bool {
+    func hiddenOnBoard(cardID: UUID, item: KanbanBoard.Item) -> Bool {
         guard let card = card(id: cardID) else { return false }
         let filter = boardFilter(for: card.url).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !filter.isEmpty else { return false }
@@ -940,6 +945,7 @@ struct NewCardRequest: Identifiable {
     }
 
     func visible(_ card: Card) -> Bool {
+        if view == "Inbox" { return false }
         if let filter = workspace.filters.first(where: { $0.id.uuidString == view }) { return filter.matches(projection: card.projection, filename: card.url.lastPathComponent, status: status(card), isLocked: lock(for: card) != nil, isAvailable: card.snapshot != nil) && (search.isEmpty || matches(card, search)) }
         if let status = Workflow(rawValue: view.lowercased()), self.status(card) != status { return false }
         return search.isEmpty || matches(card, search)
@@ -947,7 +953,13 @@ struct NewCardRequest: Identifiable {
     func matches(_ card: Card, _ text: String) -> Bool { text.isEmpty || "\(card.projection?.title ?? card.url.lastPathComponent) \(card.projection?.preview ?? "")".localizedCaseInsensitiveContains(text) }
     func move(_ id: UUID, to status: Workflow?) {
         guard memberships[id] != nil else { return }
+        guard !hasActiveAutomation(cardID: id) else {
+            error = "This card has an automation task in progress. Mark it complete before moving the card."
+            return
+        }
+        let old = memberships[id]?.override ?? cards.first(where: { $0.id == id })?.projection?.workflow ?? .triage
         workspace.place(id, in: status); reconcileSelection(); persist(); refresh()
+        if let status { dispatchWorkspaceMoveAutomation(cardID: id, from: old, to: status) }
     }
     struct LeaderRead {
         let text: String
@@ -990,7 +1002,7 @@ struct NewCardRequest: Identifiable {
 
     /// Load a vault-linked note on demand so a Kanban card that is only
     /// `[[File]]` resolves to that file without waiting for the vault task.
-    private func loadFocusedLinkedCard(url: URL) -> Card? {
+    func loadFocusedLinkedCard(url: URL) -> Card? {
         let url = url.standardizedFileURL
         if let existing = linkedCards[url] { return existing }
         guard let vault = workspace.vaults.filter({
@@ -1355,6 +1367,8 @@ struct NewCardRequest: Identifiable {
     }
     @discardableResult func moveWorkspaceCard(_ id: UUID, to destination: Workflow) -> Bool {
         guard workspaceError == nil, selected == id, let card = cards.first(where: { $0.id == id }), visible(card), status(card) != destination else { return false }
+        guard !hasActiveAutomation(cardID: id) else { error = "This card has an automation task in progress. Mark it complete before moving the card."; return false }
+        let old = status(card)
         let first = cards.first(where: { status($0) == destination && $0.id != id })?.id
         workspace.placeAtTop(id, in: destination, before: first)
         let order = Dictionary(uniqueKeysWithValues: workspace.files.enumerated().map { ($0.element.id, $0.offset) })
@@ -1362,11 +1376,16 @@ struct NewCardRequest: Identifiable {
         reconcileSelection()
         if selected == id { navigationRequest += 1 } else { announce("Moved to \(destination.label).") }
         persist()
+        dispatchWorkspaceMoveAutomation(cardID: id, from: old, to: destination)
         return true
     }
     @discardableResult func moveKanbanItem(boardID: UUID, itemID: Int, destinationID: Int, expected: Data, vertical: Int = 0) -> Bool {
         guard !editing, let source = card(id: boardID), let snapshot = source.snapshot,
               snapshot.revision == expected, let member = member(id: boardID) else { error = "The board changed. Reload it before moving a card."; refresh(); return false }
+        guard !hasActiveAutomation(cardID: boardID, itemID: itemID) else { error = "This card has an automation task in progress. Mark it complete before moving the card."; return false }
+        let sourceBoard = KanbanBoard(markdown: snapshot.text)
+        let oldColumn = sourceBoard.columns.first { $0.cards.contains(where: { $0.id == itemID }) }
+        let boardPath = source.url.resolvingSymlinksInPath().standardizedFileURL.path
         do {
             let locks = try lockProvider.locks()
             lockProviderError = nil
@@ -1380,6 +1399,10 @@ struct NewCardRequest: Identifiable {
             let saved = try FileRepository.save(updated, to: target, expected: expected)
             updateSnapshot(saved, for: source)
             refresh()
+            let afterBoard = card(id: boardID)?.snapshot.map { KanbanBoard(markdown: $0.text) }
+            let movedColumn = afterBoard?.columns.first { $0.cards.contains(where: { $0.id == itemID }) }
+            if let oldColumn { dispatchDestinationAutomation(cardID: boardID, itemID: itemID, columnID: "board:\(boardPath)#\(oldColumn.id)", columnName: oldColumn.title, kind: .removed) }
+            if let movedColumn { dispatchDestinationAutomation(cardID: boardID, itemID: itemID, columnID: "board:\(boardPath)#\(movedColumn.id)", columnName: movedColumn.title, kind: .added) }
             return true
         } catch FileError.changed {
             error = "The board changed on disk. The card was not moved; Crow will reload it."
@@ -1456,7 +1479,9 @@ struct NewCardRequest: Identifiable {
     }
     @discardableResult func moveWorkspaceSelection(_ direction: String) -> Bool {
         guard let id = selected, let card = cards.first(where: { $0.id == id }), workspaceError == nil else { return false }
+        guard !hasActiveAutomation(cardID: id) else { error = "This card has an automation task in progress. Mark it complete before moving the card."; return false }
         let current = status(card)
+        var newStatus: Workflow?
         if direction == "moveUp" || direction == "moveDown" {
             let visible = cards.filter { status($0) == current && self.visible($0) }
             guard let row = visible.firstIndex(where: { $0.id == id }) else { return false }
@@ -1471,12 +1496,15 @@ struct NewCardRequest: Identifiable {
             let target = statuses[targetIndex]
             let first = cards.first(where: { status($0) == target && $0.id != id })?.id
             workspace.placeAtTop(id, in: target, before: first)
+            newStatus = target
             if Workflow(rawValue: view.lowercased()) != nil { view = target.label; workspace.activeView = view }
         }
         let order = Dictionary(uniqueKeysWithValues: workspace.files.enumerated().map { ($0.element.id, $0.offset) })
         cards.sort { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
         if let moved = cards.first(where: { $0.id == id }), !visible(moved) { search = ""; view = "All work"; workspace.activeView = view }
-        selected = id; persist(); return true
+        selected = id; persist()
+        if let newStatus { dispatchWorkspaceMoveAutomation(cardID: id, from: current, to: newStatus) }
+        return true
     }
     func promptMoveSelected() {
         if selected != nil { showingMove = true }
@@ -1798,6 +1826,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     Menu("Move selected to…") { ForEach(Workflow.allCases) { status in Button(status.label) { if let id = store.selected { store.move(id, to: status) } } }; Button("Use file status") { if let id = store.selected { store.move(id, to: nil) } } }
                     Button("Remove selected from board") { if let id = store.selected { store.remove(id) } }
                 }
+                CommandMenu("Linkage") {
+                    Button("Open Inbox") { store.switchView("Inbox") }.keyboardShortcut("i", modifiers: [.command, .shift])
+                    Button("Import Linkage History…") { store.importLinkageHistory() }
+                }
+                CommandMenu("Inbox") {
+                    Button("Open Inbox") { store.switchView("Inbox") }
+                    Menu("File first active capture to…") {
+                        ForEach(Workflow.allCases) { status in
+                            Button(status.label) {
+                                if let item = store.workspace.activeInbox.first { store.fileInboxItem(item.id, to: status) }
+                            }
+                        }
+                    }
+                    .disabled(store.workspace.activeInbox.isEmpty)
+                    Button("Mark first in-progress task complete") {
+                        if let run = store.workspace.automationRuns.first(where: \.isActive) { store.markAutomationRunComplete(run.id) }
+                    }
+                    .disabled(!store.workspace.automationRuns.contains(where: \.isActive))
+                    Divider()
+                    Button("Refresh automation changes") { store.refreshAutomationChanges() }
+                    Button("Acknowledge changed automation configuration") { store.acknowledgeAutomationChanges() }
+                        .disabled(store.automationPendingChanges.isEmpty)
+                }
             }
         Settings {
             AgentSettingsView().environmentObject(store)
@@ -1809,6 +1860,7 @@ struct AgentSettingsView: View {
     @EnvironmentObject var store: CrowStore
     var body: some View {
         Form {
+            AutomationSettingsSection()
             Section("Agent providers") {
                 Picker("Default provider", selection: Binding(
                     get: { store.workspace.defaultAgentProvider },
@@ -1929,7 +1981,7 @@ struct ContentView: View {
     var rootContent: some View {
         ZStack {
             let agentOpen = agentManager.presentedSessionID != nil
-            HStack(spacing: 0) { sidebar; if let id = rootBoard, let card = store.card(id: id), let snapshot = card.snapshot { kanbanBoard(card, snapshot.text) } else { main } }
+            HStack(spacing: 0) { sidebar; if let id = rootBoard, let card = store.card(id: id), let snapshot = card.snapshot { kanbanBoard(card, snapshot.text) } else if store.view == "Inbox" { InboxView(openBoard: nil) } else { main } }
                 .blur(radius: store.focused == nil && !agentOpen ? 0 : 5)
                 .disabled(store.focused != nil || paletteOpen || agentOpen)
                 .accessibilityHidden(store.focused != nil || paletteOpen || agentOpen)
@@ -1991,6 +2043,9 @@ struct ContentView: View {
         }) {
             columnChooserSheet
         }
+        .sheet(item: $store.pendingCapture) { pending in
+            CaptureComposerView(pending: pending)
+        }
     }
 
     var interactionContent: some View {
@@ -2017,7 +2072,8 @@ struct ContentView: View {
     var observedContent: some View {
         lifecycleContent
         .onChange(of: store.workspace.defaultBoardID) { id in if let id { openBoard(id) } }
-        .onReceive(refreshTimer) { _ in store.poll() }
+        .onReceive(refreshTimer) { _ in store.poll(); store.refreshAutomationChanges(); store.refreshAutomationThreads() }
+        .onOpenURL { url in store.receiveIncomingURL(url) }
         .onChange(of: store.view) { newView in
             leader = nil
             showWorkspace()
@@ -2040,6 +2096,7 @@ struct ContentView: View {
         .onChange(of: store.linkedCards.count) { _ in refreshLeaderBoards() }
         .onChange(of: store.focused) { id in
             if id == nil {
+                store.processDeferredCaptures()
                 DispatchQueue.main.async {
                     searchFocused = false
                     if rootBoard == nil { boardFocused = true; cardFocus = store.selected }
@@ -2049,6 +2106,9 @@ struct ContentView: View {
                 }
             }
         }
+        .onChange(of: store.editing) { editing in
+            if !editing { store.processDeferredCaptures() }
+        }
     }
 
     var lifecycleContent: some View {
@@ -2057,6 +2117,8 @@ struct ContentView: View {
             store.agentManager = agentManager
             agentManager.attach(store)
             await store.waitForFileOperations()
+            store.establishAutomationBaseline()
+            store.refreshAutomationChanges()
             restoreOpenBoards()
             if navigationHistory.entries.isEmpty {
                 navigationHistory = initialNavigationHistory
@@ -2122,6 +2184,7 @@ struct ContentView: View {
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack { Image(nsImage: NSImage(contentsOf: CrowResources.bundle.url(forResource: "CrowMark", withExtension: "png")!)!).resizable().renderingMode(.template).scaledToFit().frame(width: 24, height: 24); Text("Crow").font(.title2.bold()) }.padding(.bottom, 20)
+            sidebarButton("Inbox", id: "Inbox")
             ForEach(["All work", "Backlog", "Triage", "Work"], id: \.self) { name in sidebarButton(name, id: name) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
@@ -2256,7 +2319,7 @@ struct ContentView: View {
             guard let card = store.card(id: id) else { return false }
             return FileManager.default.fileExists(atPath: card.url.path)
         case .view(let id):
-            if ["All work", "Backlog", "Triage", "Work"].contains(id) { return true }
+            if ["All work", "Backlog", "Triage", "Work", "Inbox"].contains(id) { return true }
             if store.workspace.filters.contains(where: { $0.id.uuidString == id }) { return true }
             if id.hasPrefix("standalone:"), let view = standaloneView(id: id) {
                 return FileManager.default.fileExists(atPath: view.board.path)
@@ -3299,6 +3362,8 @@ struct ContentView: View {
                 } else {
                     state.level = .join; state.highlight = 0; leader = state
                 }
+            case .automations:
+                state.level = .root; state.highlight = 0; leader = state
             }
             return
         }
@@ -3345,6 +3410,20 @@ struct ContentView: View {
                     leader = state
                     store.announce("Kanban boards")
                 }
+                return
+            case .action("u", _, _):
+                guard let cardID = state.cardID else { closeLeader(); return }
+                let choices = store.automationRerunChoices(cardID: cardID, itemID: state.itemID)
+                guard !choices.isEmpty else {
+                    closeLeader()
+                    store.announce("No configured automation is available for this card’s current column.")
+                    return
+                }
+                state.automationChoices = choices
+                state.level = .automations
+                state.highlight = 0
+                leader = state
+                store.announce("Rerun automation. \(choices.map(\.ruleName).joined(separator: ", "))")
                 return
             default: closeLeader(); return
             }
@@ -3393,6 +3472,15 @@ struct ContentView: View {
                 store.announce("Joined \(prompt.name).")
                 restoreBoardFocus()
             }
+        case .automations:
+            guard let row = state.rows.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
+            guard let index = Int(row.key), state.automationChoices.indices.contains(index - 1) else { closeLeader(); return }
+            let choice = state.automationChoices[index - 1]
+            if let reason = choice.disabledReason { store.announce(reason); return }
+            guard let cardID = state.cardID else { closeLeader(); return }
+            closeLeader(restoreFocus: false)
+            store.rerunAutomation(cardID: cardID, itemID: state.itemID, ruleID: choice.id)
+            restoreBoardFocus()
         case .apps:
             guard let row = state.rows.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
             if row.key == "o" {
@@ -4382,13 +4470,14 @@ struct LeaderUIState {
             .action("f", "Join files…", "join.files")
         ]),
         .action("A", "Open agent session", "agent.open"),
-        .action("k", "Open as Kanban board", "openBoard")
+        .action("k", "Open as Kanban board", "openBoard"),
+        .action("u", "Rerun automation…", "automation.rerun")
     ])
     enum Origin {
         case workspace(UUID?, Workflow, Data?)
         case board(UUID, Int?, Data)
     }
-    enum Level: Equatable { case root, new, move, apps, payloads, links, projects, boards, join, prompts }
+    enum Level: Equatable { case root, new, move, apps, payloads, links, projects, boards, join, prompts, automations }
     let origin: Origin
     var destinations: LeaderDestinations
     var level: Level = .root
@@ -4402,6 +4491,7 @@ struct LeaderUIState {
     var boardMenu: LeaderDestinations?
     var prompts: [PromptTemplate] = []
     var promptMenu: PromptMenu?
+    var automationChoices: [AutomationRerunChoice] = []
     var hasT3Target = false
     var hasObsidian = false
     var editDisabledReason: String?
@@ -4443,6 +4533,7 @@ struct LeaderUIState {
         case .boards: return "Space › Kanban boards"
         case .join: return "Space › Join"
         case .prompts: return "Space › Join › Prompts"
+        case .automations: return "Space › Automations"
         }
     }
     var scrollHeight: CGFloat { min(CGFloat(max(1, rows.count)) * 54, 320) }
@@ -4473,6 +4564,10 @@ struct LeaderUIState {
                 LeaderRow(id: "join-prompts", key: "p", label: "Prompts", detail: "Write a spec or a custom prompt", disabledReason: nil, isBranch: true),
                 LeaderRow(id: "join-file", key: "f", label: "Join file…", detail: "Read-only reference", disabledReason: nil, isBranch: false)
             ]
+        case .automations:
+            return automationChoices.enumerated().prefix(9).map { index, choice in
+                LeaderRow(id: "automation-\(choice.id)", key: "\(index + 1)", label: choice.ruleName, detail: choice.columnName, disabledReason: choice.disabledReason, isBranch: false)
+            }
         case .prompts:
             guard let menu = promptMenu else { return [] }
             var rows = menu.visible.map { prompt in
