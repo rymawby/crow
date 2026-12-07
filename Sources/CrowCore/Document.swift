@@ -56,8 +56,25 @@ public enum DocumentParser {
         }
         return output
     }
-    public static func parse(_ text: String, filename: String) -> Projection {
+    /// Scalar front-matter values used by deterministic automation bindings.
+    /// Unknown, nested and non-string values are ignored.
+    public static func frontMatter(_ text: String) -> [String: String] {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
+        guard lines.first?.trimmingCharacters(in: .whitespaces) == "---",
+              let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) else { return [:] }
+        let yaml = lines[1..<end].joined(separator: "\n")
+        guard let root = try? Yams.compose(yaml: yaml), let mapping = root.mapping, root.tag == Tag(.map) else { return [:] }
+        var values: [String: String] = [:]
+        for (key, value) in mapping {
+            guard key.tag == Tag(.str), let name = key.scalar?.string,
+                  value.tag == Tag(.str), let raw = value.scalar?.string else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { values[name] = trimmed }
+        }
+        return values
+    }
+
+    public static func parse(_ text: String, filename: String) -> Projection {        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n").components(separatedBy: "\n")
         var body = lines
         var fields: [String: Node] = [:]
         var warnings: [String] = []

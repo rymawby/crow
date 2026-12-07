@@ -12,3 +12,4 @@ These records document current decisions and their consequences; they do not est
 - [008 — In-Crow agent sessions, staging and edit merge](008-agent-session-isolation.md)
 - [008 — Isolated agent sessions and draft-only editing](008-agent-session-isolation.md)
 - [009 — New card creation and missing link targets](009-new-card-creation.md)
+- [010 — URL capture, Inbox, column automations and Linkage](010-url-capture-inbox-automations.md)

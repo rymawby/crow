@@ -1,6 +1,6 @@
 # Feature: External links with Linkage
 
-Status: specified, implementation pending
+Status: partially implemented — read-only history import, UUID/loop preservation, hotkey preference capture and `linkage://` open handling; capture hotkeys, menu-bar capture, plugins and full history browser remain pending
 
 Date: 2026-12-04
 
@@ -31,4 +31,10 @@ Write failing reference and URL round-trip tests first. Use isolated Linkage his
 
 ## Evidence and remaining work
 
-Inspected Linkage's README, URL handler and default hotkey settings. Compatibility, migration and native integration are pending.
+### Observed evidence (2026-12-06)
+
+- `swift test` (214 tests, 0 failures) covers v3 and legacy v2 history decoding, UUID and loop preservation, repeat-safe merge with a newer Crow entry winning, `linkage://open?id=` resolution after migration, distinct invalid versus valid-but-unavailable references, moved Finder bookmark resolution, and reading a copied Linkage preferences plist without modifying its bytes.
+- Native migration used a copied `Linkage.plist` passed through `CROW_LINKAGE_PLIST`. The real app’s Linkage menu import persisted the entry with its original UUID (`53BAE4F1-…`), plugin/title, both customized hotkey records and the launch-at-login preference into workspace JSON. Re-running import was repeat-safe.
+- `build/Crow.app` registers both `crow` and `linkage` URL schemes in its Info.plist. Old `linkage://open?id=…` URLs are parsed against imported history and resolve without relying on path-only identity; opening a reference is a separate user action.
+- Standalone Linkage now exposes **Send to Crow Inbox** as action 6 for every supported reference type. It records/reuses the Linkage entry, then opens `crow://add-card` with the title, origin `Linkage`, the `linkage://open?id=…` reference and a stable request id (`linkage-<uuid>-<title hash>`), so replacing the action is idempotent while a changed title can create a new capture.
+- Remaining work on the Crow side: this build does not yet implement Linkage’s global capture/history hotkeys, Crow menu-bar capture, action chooser, history browser, Finder/browser/Outlook/Obsidian capture plugins or launch-at-login registration. Standalone Linkage still owns those native capture/hotkey surfaces; its new Send to Crow Inbox action hands captures to Crow. Crow imports and displays hotkey preferences but does not register them as global shortcuts. Native opening of an external reference could not be visually confirmed because this automation session reports no Crow windows.

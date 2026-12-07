@@ -1,6 +1,6 @@
 # Feature: Column automations
 
-Status: specified, implementation pending
+Status: implemented for rule matching, script dispatch, external-change acknowledgment, skip/completion tracking, Space rerun, and T3 run start/settlement through the supported T3 CLI; the split script/terminal editor remains incomplete
 
 Date: 2026-12-04
 
@@ -86,4 +86,11 @@ Start with failing event and classification tests. Use scripts that record fixtu
 
 ## Evidence and remaining work
 
-Implementation pending. Existing Crow T3 draft handoff does not establish support for starting runs or choosing models. Verify a supported T3 integration for project targeting, submission and model handling before claiming the Build path works.
+### Observed evidence (2026-12-06)
+
+- `swift test` executed 214 tests with 0 failures. Automation tests cover versioned YAML decoding and ordering, presence/equality/containment with AND, ordered shell dispatch and waiting, failure continuation, confirmed T3 launch continuing immediately, CLI-started T3 runs with returned thread/run ids, required-input failures, external rules/script detection, invalid external rules, skipped events with no automatic replay, duplicate suppression, completion, and immediate rerun with current settings. Store tests cover post-capture and post-filing dispatch, external script edit → skipped → acknowledgment → resumed, active-run marking, movement blocking and Space rerun choices.
+- Native fixture run used a copied `rules.yaml` and disposable shell script. After the app started, editing `rules.yaml` outside Crow caused the next capture’s matching action to be recorded as **Skipped** with the changed-rules reason. Acknowledging through the native Inbox menu updated the acknowledged revision, and the next capture ran the script and appended its event JSON. The script event contained the versioned card, column, title, origin and tags fields, and the JSON was delivered on standard input.
+- Native Build verification used a disposable T3 project and `CROW_T3_PROJECTS_PATH`, then filed an Inbox capture into Work through the native menu. Crow invoked `t3 thread start`, stored `threadId` `mcp:31ca53a4…` and `runId` `run:thread:mcp%3A31ca53a4…:ordinal:1`, and reported status `preparing`. After the agent finished, the tracking poll changed the run to **complete**, status `completed`, with the T3 thread link. A separate CLI probe observed `preparing` → `running` → `completed` and a completed `t3 thread show --json` result.
+- Implementation decisions: rules bind to stable identities (`inbox`, `workflow:<status>`, `board:<path>#<column id>`), not display names. Manual shell tasks remain **In progress** after process exit so the user can declare completion, as the contract distinguishes process exit from task completion.
+- T3 support: T3 Code ships a supported CLI. `t3 thread start --json --title … [--provider … --model …] <project|path> -` prints `{threadId, projectId, runId}`; `t3 thread show --json --messages 0 <threadId>` reports `status`, `activeRunId`, pending requests/background tasks, provider/model and link. Crow now uses this CLI for automation starts and polls it for settlement. The project catalog was extended with optional `path`, `provider` and `model`; a project id or path is accepted. If an explicit model has no provider instance, Crow uses T3’s default instead of sending an unaddressable pair.
+- Remaining work: the rule editor is currently Settings plus the plaintext `rules.yaml`; scripts open in the default editor rather than Crow’s split editor alongside an interactive terminal. T3 model availability is not enumerated by the CLI, so an unknown-but-addressed model is reported by T3 rather than pre-validated; a model without a provider instance falls back to the project default. The visual rule-management surface, Space popup and movement guard were not observed because this automation session has no Crow window; the Space rerun model and movement guard have behavior-test evidence.

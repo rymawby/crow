@@ -1,6 +1,6 @@
 # Feature: Add a card through a Crow URL
 
-Status: specified, implementation pending
+Status: implemented for URL delivery, Inbox persistence and automation dispatch; visual composer verification is blocked by the current non-interactive WindowServer session
 
 Date: 2026-12-04
 
@@ -68,4 +68,9 @@ Observe failing behavior tests before implementation. Exercise URL decoding with
 
 ## Evidence and remaining work
 
-Implementation and native URL-delivery verification remain pending.
+### Test-first evidence (2026-12-06)
+
+- The capture, Linkage and automation suites were written with this implementation; no initial behavior-red claim is made. Subsequent runs exposed two real defects before green: a first script launch was skipped because the restored script-revision baseline was empty, and `/var` versus `/private/var` paths prevented an external script edit from matching its rule and pausing it. Both were reproduced by failing tests and then fixed with baseline establishment and canonical path comparison.
+- Green: `swift test` executed 214 tests with 0 failures. Capture tests cover nested Linkage URL decoding, literal plus handling, unknown/repeated/fragment/routing rejection, whitespace titles, valid-unavailable links, request-id idempotency across workspace round trips, payload mismatch, cancellation, deferred interactive completion behind an active edit, and filed/removed late retries. Store tests cover one persisted capture across retries and relaunch, missing-title composer behavior, one empty note for `newMarkdown`, workspace filing, board filing, and post-commit automation.
+- Native delivery used `build/Crow.app` with an isolated `CROW_WORKSPACE_PATH` and disposable capture/board fixtures. `open -a … 'crow://add-card?…'` delivered on a warm launch and after terminating/relaunching the app; repeating `requestId=native-001` left exactly one Inbox item. `Native%20capture` decoded to a space, while a literal `+` remained `+`. The captured item was filed to Backlog through the native menu action, producing one workspace membership, a backing Markdown note, and a `workflow:backlog` automation script event.
+- Blocked: this automation session reports zero Crow windows to System Events and screenshots are black, so the Inbox screen, the interactive New Card composer, the Space rerun menu, VoiceOver, and normal/smaller layout could not be visually exercised. URL delivery, persistence, filing and menu-driven automation were exercised through the real app process; the interactive presentation remains a verification gap.
