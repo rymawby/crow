@@ -19,31 +19,48 @@ struct AgentSessionPanel: View {
             header
             joinedBar
             Divider().overlay(.white.opacity(0.15))
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .top, spacing: AgentPanelLayout.paneSpacing) {
                 editorPane
                 terminalPane
             }
+            .frame(maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(16)
-        .frame(maxWidth: 1180, maxHeight: .infinity, alignment: .topLeading)
-        .background(CrowTheme.Palette.deepWater.opacity(0.98), in: RoundedRectangle(cornerRadius: CrowTheme.Radius.focusedCard))
+        .padding(AgentPanelLayout.internalPadding)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: CrowTheme.Radius.focusedCard)
+                .fill(CrowTheme.Palette.deepWater.opacity(0.98))
+                .contentShape(RoundedRectangle(cornerRadius: CrowTheme.Radius.focusedCard))
+                .onTapGesture { leaveInputFocus() }
+        )
         .overlay(RoundedRectangle(cornerRadius: CrowTheme.Radius.focusedCard).strokeBorder(.white.opacity(0.28)))
+        .clipShape(RoundedRectangle(cornerRadius: CrowTheme.Radius.focusedCard))
         .shadow(color: .black.opacity(0.4), radius: 30)
-        .padding(24)
         .onAppear { editorFocused = true }
+    }
+
+    /// Clicking the panel's background is the explicit way to leave an input
+    /// so the next Escape can dismiss the panel.
+    private func leaveInputFocus() {
+        editorFocused = false
+        if let view = BoardFocusView.latest {
+            NSApp.keyWindow?.makeFirstResponder(view)
+        } else {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
     }
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(runtime.itemID.flatMap { store.agentTaskTitle(cardID: runtime.cardID, itemID: $0) } ?? store.card(id: runtime.cardID)?.projection?.title ?? "Agent session").font(.title3.bold())
+                Text(runtime.itemID.flatMap { store.agentTaskTitle(cardID: runtime.cardID, itemID: $0) } ?? store.card(id: runtime.cardID)?.projection?.title ?? "Agent session").font(.title3.bold()).lineLimit(1)
                 Text("\(runtime.record.provider.title) · \(runtime.statusText)").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
             }
             Spacer()
             providerMenu
             newSessionMenu
             historyMenu
-            Button("Close") { manager.closePanel() }.keyboardShortcut(.escape, modifiers: [])
+            Button("Close") { manager.closePanel() }
         }
     }
 
@@ -80,21 +97,24 @@ struct AgentSessionPanel: View {
     }
 
     private var joinedBar: some View {
-        HStack(spacing: 6) {
+        let stack = store.workspace.joins(cardID: runtime.cardID, itemID: runtime.itemID)
+        return HStack(spacing: 6) {
             Text("Joined").font(.caption.bold())
-            if store.workspace.joins(cardID: runtime.cardID, itemID: runtime.itemID).items.isEmpty {
+            if stack.items.isEmpty {
                 Text("None").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
-            }
-            ForEach(store.workspace.joins(cardID: runtime.cardID, itemID: runtime.itemID).items) { item in
-                joinChip(item)
-            }
-            if !store.workspace.joins(cardID: runtime.cardID, itemID: runtime.itemID).items.isEmpty {
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(stack.items) { item in joinChip(item) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Clear") { store.workspace.clearJoins(cardID: runtime.cardID, itemID: runtime.itemID); store.persist() }.font(.caption)
             }
             if store.workspace.t3Restore(cardID: runtime.cardID, itemID: runtime.itemID) != nil {
                 Button("Restore joined prompts") { store.t3RestoreJoinAlbum(cardID: runtime.cardID, itemID: runtime.itemID) }.font(.caption)
             }
-            Spacer()
+            Spacer(minLength: 0)
             Button("Add reference…") { manager.addReference(to: runtime) }.font(.caption)
             ForEach(runtime.references) { reference in
                 referenceChip(reference)
