@@ -1,6 +1,6 @@
 # Feature: Joined items on board cards
 
-Status: draft
+Status: implemented 8 December 2026; native board-width and interaction checks belong to the parent's integrated QA pass.
 
 Date: 2026-12-08
 
@@ -34,4 +34,42 @@ Start test-first and record the observed failure before implementing. Use dispos
 
 ## Evidence and remaining work
 
-Acceptance criteria are specified. Implementation and verification are pending.
+Implementation and evidence are recorded below; native verification remains with the parent's integrated QA.
+
+## Implementation and evidence
+
+### Red
+
+[`Tests/CrowCoreTests/JoinedRowTests.swift`](../../Tests/CrowCoreTests/JoinedRowTests.swift) was
+written before the implementation. `swift test` failed to compile with
+`cannot find 'JoinedRowPresentation' in scope`, recording the missing row model.
+
+### Green
+
+- [`Sources/CrowCore/JoinedRowPresentation.swift`](../../Sources/CrowCore/JoinedRowPresentation.swift)
+  keeps join order, distinguishes prompts from files, hides empty stacks, estimates what fits in a
+  board card width, reports `+N` for hidden entries and builds one accessible/tooltip summary from
+  the complete stack. Tests cover order, duplicate joins, overflow, relaunch round-tripping, restore
+  ordering, join/remove/clear/consume refresh, and independence of a board document's joins from two
+  task joins.
+- [`Sources/CrowApp/JoinedRowView.swift`](../../Sources/CrowApp/JoinedRowView.swift) renders the row
+  with a quote or document symbol per item kind, a visible overflow count, and the full ordered list
+  in the tooltip and accessibility label.
+- [`Sources/CrowApp/CrowApp.swift`](../../Sources/CrowApp/CrowApp.swift) draws the row on workspace
+  cards (`cardID` joins) and on opened Obsidian Kanban task cards (`cardID` + task `itemID` joins),
+  matching Join and Open agent session identity. The row is a pure view over persisted workspace
+  state and performs no note or board-file writes.
+
+### Commands and results
+
+- `swift test --filter JoinedRowTests` — 7 tests, 0 failures.
+- `swift test` — 228 tests, 0 failures.
+- `scripts/build-app.sh` — produced `build/Crow.app`.
+
+### Not verified in this worktree
+
+Native visual checks at actual board/card widths, accessibility inspection, tooltip presentation and
+click-through of join, remove, Clear, successful consumption and T3 restore were not exercised here;
+the parent's integrated native QA owns them. Refresh after those mutations is covered at the
+workspace-model level, not by a native render.
+

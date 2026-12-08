@@ -984,20 +984,33 @@ struct NewCardRequest: Identifiable {
         guard let itemID else { return .note(cardID: cardID) }
         let board = KanbanBoard(markdown: snapshot.text)
         guard let item = board.columns.lazy.flatMap({ $0.cards }).first(where: { $0.id == itemID }) else { return nil }
-        let text = ([item.text] + item.details).joined(separator: "\n")
-        for reference in WikiReference.parse(text) where !reference.embedded {
-            switch resolveWiki(reference, source: card.url, candidates: wikiCandidates) {
-            case .found(let index):
-                let url = wikiCandidates[index].resolvingSymlinksInPath().standardizedFileURL
-                if let target = cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url }) ?? linkedCards[url] {
-                    return .note(cardID: target.id)
-                }
-                if let target = loadFocusedLinkedCard(url: url) { return .note(cardID: target.id) }
-            case .ambiguous, .missing:
-                continue
-            }
+        if let target = linkedTaskNote(board: card, item: item, loadIfNeeded: true) {
+            return .note(cardID: target.id)
         }
         return .task(boardID: cardID, itemID: itemID)
+    }
+
+    func boardTaskJoins(board: Card, item: KanbanBoard.Item) -> JoinStack {
+        if let target = linkedTaskNote(board: board, item: item, loadIfNeeded: false) {
+            return workspace.joins(cardID: target.id)
+        }
+        return workspace.joins(cardID: board.id, itemID: item.id)
+    }
+
+    private func linkedTaskNote(board: Card, item: KanbanBoard.Item, loadIfNeeded: Bool) -> Card? {
+        let text = ([item.text] + item.details).joined(separator: "\n")
+        for reference in WikiReference.parse(text) where !reference.embedded {
+            let candidates = wikiCandidates
+            guard case .found(let index) = resolveWiki(reference, source: board.url, candidates: candidates) else { continue }
+            let url = candidates[index].resolvingSymlinksInPath().standardizedFileURL
+            if let target = cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url }) ?? linkedCards[url] {
+                return target
+            }
+            if loadIfNeeded, let target = loadFocusedLinkedCard(url: url) {
+                return target
+            }
+        }
+        return nil
     }
 
     /// Load a vault-linked note on demand so a Kanban card that is only
@@ -1990,7 +2003,14 @@ struct ContentView: View {
                 detail(card).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97)))
             }
             if let sid = agentManager.presentedSessionID, let runtime = agentManager.runtime(sessionID: sid) {
-                AgentSessionPanel(runtime: runtime, store: store, manager: agentManager).zIndex(3).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+                GeometryReader { geometry in
+                    let size = AgentPanelLayout(available: geometry.size).panelSize
+                    AgentSessionPanel(runtime: runtime, store: store, manager: agentManager)
+                        .frame(width: size.width, height: size.height)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .zIndex(3)
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
             }
             if paletteOpen {
                 Color.black.opacity(0.32).ignoresSafeArea().onTapGesture { closePalette(restoreFocus: true) }
@@ -2067,11 +2087,16 @@ struct ContentView: View {
             guard let key = notification.object as? String else { return }
             handleLeader(key)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .crowAgentClose)) { _ in
+            guard agentManager.presentedSessionID != nil else { return }
+            agentManager.closePanel()
+        }
     }
 
     var observedContent: some View {
         lifecycleContent
         .onChange(of: store.workspace.defaultBoardID) { id in if let id { openBoard(id) } }
+        .onChange(of: agentManager.presentedSessionID) { id in if id == nil { restoreBoardFocus() } }
         .onReceive(refreshTimer) { _ in store.poll(); store.refreshAutomationChanges(); store.refreshAutomationThreads() }
         .onOpenURL { url in store.receiveIncomingURL(url) }
         .onChange(of: store.view) { newView in
@@ -3961,7 +3986,7 @@ struct ContentView: View {
                 if let p = card.projection, !p.preview.isEmpty { Text(p.preview).font(.subheadline).foregroundColor(CrowTheme.Palette.secondary).lineLimit(3) }
                 if let p = card.projection, !p.tags.isEmpty { Text(p.tags.map { "#" + $0 }.joined(separator: "  ")).font(.caption).foregroundColor(CrowTheme.Palette.seafoam) }
                 let joined = store.workspace.joins(cardID: card.id)
-                if !joined.items.isEmpty { Text("Joined: " + joined.items.map(\.displayName).joined(separator: ", ")).font(.caption).foregroundColor(CrowTheme.Palette.violet).lineLimit(2) }
+                if !joined.items.isEmpty { JoinedRowView(stack: joined) }
                 if agentManager.isRunning(cardID: card.id) { Text("Agent working").font(.caption).foregroundColor(CrowTheme.Palette.seafoam) }
                 if store.agentDrafts.contains(where: { $0.key.cardID == card.id && $0.value.dirty }) { Text("Agent edit · unsaved").font(.caption).foregroundColor(CrowTheme.Palette.amber) }
                 if store.workspace.t3Restore(cardID: card.id) != nil { Text("T3 handoff restorable").font(.caption).foregroundColor(CrowTheme.Palette.secondary) }
@@ -4063,6 +4088,7 @@ struct ContentView: View {
                                                             ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in wikiLine(detail, source: card).font(.caption) }
                                                             Button("Open card") { if let c = displayBoard.columns.firstIndex(where: { $0.id == column.id }), let r = column.cards.firstIndex(where: { $0.id == item.id }) { kanbanCursor.select(column: c, row: r); kanbanSelectionValid = true }; selectedBoardItem = item }.font(.caption)
                                                         }
+                                                        JoinedRowView(stack: store.boardTaskJoins(board: card, item: item), availableWidth: CrowTheme.Layout.columnWidth - CrowTheme.Space.medium * 4)
                                                     }
                                                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                                                     .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
@@ -4758,7 +4784,21 @@ struct BoardKeyboard: NSViewRepresentable {
                 NotificationCenter.default.post(name: .crowPalette, object: nil); return nil
             }
             if coordinator?.paletteOpen == true { return event }
-            if coordinator?.agentOpen == true { return event }
+            if coordinator?.agentOpen == true {
+                if event.keyCode == 53,
+                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+                    let responder = NSApp.keyWindow?.firstResponder
+                    let kind: AgentPanelResponder
+                    if responder is CrowAgentTerminalView { kind = .terminal }
+                    else if responder is NSTextView || responder is NSTextField { kind = .textInput }
+                    else { kind = .background }
+                    if AgentPanelEscape.action(for: kind) == .dismiss {
+                        NotificationCenter.default.post(name: .crowAgentClose, object: nil)
+                        return nil
+                    }
+                }
+                return event
+            }
             if coordinator?.isLeaderOpen() != true, store.focused == nil,
                event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                event.charactersIgnoringModifiers?.lowercased() == "n" {
@@ -4863,6 +4903,7 @@ extension Notification.Name {
     static let crowDismissLeaderKey = Notification.Name("CrowDismissLeaderKey")
     static let crowMoveRight = Notification.Name("CrowMoveRight")
     static let crowLeader = Notification.Name("CrowLeader")
+    static let crowAgentClose = Notification.Name("CrowAgentClose")
 }
 
 private enum PaletteScope { case all, boards, columns }

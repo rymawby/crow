@@ -1,6 +1,6 @@
 # Feature: Agent panel sizing and Escape
 
-Status: draft
+Status: implemented 8 December 2026; native interactive measurement and Escape verification belong to the parent's integrated QA pass.
 
 Date: 2026-12-08
 
@@ -34,4 +34,44 @@ Start test-first and record the observed failure before implementing. Use dispos
 
 ## Evidence and remaining work
 
-Acceptance criteria are specified. Implementation and verification are pending.
+Implementation and evidence are recorded below; native verification remains with the parent's integrated QA.
+
+## Implementation and evidence
+
+### Red
+
+[`Tests/CrowCoreTests/AgentPanelLayoutTests.swift`](../../Tests/CrowCoreTests/AgentPanelLayoutTests.swift)
+was written before the implementation. `swift test` failed to compile with
+`cannot find 'AgentPanelLayout' in scope`, recording the missing geometry and Escape policy.
+
+### Green
+
+- [`Sources/CrowCore/AgentPanelLayout.swift`](../../Sources/CrowCore/AgentPanelLayout.swift) measures
+  the panel at 95% of the supplied content size, reports editor/terminal widths and pane height,
+  and defines the Escape policy: background and non-editing controls dismiss; text inputs, the
+  terminal and nested menu tracking pass the event through.
+- [`Sources/CrowApp/AgentSessionPanel.swift`](../../Sources/CrowApp/AgentSessionPanel.swift) no
+  longer has a fixed maximum width or an outer 24-point inset. It fills the 95% frame, keeps its
+  16-point internal padding, clips content to the panel, scrolls the joined chips horizontally and
+  turns a background click into an explicit way to leave input focus. The Escape keyboard shortcut
+  was removed from the Close button; Close still calls the manager's close action.
+- [`Sources/CrowApp/CrowApp.swift`](../../Sources/CrowApp/CrowApp.swift) presents the panel inside a
+  `GeometryReader`, so the 95% frame is recomputed on every live resize. `BoardKeyboard` now
+  classifies the first responder while the panel is open: Escape from a text field or the terminal
+  is passed through, Escape from anywhere else posts one close notification and consumes the event,
+  so no board shortcut sees the same Escape. Closing through either path restores board/card focus.
+
+### Commands and results
+
+- `swift test --filter AgentPanelLayoutTests` — 7 tests, 0 failures.
+- `swift test` — 228 tests, 0 failures.
+- `scripts/build-app.sh` — produced `build/Crow.app`.
+
+### Not verified in this worktree
+
+Native interactive measurement at 1280×800, 800×600 and a wide window, live window resizing,
+Escape from the background, editor, terminal and nested menus, background-click focus release and
+focus return were not exercised here. The parent's integrated native QA owns those checks. The
+evidence above is model-level policy plus a passing release build, not proof of interactive
+behavior.
+

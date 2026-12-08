@@ -18,6 +18,7 @@
 		A17203FD4CB3544C3A7A7C93 /* CrowUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4193825892ACFF1B6BE93078 /* CrowUITests.swift */; };
 		A2004023721B8C36615FBF3B /* CrowTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08A2621743B0CEE02DA32D16 /* CrowTheme.swift */; };
 		EAEF6A7446CBC090BBCBCF51 /* Slack.svg in Resources */ = {isa = PBXBuildFile; fileRef = 74F6C400B1F4D207C61D7188 /* Slack.svg */; };
+		F4E094D95A89339904462F48 /* JoinedRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1458D03C94870BC15A86175E /* JoinedRowView.swift */; };
 		FFC58A57046E31E06F0291F0 /* AgentTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CAD62514EFD99A2603E2581 /* AgentTerminal.swift */; };
 /* End PBXBuildFile section */
 
@@ -33,6 +34,7 @@
 
 /* Begin PBXFileReference section */
 		08A2621743B0CEE02DA32D16 /* CrowTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrowTheme.swift; sourceTree = "<group>"; };
+		1458D03C94870BC15A86175E /* JoinedRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JoinedRowView.swift; sourceTree = "<group>"; };
 		2A462A5734C58DBBC1D9E032 /* CrowUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CrowUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		39C20855D1439DEEFBE990C2 /* CaptureViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureViews.swift; sourceTree = "<group>"; };
 		4193825892ACFF1B6BE93078 /* CrowUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrowUITests.swift; sourceTree = "<group>"; };
@@ -126,6 +128,7 @@
 				39C20855D1439DEEFBE990C2 /* CaptureViews.swift */,
 				F7646DBA4712DDCE91AA28C9 /* CrowApp.swift */,
 				08A2621743B0CEE02DA32D16 /* CrowTheme.swift */,
+				1458D03C94870BC15A86175E /* JoinedRowView.swift */,
 			);
 			name = CrowApp;
 			path = Sources/CrowApp;
@@ -235,6 +238,7 @@
 				5E416DC4C7264BB250B28FD6 /* CaptureViews.swift in Sources */,
 				890075C4D8ECC2C02BF9F8F3 /* CrowApp.swift in Sources */,
 				A2004023721B8C36615FBF3B /* CrowTheme.swift in Sources */,
+				F4E094D95A89339904462F48 /* JoinedRowView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
