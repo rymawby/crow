@@ -412,3 +412,10 @@ not opened.
   application from Codex fails, so Codex's inner sandbox is disabled; the outer profile is the
   enforced boundary and was verified to deny the original note. OpenCode must keep using
   `--standalone`; removing it silently escapes isolation.
+
+## December 8 follow-up contracts
+
+- [Agent panel sizing and Escape](2026-12-08-agent-panel-layout.md)
+- [Joined items on board cards](2026-12-08-board-joined-items.md)
+- [Reopen an exited agent session](2026-12-08-agent-session-reopen.md)
+- [Insert joined prompts and expand the card title](2026-12-08-joined-prompt-insertion.md)
