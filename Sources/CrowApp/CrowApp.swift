@@ -1228,6 +1228,19 @@ struct NewCardRequest: Identifiable {
         let stripped = trimmed.replacingOccurrences(of: #"^[-*+]\s*\[[ xX]\]\s*"#, with: "", options: .regularExpression)
         return stripped.isEmpty ? "Board card" : stripped
     }
+
+    /// The title Crow shows for an agent target. A task resolved to a linked
+    /// note uses that note's title; a plain task uses its own displayed title.
+    func agentDisplayTitle(cardID: UUID, itemID: Int? = nil) -> String {
+        if let itemID {
+            if let focus = leaderFocus(cardID: cardID, itemID: itemID), case .note(let noteID) = focus {
+                return agentDisplayTitle(cardID: noteID, itemID: nil)
+            }
+            return agentTaskTitle(cardID: cardID, itemID: itemID) ?? "Board card"
+        }
+        guard let card = card(id: cardID) else { return "Agent session" }
+        return card.projection?.title ?? card.url.deletingPathExtension().lastPathComponent
+    }
     func leaderRenderedText(_ read: LeaderRead, cardID: UUID) -> String {
         guard let card = card(id: cardID) else { return read.text }
         return LeaderText.rendered(read.text) { target in
@@ -1372,7 +1385,11 @@ struct NewCardRequest: Identifiable {
         case .file: throw T3DraftLink.LinkError.empty
         }
         let joins = workspace.joins(cardID: cardID, itemID: itemID)
-        let text = AgentHandoff.t3Text(joins: joins, payload: payloadText)
+        let text = AgentHandoff.t3Text(
+            joins: joins,
+            payload: payloadText,
+            title: agentDisplayTitle(cardID: cardID, itemID: itemID)
+        )
         return PreparedT3Draft(
             url: try T3DraftLink.make(text: text, repository: project.repository),
             includedJoinIDs: joins.items.map(\.id)

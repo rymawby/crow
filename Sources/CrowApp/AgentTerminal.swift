@@ -20,6 +20,35 @@ final class CrowAgentTerminalView: LocalProcessTerminalView {
 }
 
 @MainActor
+protocol AgentProcessDriver: AnyObject {
+    var isRunning: Bool { get }
+    func start(launch: AgentProviderLaunch, profile: URL, environment: [String], directory: URL)
+    func send(_ text: String)
+    func terminate()
+}
+
+@MainActor
+final class SwiftTermAgentProcessDriver: AgentProcessDriver {
+    private let terminal: CrowAgentTerminalView
+
+    init(terminal: CrowAgentTerminalView) { self.terminal = terminal }
+
+    var isRunning: Bool { terminal.process?.running == true }
+
+    func start(launch: AgentProviderLaunch, profile: URL, environment: [String], directory: URL) {
+        terminal.startProcess(
+            executable: "/usr/bin/sandbox-exec",
+            args: ["-f", profile.path, launch.executable] + launch.arguments,
+            environment: environment,
+            currentDirectory: directory.path
+        )
+    }
+
+    func send(_ text: String) { terminal.send(txt: text) }
+    func terminate() { terminal.terminate() }
+}
+
+@MainActor
 final class AgentTerminalRuntime: ObservableObject {
     let recordID: UUID
     let cardID: UUID
@@ -29,6 +58,7 @@ final class AgentTerminalRuntime: ObservableObject {
     let workspace: URL
     let profileURL: URL
     let terminal = CrowAgentTerminalView(frame: .zero)
+    private let driver: AgentProcessDriver
 
     @Published var record: AgentSessionRecord
     @Published var runActive = false
@@ -37,16 +67,41 @@ final class AgentTerminalRuntime: ObservableObject {
     @Published var pendingReview: AgentReview?
     @Published var conflicts: [AgentEditConflict] = []
     @Published var canInsertJoinedPrompts = false
+    @Published var insertionNotice: String?
     @Published var errorText: String?
     @Published var references: [JoinedFile] = []
+    @Published private(set) var processState: AgentProcessState = .idle
+
+    private(set) var lifecycle = AgentProcessLifecycle()
+    var processGeneration: Int { lifecycle.generation }
+    var readinessDelay: TimeInterval = 0.35
 
     weak var store: CrowStore?
     weak var manager: AgentSessionManager?
 
     var target: AgentTarget { AgentTarget(cardID: cardID, itemID: itemID) }
+    var needsRecovery: Bool { processState.needsRecovery }
+    var recoveryMessage: String? {
+        switch processState {
+        case .exited(let code):
+            if let code, code != 0 {
+                return "The provider exited with code \(code). Retry to resume this conversation or start a new session."
+            }
+            return "The provider session ended. Retry to resume this conversation or start a new session."
+        case .failed(let reason):
+            return "\(reason) Retry or start a new session."
+        default:
+            return nil
+        }
+    }
+
+    var hasPendingJoinedPrompts: Bool {
+        joinedStack.items.contains { !insertedJoinIDs.contains($0.id) }
+    }
 
     private var pollTimer: Timer?
     private var prefillTimer: Timer?
+    private var readinessTimer: Timer?
     private var conversationTimer: Timer?
     private var conversationScan: Set<String> = []
     private var baselineAtSend = ""
@@ -55,13 +110,21 @@ final class AgentTerminalRuntime: ObservableObject {
     private var lastChange = Date.distantPast
     private var runStarted = Date.distantPast
     private var insertedBatch: [UUID] = []
+    private var insertedJoinIDs: Set<UUID> = []
     private var inputBuffer = ""
     private var isPasting = false
     private var didClose = false
     private var joinedStack: JoinStack
     private var stagedReferenceNames: [UUID: String]
 
-    init(record: AgentSessionRecord, store: CrowStore, manager: AgentSessionManager, joins: JoinStack) {
+    init(
+        record: AgentSessionRecord,
+        store: CrowStore,
+        manager: AgentSessionManager,
+        joins: JoinStack,
+        supportRoot: URL? = nil,
+        driver: AgentProcessDriver? = nil
+    ) {
         self.recordID = record.id
         self.cardID = record.cardID
         self.itemID = record.boardItemID
@@ -70,11 +133,13 @@ final class AgentTerminalRuntime: ObservableObject {
         self.store = store
         self.manager = manager
         self.joinedStack = joins
-        let support = ProcessInfo.processInfo.environment["CROW_AGENT_STAGING_PATH"].map { URL(fileURLWithPath: $0) }
+        let support = supportRoot
+            ?? ProcessInfo.processInfo.environment["CROW_AGENT_STAGING_PATH"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Crow/agent-sessions")
         self.root = support.appendingPathComponent(record.id.uuidString)
         self.workspace = root.appendingPathComponent("workspace")
         self.profileURL = root.appendingPathComponent("isolation.sb")
+        self.driver = driver ?? SwiftTermAgentProcessDriver(terminal: terminal)
         var names: [UUID: String] = [:]
         for item in joins.items {
             guard let file = item.file else { continue }
@@ -88,6 +153,7 @@ final class AgentTerminalRuntime: ObservableObject {
     deinit {
         pollTimer?.invalidate()
         prefillTimer?.invalidate()
+        readinessTimer?.invalidate()
         conversationTimer?.invalidate()
     }
 
@@ -153,8 +219,9 @@ final class AgentTerminalRuntime: ObservableObject {
     }
 
     /// Re-read the card's joins when the panel is reopened. Newly joined
-    /// prompts are inserted only when the provider input is empty; otherwise
-    /// the explicit Insert joined prompts action remains available.
+    /// prompts are inserted only when the provider is ready and its input is
+    /// empty; otherwise the explicit Insert joined prompts action remains
+    /// available with the current reason.
     func updateJoins(_ stack: JoinStack) {
         joinedStack = stack
         var names: [UUID: String] = [:]
@@ -164,12 +231,28 @@ final class AgentTerminalRuntime: ObservableObject {
         }
         stagedReferenceNames = names
         try? buildSandboxProfile()
-        if stack.items.isEmpty { return }
-        if inputBuffer.isEmpty, !runActive {
-            insertJoinedPrompts()
-        } else {
-            canInsertJoinedPrompts = true
-        }
+        refreshInsertionAvailability()
+        guard hasPendingJoinedPrompts, processState == .ready, inputBuffer.isEmpty, !runActive else { return }
+        autoInsertPendingJoins()
+    }
+
+    private var targetTitle: String {
+        store?.agentDisplayTitle(cardID: cardID, itemID: itemID) ?? ""
+    }
+
+    private func insertionPlan() -> AgentInsertionPlan {
+        AgentInsertion.plan(
+            joins: joinedStack,
+            title: targetTitle,
+            insertedIDs: insertedJoinIDs,
+            state: processState
+        )
+    }
+
+    private func refreshInsertionAvailability() {
+        let plan = insertionPlan()
+        canInsertJoinedPrompts = plan.isAvailable
+        insertionNotice = hasPendingJoinedPrompts ? plan.unavailableReason : nil
     }
 
     var prefillText: String {
@@ -200,7 +283,7 @@ final class AgentTerminalRuntime: ObservableObject {
         defer { if access { file.url.stopAccessingSecurityScopedResource() } }
         if let data = try? Data(contentsOf: file.url) { try? data.write(to: target, options: .atomic) }
         try? buildSandboxProfile()
-        canInsertJoinedPrompts = true
+        refreshInsertionAvailability()
         refreshSoon()
     }
 
@@ -219,63 +302,130 @@ final class AgentTerminalRuntime: ObservableObject {
     }
 
     func start() {
-        guard errorText == nil else { return }
+        guard errorText == nil, !didClose, processState == .idle || processState.needsRecovery else { return }
+        lifecycle.beginStart()
+        processState = lifecycle.state
+        let generation = lifecycle.generation
+        resetProcessBookkeeping()
+        refreshInsertionAvailability()
         let launch = AgentProviderCatalog.launch(
             for: record.provider,
             conversationID: record.conversationID,
             resume: record.conversationID != nil && providerCanResume
         )
         conversationScan = Self.codexSessionFiles()
-        let environment = ProcessInfo.processInfo.environment
-        var path = environment["PATH"] ?? ""
+        var env = ProcessInfo.processInfo.environment
+        var path = env["PATH"] ?? ""
         for prefix in ["/opt/homebrew/bin", "/usr/local/bin"] where !path.split(separator: ":").map(String.init).contains(prefix) {
             path = path.isEmpty ? prefix : prefix + ":" + path
         }
-        var env = environment
         env["PATH"] = path
         env["TERM"] = "xterm-256color"
         let envList = env.map { "\($0.key)=\($0.value)" }
-        terminal.startProcess(
-            executable: "/usr/bin/sandbox-exec",
-            args: ["-f", profileURL.path, launch.executable] + launch.arguments,
-            environment: envList,
-            currentDirectory: workspace.path
-        )
-        statusText = launch.executable
-        startPolling()
-        startConversationDetection()
-        schedulePrefill()
+        statusText = "Starting \(record.provider.title)…"
+        driver.start(launch: launch, profile: profileURL, environment: envList, directory: workspace)
+        startPolling(generation: generation)
+        startConversationDetection(generation: generation)
+        scheduleReadiness(generation: generation)
+    }
+
+    private func resetProcessBookkeeping() {
+        pollTimer?.invalidate()
+        prefillTimer?.invalidate()
+        readinessTimer?.invalidate()
+        conversationTimer?.invalidate()
+        insertedBatch = []
+        insertedJoinIDs = []
+        inputBuffer = ""
+        isPasting = false
+        canInsertJoinedPrompts = false
+        insertionNotice = nil
+        errorText = nil
+        didClose = false
+        runActive = false
+        if record.status != .idle {
+            record.status = .idle
+            store?.workspace.updateAgentSession(record)
+            store?.persist()
+        }
     }
 
     private var providerCanResume: Bool { record.provider == .codex || record.provider == .opencode || record.provider == .claude }
 
-    private func schedulePrefill() {
-        let plan = AgentPrefill.plan(joins: joinedStack, isNewSession: record.conversationID == nil, inputIsEmpty: inputBuffer.isEmpty)
-        switch plan {
-        case .prefill(let text, let ids):
-            prefillTimer = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: false) { [weak self] _ in
-                Task { @MainActor in self?.insert(text: text, ids: ids) }
-            }
-        case .offerInsert:
-            canInsertJoinedPrompts = true
-        case .none:
-            break
+    private func scheduleReadiness(generation: Int) {
+        readinessTimer?.invalidate()
+        readinessTimer = Timer.scheduledTimer(withTimeInterval: readinessDelay, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.confirmReady(generation: generation) }
         }
     }
 
-    func insertJoinedPrompts() {
-        let plan = AgentPrefill.plan(joins: joinedStack, isNewSession: false, inputIsEmpty: inputBuffer.isEmpty)
-        guard case .prefill(let text, let ids) = plan else { return }
-        insert(text: text, ids: ids)
+    func confirmReady(generation: Int) {
+        guard generation == lifecycle.generation else { return }
+        guard driver.isRunning else {
+            failProcess(generation: generation, reason: "The \(record.provider.title) process stopped before it was ready.")
+            return
+        }
+        guard lifecycle.markReady(generation: generation) else { return }
+        processState = lifecycle.state
+        statusText = "Ready"
+        refreshInsertionAvailability()
+        schedulePrefill(generation: generation)
     }
 
-    private func insert(text: String, ids: [UUID]) {
-        guard runActive == false else { return }
-        terminal.send(txt: "\u{1B}[200~\(text)\u{1B}[201~")
+    private func schedulePrefill(generation: Int) {
+        guard generation == lifecycle.generation, processState == .ready else { return }
+        guard inputBuffer.isEmpty, case .insert(let text, let ids) = insertionPlan() else { return }
+        prefillTimer = Timer.scheduledTimer(withTimeInterval: 1.6, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                _ = self?.deliver(text, ids: ids, generation: generation)
+            }
+        }
+    }
+
+    private func autoInsertPendingJoins() {
+        guard case .insert(let text, let ids) = insertionPlan() else { return }
+        _ = deliver(text, ids: ids, generation: lifecycle.generation)
+    }
+
+    func insertJoinedPrompts() {
+        let plan = insertionPlan()
+        switch plan {
+        case .insert(let text, let ids):
+            _ = deliver(text, ids: ids, generation: lifecycle.generation)
+        case .unavailable(let reason):
+            insertionNotice = reason
+            canInsertJoinedPrompts = false
+            statusText = reason
+        }
+    }
+
+    @discardableResult
+    private func deliver(_ text: String, ids: [UUID], generation: Int) -> Bool {
+        guard generation == lifecycle.generation, processState == .ready, !runActive, driver.isRunning else {
+            failProcess(generation: generation, reason: "The provider is not accepting composer input. Retry before inserting joined prompts.")
+            return false
+        }
+        driver.send("\u{1B}[200~\(text)\u{1B}[201~")
+        guard driver.isRunning else {
+            failProcess(generation: generation, reason: "The provider stopped while joined prompts were being inserted.")
+            return false
+        }
         inputBuffer += text
         insertedBatch.append(contentsOf: ids)
-        canInsertJoinedPrompts = false
+        insertedJoinIDs.formUnion(ids)
         statusText = "Prompt ready — edit, then Send"
+        refreshInsertionAvailability()
+        return true
+    }
+
+    private func failProcess(generation: Int, reason: String) {
+        guard lifecycle.fail(generation: generation, reason: reason) else { return }
+        processState = lifecycle.state
+        canInsertJoinedPrompts = false
+        insertionNotice = reason
+        errorText = reason
+        statusText = "Provider unavailable"
+        finishRun(message: "Provider unavailable")
     }
 
     func observeInput(_ bytes: [UInt8]) {
@@ -306,11 +456,13 @@ final class AgentTerminalRuntime: ObservableObject {
     }
 
     private func submit() {
-        guard let store, let manager else { return }
+        guard let store, let manager, !runActive, processState == .ready else { return }
         guard manager.beginRun(cardID: cardID, itemID: itemID) else {
             store.error = "A run is already active for this card."
             return
         }
+        lifecycle.beginRun()
+        processState = lifecycle.state
         baselineAtSend = store.agentDrafts[target]?.text ?? ""
         mergeBase = baselineAtSend
         seenStaging = baselineAtSend
@@ -323,21 +475,28 @@ final class AgentTerminalRuntime: ObservableObject {
         store.persist()
         try? baselineAtSend.write(to: workspace.appendingPathComponent("draft.md"), atomically: true, encoding: .utf8)
         if record.provider == .codex, record.conversationID == nil {
-            startConversationDetection()
+            startConversationDetection(generation: lifecycle.generation)
         }
         if !insertedBatch.isEmpty {
-            store.workspace.consumeJoins(cardID: cardID, itemID: itemID, ids: insertedBatch)
+            let consumedIDs = insertedBatch
+            store.workspace.consumeJoins(cardID: cardID, itemID: itemID, ids: consumedIDs)
+            joinedStack.consume(consumedIDs)
+            insertedJoinIDs.subtract(consumedIDs)
             insertedBatch = []
             store.persist()
         }
         inputBuffer = ""
+        refreshInsertionAvailability()
         manager.refresh()
     }
 
-    private func startPolling() {
+    private func startPolling(generation: Int) {
         pollTimer?.invalidate()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.pollStaging() }
+            Task { @MainActor in
+                guard let self, generation == self.lifecycle.generation else { return }
+                self.pollStaging()
+            }
         }
     }
 
@@ -413,22 +572,49 @@ final class AgentTerminalRuntime: ObservableObject {
     func finishRun(message: String) {
         guard runActive else { return }
         runActive = false
+        lifecycle.finishRun()
+        processState = lifecycle.state
         record.status = .idle
         store?.workspace.updateAgentSession(record)
         store?.persist()
         if statusText == "Working…" || statusText == "" { statusText = message }
+        refreshInsertionAvailability()
         manager?.finishRun(cardID: cardID, itemID: itemID)
     }
 
     func processEnded(_ exitCode: Int32?) {
+        processEnded(exitCode, generation: lifecycle.generation)
+    }
+
+    /// A late callback from a terminated process is ignored because its
+    /// generation no longer matches the current process.
+    func processEnded(_ exitCode: Int32?, generation: Int) {
+        guard lifecycle.end(generation: generation, code: exitCode) else { return }
+        guard manager?.isCurrent(self) != false else { return }
+        processState = lifecycle.state
         finishRun(message: exitCode == 0 ? "Session ended" : "Provider exited")
-        if exitCode != 0, !didClose { errorText = "The provider exited with code \(exitCode ?? -1)." }
+        canInsertJoinedPrompts = false
+        insertionNotice = processState.unavailableReason
+        switch processState {
+        case .failed(let reason):
+            statusText = "Provider unavailable"
+            if !didClose { errorText = reason }
+        case .exited(let code):
+            statusText = code == 0 ? "Session ended" : "Provider exited"
+            if let code, code != 0, !didClose {
+                errorText = "The provider exited with code \(code). Retry to resume this conversation."
+            }
+        default:
+            break
+        }
     }
 
     func stop() {
         didClose = true
-        pollTimer?.invalidate(); prefillTimer?.invalidate(); conversationTimer?.invalidate()
-        terminal.terminate()
+        lifecycle.stop()
+        processState = lifecycle.state
+        pollTimer?.invalidate(); prefillTimer?.invalidate(); readinessTimer?.invalidate(); conversationTimer?.invalidate()
+        driver.terminate()
         if runActive {
             runActive = false
             record.status = .interrupted
@@ -436,6 +622,7 @@ final class AgentTerminalRuntime: ObservableObject {
             store?.persist()
             manager?.finishRun(cardID: cardID, itemID: itemID)
         }
+        canInsertJoinedPrompts = false
         statusText = "Stopped"
     }
 
@@ -470,13 +657,13 @@ final class AgentTerminalRuntime: ObservableObject {
         return found?.1
     }
 
-    private func startConversationDetection() {
+    private func startConversationDetection(generation: Int) {
         guard record.provider == .codex, record.conversationID == nil else { return }
         conversationTimer?.invalidate()
         var attempts = 0
         conversationTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] timer in
             Task { @MainActor in
-                guard let self else { timer.invalidate(); return }
+                guard let self, generation == self.lifecycle.generation else { timer.invalidate(); return }
                 attempts += 1
                 self.detectCodexConversation()
                 if self.record.conversationID != nil || attempts > 140 { timer.invalidate() }
@@ -515,15 +702,23 @@ final class AgentSessionManager: ObservableObject {
     private var runs = AgentRunRegistry()
     private weak var store: CrowStore?
 
-    init() {
-        capabilities = AgentProviderCatalog.capabilities()
+    private let capabilityOverride: [AgentProviderCapability]?
+    var processDriverFactory: (() -> AgentProcessDriver)?
+    var stagingRootOverride: URL?
+    var readinessDelay: TimeInterval = 0.35
+
+    init(capabilities: [AgentProviderCapability]? = nil) {
+        self.capabilityOverride = capabilities
+        self.capabilities = capabilities ?? AgentProviderCatalog.capabilities()
     }
 
     func attach(_ store: CrowStore) {
         guard self.store !== store else { return }
         self.store = store
         store.agentManager = self
-        capabilities = AgentProviderCatalog.capabilities()
+        if capabilityOverride == nil {
+            capabilities = AgentProviderCatalog.capabilities()
+        }
         var changed = false
         for key in store.workspace.agentSessionsByCard.keys {
             guard var sessions = store.workspace.agentSessionsByCard[key] else { continue }
@@ -545,10 +740,43 @@ final class AgentSessionManager: ObservableObject {
 
     func refresh() { revision += 1 }
 
-    private func stagingWorkspace(recordID: UUID) -> URL {
-        let support = ProcessInfo.processInfo.environment["CROW_AGENT_STAGING_PATH"].map { URL(fileURLWithPath: $0) }
+    private var stagingRoot: URL {
+        stagingRootOverride
+            ?? ProcessInfo.processInfo.environment["CROW_AGENT_STAGING_PATH"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Crow/agent-sessions")
-        return support.appendingPathComponent(recordID.uuidString).appendingPathComponent("workspace")
+    }
+
+    private func stagingWorkspace(recordID: UUID) -> URL {
+        stagingRoot.appendingPathComponent(recordID.uuidString).appendingPathComponent("workspace")
+    }
+
+    func isCurrent(_ runtime: AgentTerminalRuntime) -> Bool {
+        runtimes[runtime.recordID] === runtime
+    }
+
+    private func makeRuntime(record: AgentSessionRecord, cardID: UUID, itemID: Int?) -> AgentTerminalRuntime? {
+        guard let store, store.beginAgentDraft(cardID: cardID, itemID: itemID) else { return nil }
+        let runtime = AgentTerminalRuntime(
+            record: record,
+            store: store,
+            manager: self,
+            joins: store.workspace.joins(cardID: cardID, itemID: itemID),
+            supportRoot: stagingRoot,
+            driver: processDriverFactory?()
+        )
+        runtime.readinessDelay = readinessDelay
+        runtimes[record.id] = runtime
+        return runtime
+    }
+
+    private func stopRuntimes(cardID: UUID, itemID: Int?, keeping recordID: UUID? = nil) {
+        let stale = runtimes.filter {
+            $0.value.cardID == cardID && $0.value.itemID == itemID && $0.key != recordID
+        }
+        for (id, runtime) in stale {
+            runtime.stop()
+            runtimes.removeValue(forKey: id)
+        }
     }
 
     func runtime(cardID: UUID, itemID: Int? = nil) -> AgentTerminalRuntime? {
@@ -572,7 +800,7 @@ final class AgentSessionManager: ObservableObject {
             store.error = reason
             return nil
         }
-        let record: AgentSessionRecord
+        var record: AgentSessionRecord
         if let active = store.workspace.activeAgentSession(cardID: cardID, itemID: itemID) {
             record = active
         } else if let existing = store.workspace.agentSessions(cardID: cardID, itemID: itemID).first {
@@ -584,38 +812,47 @@ final class AgentSessionManager: ObservableObject {
                 itemID: itemID,
                 provider: selected,
                 conversationID: selected == .opencode ? "ses_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() : nil,
-                title: itemID.flatMap { store.agentTaskTitle(cardID: cardID, itemID: $0) } ?? "Agent session"
+                title: store.agentDisplayTitle(cardID: cardID, itemID: itemID)
             )
         }
         if let recordCapability = capabilities.first(where: { $0.provider == record.provider }), !recordCapability.isAvailable {
             store.error = recordCapability.unavailableReason
             return nil
         }
-        var resumedRecord = record
-        if resumedRecord.provider == .codex, resumedRecord.conversationID == nil {
-            let cwd = stagingWorkspace(recordID: resumedRecord.id)
+        if let runtime = runtimes[record.id] {
+            switch AgentSessionReopener.decision(
+                state: runtime.processState,
+                provider: runtime.record.provider,
+                conversationID: runtime.record.conversationID
+            ) {
+            case .reuseLiveProcess:
+                runtime.updateJoins(store.workspace.joins(cardID: cardID, itemID: itemID))
+                presentedSessionID = record.id
+                return runtime
+            case .resume, .startFresh:
+                // Replace the exited process with exactly one fresh process.
+                record = runtime.record
+                runtime.stop()
+                runtimes.removeValue(forKey: record.id)
+            }
+        }
+        if record.provider == .codex, record.conversationID == nil {
+            let cwd = stagingWorkspace(recordID: record.id)
             let root = (ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")).appendingPathComponent("sessions")
             if let existing = AgentTerminalRuntime.newestCodexSession(in: root, after: .distantPast, cwd: cwd) {
-                resumedRecord.conversationID = existing
-                store.workspace.updateAgentSession(resumedRecord)
+                record.conversationID = existing
+                store.workspace.updateAgentSession(record)
                 store.persist()
             }
         }
-        if let runtime = runtimes[record.id] {
-            runtime.updateJoins(store.workspace.joins(cardID: cardID, itemID: itemID))
-            presentedSessionID = record.id
-            return runtime
-        }
-        guard store.beginAgentDraft(cardID: cardID, itemID: itemID) else {
+        stopRuntimes(cardID: cardID, itemID: itemID, keeping: record.id)
+        if record.conversationID == nil { record.provider = selected }
+        store.workspace.updateAgentSession(record)
+        store.persist()
+        guard let runtime = makeRuntime(record: record, cardID: cardID, itemID: itemID) else {
             store.error = "The card could not be prepared for an agent session."
             return nil
         }
-        var adjusted = resumedRecord
-        if adjusted.conversationID == nil { adjusted.provider = selected }
-        let runtime = AgentTerminalRuntime(record: adjusted, store: store, manager: self, joins: store.workspace.joins(cardID: cardID, itemID: itemID))
-        runtimes[record.id] = runtime
-        store.workspace.updateAgentSession(adjusted)
-        store.persist()
         presentedSessionID = record.id
         runtime.start()
         refresh()
@@ -633,12 +870,11 @@ final class AgentSessionManager: ObservableObject {
             store.error = capabilities.first(where: { $0.provider == provider })?.unavailableReason ?? "That provider is unavailable."
             return nil
         }
-        guard store.beginAgentDraft(cardID: cardID, itemID: itemID) else { return nil }
+        stopRuntimes(cardID: cardID, itemID: itemID)
         let conversation = provider == .opencode ? "ses_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() : nil
         let record = store.workspace.newAgentSession(cardID: cardID, provider: provider, conversationID: conversation)
         store.persist()
-        let runtime = AgentTerminalRuntime(record: record, store: store, manager: self, joins: store.workspace.joins(cardID: cardID, itemID: itemID))
-        runtimes[record.id] = runtime
+        guard let runtime = makeRuntime(record: record, cardID: cardID, itemID: itemID) else { return nil }
         presentedSessionID = record.id
         runtime.start()
         refresh()
@@ -646,32 +882,64 @@ final class AgentSessionManager: ObservableObject {
     }
 
     @discardableResult
-    func resume(record: AgentSessionRecord) -> AgentTerminalRuntime? {
+    func resume(record original: AgentSessionRecord) -> AgentTerminalRuntime? {
         guard let store else { return nil }
-        guard !runs.isActive(cardID: record.cardID, itemID: record.boardItemID) else {
+        guard !runs.isActive(cardID: original.cardID, itemID: original.boardItemID) else {
             store.error = "Stop the active run before reopening another conversation on this card."
             return nil
         }
-        guard let capability = capabilities.first(where: { $0.provider == record.provider }), capability.isAvailable else {
-            store.error = capabilities.first(where: { $0.provider == record.provider })?.unavailableReason ?? "That provider is unavailable."
+        guard let capability = capabilities.first(where: { $0.provider == original.provider }), capability.isAvailable else {
+            store.error = capabilities.first(where: { $0.provider == original.provider })?.unavailableReason ?? "That provider is unavailable."
             return nil
         }
+        var record = original
         if let runtime = runtimes[record.id] {
-            runtime.updateJoins(store.workspace.joins(cardID: record.cardID, itemID: record.boardItemID))
-            store.workspace.setActiveAgentSession(cardID: record.cardID, itemID: record.boardItemID, id: record.id)
-            store.persist()
-            presentedSessionID = record.id
-            return runtime
+            switch AgentSessionReopener.decision(
+                state: runtime.processState,
+                provider: runtime.record.provider,
+                conversationID: runtime.record.conversationID
+            ) {
+            case .reuseLiveProcess:
+                runtime.updateJoins(store.workspace.joins(cardID: record.cardID, itemID: record.boardItemID))
+                store.workspace.setActiveAgentSession(cardID: record.cardID, itemID: record.boardItemID, id: record.id)
+                store.persist()
+                presentedSessionID = record.id
+                return runtime
+            case .resume, .startFresh:
+                record = runtime.record
+                runtime.stop()
+                runtimes.removeValue(forKey: record.id)
+            }
         }
-        guard store.beginAgentDraft(cardID: record.cardID, itemID: record.boardItemID) else { return nil }
-        let runtime = AgentTerminalRuntime(record: record, store: store, manager: self, joins: store.workspace.joins(cardID: record.cardID, itemID: record.boardItemID))
-        runtimes[record.id] = runtime
+        stopRuntimes(cardID: record.cardID, itemID: record.boardItemID, keeping: record.id)
         store.workspace.setActiveAgentSession(cardID: record.cardID, itemID: record.boardItemID, id: record.id)
         store.persist()
+        guard let runtime = makeRuntime(record: record, cardID: record.cardID, itemID: record.boardItemID) else { return nil }
         presentedSessionID = record.id
         runtime.start()
         refresh()
         return runtime
+    }
+
+    /// Retry the same conversation after a spawn, resume or readiness failure.
+    @discardableResult
+    func retry(_ runtime: AgentTerminalRuntime) -> AgentTerminalRuntime? {
+        guard isCurrent(runtime) else { return nil }
+        var record = runtime.record
+        let cardID = record.cardID
+        let itemID = record.boardItemID
+        runtime.stop()
+        runtimes.removeValue(forKey: record.id)
+        stopRuntimes(cardID: cardID, itemID: itemID, keeping: record.id)
+        record.status = .idle
+        guard let store else { return nil }
+        store.workspace.updateAgentSession(record)
+        store.persist()
+        guard let replacement = makeRuntime(record: record, cardID: cardID, itemID: itemID) else { return nil }
+        presentedSessionID = record.id
+        replacement.start()
+        refresh()
+        return replacement
     }
 
     func closePanel() { presentedSessionID = nil; refresh() }
@@ -698,8 +966,7 @@ final class AgentSessionManager: ObservableObject {
         record.conversationID = provider == .opencode ? "ses_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() : nil
         store?.workspace.updateAgentSession(record)
         store?.persist()
-        let replacement = AgentTerminalRuntime(record: record, store: store!, manager: self, joins: store?.workspace.joins(cardID: record.cardID, itemID: record.boardItemID) ?? JoinStack())
-        runtimes[record.id] = replacement
+        guard let replacement = makeRuntime(record: record, cardID: record.cardID, itemID: record.boardItemID) else { return }
         presentedSessionID = record.id
         replacement.start()
         refresh()

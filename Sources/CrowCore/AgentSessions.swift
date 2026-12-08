@@ -266,13 +266,50 @@ public struct JoinStack: Codable, Equatable, Sendable {
     }
 
     public func compose(ids: Set<UUID>? = nil) -> String {
+        compose(ids: ids, title: nil)
+    }
+
+    /// Composes the selected joins in order. When a title is supplied the exact
+    /// `{title}` token is expanded in each prompt at composition time; the stored
+    /// join snapshot is never rewritten.
+    public func compose(ids: Set<UUID>? = nil, title: String?) -> String {
         let selected = items.filter { ids?.contains($0.id) ?? true }
         return selected.map { item in
             switch item {
-            case .prompt(let prompt): return prompt.text
-            case .file(let file): return "[\(file.name)](\(file.url.absoluteString))"
+            case .prompt(let prompt):
+                guard let title else { return prompt.text }
+                return AgentPromptText.expandingTitle(prompt.text, title: title)
+            case .file(let file):
+                return "[\(file.name)](\(file.url.absoluteString))"
             }
         }.joined(separator: "\n\n")
+    }
+}
+
+public enum AgentPromptText {
+    /// Replaces the exact case-sensitive `{title}` token in one pass. Text
+    /// inserted for the title is not rescanned, so a title containing the token
+    /// stays literal. Whitespace, line breaks and unrelated braces are preserved.
+    public static func expandingTitle(_ text: String, title: String) -> String {
+        let token = "{title}"
+        guard text.contains(token) else { return text }
+        var output = ""
+        var index = text.startIndex
+        while index < text.endIndex {
+            if text[index...].hasPrefix(token) {
+                let before: Character? = index == text.startIndex ? nil : text[text.index(before: index)]
+                let afterIndex = text.index(index, offsetBy: token.count)
+                let after: Character? = afterIndex < text.endIndex ? text[afterIndex] : nil
+                if before != "{" && after != "}" {
+                    output += title
+                    index = afterIndex
+                    continue
+                }
+            }
+            output.append(text[index])
+            index = text.index(after: index)
+        }
+        return output
     }
 }
 
@@ -397,9 +434,14 @@ public enum AgentPrefillPlan: Equatable {
 }
 
 public enum AgentPrefill {
-    public static func plan(joins: JoinStack, isNewSession: Bool, inputIsEmpty: Bool) -> AgentPrefillPlan {
+    public static func plan(
+        joins: JoinStack,
+        isNewSession: Bool,
+        inputIsEmpty: Bool,
+        title: String? = nil
+    ) -> AgentPrefillPlan {
         guard !joins.items.isEmpty else { return .none }
-        let text = joins.compose()
+        let text = joins.compose(title: title)
         guard !text.isEmpty else { return .none }
         let ids = joins.items.map(\.id)
         if inputIsEmpty { return .prefill(text, ids) }
@@ -407,15 +449,191 @@ public enum AgentPrefill {
     }
 }
 
+/// Process-local readiness for a provider terminal. `.starting`, `.ready` and
+/// `.running` describe a live process; `.exited` and `.failed` need recovery.
+public enum AgentProcessState: Equatable, Sendable {
+    case idle
+    case starting
+    case ready
+    case running
+    case exited(Int32?)
+    case failed(String)
+
+    public var isLive: Bool {
+        switch self {
+        case .starting, .ready, .running: return true
+        case .idle, .exited, .failed: return false
+        }
+    }
+
+    public var needsRecovery: Bool {
+        switch self {
+        case .exited, .failed: return true
+        case .idle, .starting, .ready, .running: return false
+        }
+    }
+
+    public var unavailableReason: String? {
+        switch self {
+        case .idle:
+            return "The provider session is not running."
+        case .starting:
+            return "The provider is still starting. Try again when it is ready."
+        case .ready:
+            return nil
+        case .running:
+            return "The provider is working on a response. Wait for it to finish."
+        case .exited(let code):
+            if let code, code != 0 {
+                return "The provider exited with code \(code). Reopen it before inserting joined prompts."
+            }
+            return "The provider session has exited. Reopen it before inserting joined prompts."
+        case .failed(let reason):
+            return "The provider could not start: \(reason)"
+        }
+    }
+}
+
+/// Generation-checked lifecycle so a terminated process cannot mark a newer
+/// process ready, running or exited.
+public struct AgentProcessLifecycle: Equatable, Sendable {
+    public private(set) var state: AgentProcessState = .idle
+    public private(set) var generation = 0
+
+    public init() {}
+
+    public mutating func beginStart() {
+        generation += 1
+        state = .starting
+    }
+
+    @discardableResult
+    public mutating func markReady(generation: Int) -> Bool {
+        guard generation == self.generation, state == .starting else { return false }
+        state = .ready
+        return true
+    }
+
+    public mutating func beginRun() {
+        guard state == .ready else { return }
+        state = .running
+    }
+
+    public mutating func finishRun() {
+        guard state == .running else { return }
+        state = .ready
+    }
+
+    @discardableResult
+    public mutating func end(generation: Int, code: Int32?) -> Bool {
+        guard generation == self.generation, state.isLive else { return false }
+        if let code {
+            state = .exited(code)
+        } else {
+            // A missing exit status usually means the spawn/exec itself failed.
+            state = .failed("The provider process ended without an exit status.")
+        }
+        return true
+    }
+
+    @discardableResult
+    public mutating func fail(generation: Int, reason: String) -> Bool {
+        guard generation == self.generation, state.isLive else { return false }
+        state = .failed(reason)
+        return true
+    }
+
+    public mutating func stop() {
+        generation += 1
+        state = .idle
+    }
+}
+
+public enum AgentInsertionPlan: Equatable, Sendable {
+    case insert(text: String, ids: [UUID])
+    case unavailable(String)
+
+    public var text: String? {
+        if case .insert(let text, _) = self { return text }
+        return nil
+    }
+
+    public var ids: [UUID]? {
+        if case .insert(_, let ids) = self { return ids }
+        return nil
+    }
+
+    public var isAvailable: Bool {
+        if case .insert = self { return true }
+        return false
+    }
+
+    public var unavailableReason: String? {
+        if case .unavailable(let reason) = self { return reason }
+        return nil
+    }
+}
+
+public enum AgentInsertion {
+    /// Plans an editable, unsent insertion of every pending join. Joins whose
+    /// IDs were already delivered in this process are skipped; explicitly joined
+    /// duplicates have distinct IDs and therefore remain distinct.
+    public static func plan(
+        joins: JoinStack,
+        title: String?,
+        insertedIDs: Set<UUID>,
+        state: AgentProcessState
+    ) -> AgentInsertionPlan {
+        if let reason = state.unavailableReason { return .unavailable(reason) }
+        let pending = joins.items.filter { !insertedIDs.contains($0.id) }
+        guard !pending.isEmpty else {
+            return .unavailable("There are no pending joined prompts to insert.")
+        }
+        let text = JoinStack(items: pending).compose(title: title)
+        guard !text.isEmpty else {
+            return .unavailable("There are no pending joined prompts to insert.")
+        }
+        return .insert(text: text, ids: pending.map(\.id))
+    }
+}
+
+public enum AgentReopenDecision: Equatable, Sendable {
+    case reuseLiveProcess
+    case resume(provider: AgentProviderID, conversationID: String)
+    case startFresh(provider: AgentProviderID)
+}
+
+public enum AgentSessionReopener {
+    /// A live process is always reused so closing and reopening the panel never
+    /// starts a duplicate. An exited or failed process is replaced by a fresh
+    /// process that resumes the recorded provider conversation when one exists.
+    public static func decision(
+        state: AgentProcessState,
+        provider: AgentProviderID,
+        conversationID: String?
+    ) -> AgentReopenDecision {
+        if state.isLive { return .reuseLiveProcess }
+        if let conversationID, !conversationID.isEmpty {
+            return .resume(provider: provider, conversationID: conversationID)
+        }
+        return .startFresh(provider: provider)
+    }
+}
+
 public enum AgentHandoff {
-    public static func t3Text(joins: JoinStack, payload: String) -> String {
-        let prefix = joins.compose()
+    public static func t3Text(joins: JoinStack, payload: String, title: String? = nil) -> String {
+        let prefix = joins.compose(title: title)
         guard !prefix.isEmpty else { return payload }
         return prefix + "\n\n" + payload
     }
 
-    public static func t3Link(joins: JoinStack, payload: String, repository: String) throws -> URL {
-        try T3DraftLink.make(text: t3Text(joins: joins, payload: payload), repository: repository)
+    public static func t3Link(
+        joins: JoinStack,
+        payload: String,
+        repository: String,
+        title: String? = nil
+    ) throws -> URL {
+        try T3DraftLink.make(text: t3Text(joins: joins, payload: payload, title: title), repository: repository)
     }
 }
 
