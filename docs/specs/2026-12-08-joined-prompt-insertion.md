@@ -1,6 +1,6 @@
 # Feature: Insert joined prompts and expand the card title
 
-Status: implemented (native provider QA pending)
+Status: implemented, with native Codex verification
 
 Date: 2026-12-08
 
@@ -53,3 +53,7 @@ Native scenarios still to run in the integrated QA pass:
 3. Join a second prompt after the first batch. Expect the button to insert only the new join. Submit, then confirm only the submitted join IDs disappear from the pending list; close without sending/abort a process and confirm the joins remain.
 4. Verify the unavailable reason during startup, a run and after exit, then Retry recovery. Repeat on another available provider and with a T3 draft for the same target.
 5. Confirm the prompt template file, joined note and source Markdown bytes are unchanged, and that board join rows/layout/Escape owned by the parallel worker still behave as specified.
+
+### Integrated verification
+
+With the supplied Markdown prompt and a disposable card titled Credit Card Categorisation, native Codex showed the expanded title on automatic prefill and when Insert joined prompts appended the template at the cursor to an existing draft. The draft remained editable. Explicit submission consumed the inserted join and the original note bytes were unchanged. Automated checks cover the expanded T3 payload and limit. Other providers and live T3 draft delivery were not exercised in this pass.

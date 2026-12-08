@@ -37,6 +37,9 @@ struct AgentSessionPanel: View {
         .clipShape(RoundedRectangle(cornerRadius: CrowTheme.Radius.focusedCard))
         .shadow(color: .black.opacity(0.4), radius: 30)
         .onAppear { editorFocused = true }
+        .onChange(of: store.workspace.joins(cardID: runtime.cardID, itemID: runtime.itemID)) { stack in
+            runtime.updateJoins(stack)
+        }
     }
 
     /// Clicking the panel's background is the explicit way to leave an input

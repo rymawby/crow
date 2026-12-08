@@ -11,6 +11,7 @@ final class FakeAgentProcessDriver: AgentProcessDriver {
         let directory: URL
     }
 
+    var acceptsBracketedPaste = true
     var isRunning = false
     var startSucceeds = true
     private(set) var starts: [Start] = []
@@ -168,6 +169,49 @@ final class AgentRuntimeTests: XCTestCase {
         XCTAssertEqual(store.workspace.activeAgentSession(cardID: card.id)?.id, record.id)
     }
 
+    func testCodexRolloutMatchesCanonicalStagingDirectoryOnly() throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cwd = root.appendingPathComponent("staging")
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let alias = root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: cwd)
+        let sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        for (id, path) in [("correct", alias.path), ("wrong", cwd.path + "-other")] {
+            let event: [String: Any] = ["type": "session_meta", "payload": ["id": id, "cwd": path]]
+            try JSONSerialization.data(withJSONObject: event).write(to: sessions.appendingPathComponent(id + ".jsonl"))
+        }
+        XCTAssertEqual(AgentTerminalRuntime.newestCodexSession(in: sessions, after: .distantPast, cwd: cwd), "correct")
+    }
+
+    func testRunningProcessWithoutPasteModeDoesNotAcceptJoinedPrompts() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (store, card, _) = try await makeStore(root: root)
+        store.workspace.addJoinPrompt(cardID: card.id, name: "Spec", text: "Fixture")
+        let manager = availableCodexManager()
+        let driver = FakeAgentProcessDriver()
+        driver.acceptsBracketedPaste = false
+        manager.processDriverFactory = { driver }
+        manager.stagingRootOverride = root.appendingPathComponent("staging")
+        manager.readinessDelay = 0.01
+        manager.attach(store)
+
+        let runtime = try XCTUnwrap(manager.openSession(cardID: card.id))
+        runtime.confirmReady(generation: runtime.processGeneration)
+        XCTAssertFalse(runtime.canInsertJoinedPrompts)
+        runtime.insertJoinedPrompts()
+        XCTAssertTrue(driver.sends.isEmpty)
+        XCTAssertEqual(store.workspace.joins(cardID: card.id).items.count, 1)
+
+        driver.acceptsBracketedPaste = true
+        runtime.confirmReady(generation: runtime.processGeneration)
+        XCTAssertTrue(runtime.canInsertJoinedPrompts)
+        runtime.insertJoinedPrompts()
+        XCTAssertEqual(driver.sends.count, 1)
+    }
+
     func testReadinessFailureIsActionableAndRetryStartsExactlyOneReplacement() async throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -271,6 +315,9 @@ final class AgentRuntimeTests: XCTestCase {
         XCTAssertTrue(driver.sends[0].contains("feature: Credit Card Categorisation."))
         runtime.insertJoinedPrompts()
         XCTAssertEqual(driver.sends.count, 1, "A repeated click must not repeat the same joins")
+        try await Task.sleep(nanoseconds: 1_700_000_000)
+        XCTAssertEqual(driver.sends.count, 1, "The startup prefill must skip a batch inserted manually")
+
 
         let secondJoin = store.workspace.addJoinPrompt(cardID: card.id, name: "Later", text: "Then do {title} again.")
         store.persist()
