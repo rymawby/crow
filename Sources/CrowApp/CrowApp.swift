@@ -984,20 +984,33 @@ struct NewCardRequest: Identifiable {
         guard let itemID else { return .note(cardID: cardID) }
         let board = KanbanBoard(markdown: snapshot.text)
         guard let item = board.columns.lazy.flatMap({ $0.cards }).first(where: { $0.id == itemID }) else { return nil }
-        let text = ([item.text] + item.details).joined(separator: "\n")
-        for reference in WikiReference.parse(text) where !reference.embedded {
-            switch resolveWiki(reference, source: card.url, candidates: wikiCandidates) {
-            case .found(let index):
-                let url = wikiCandidates[index].resolvingSymlinksInPath().standardizedFileURL
-                if let target = cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url }) ?? linkedCards[url] {
-                    return .note(cardID: target.id)
-                }
-                if let target = loadFocusedLinkedCard(url: url) { return .note(cardID: target.id) }
-            case .ambiguous, .missing:
-                continue
-            }
+        if let target = linkedTaskNote(board: card, item: item, loadIfNeeded: true) {
+            return .note(cardID: target.id)
         }
         return .task(boardID: cardID, itemID: itemID)
+    }
+
+    func boardTaskJoins(board: Card, item: KanbanBoard.Item) -> JoinStack {
+        if let target = linkedTaskNote(board: board, item: item, loadIfNeeded: false) {
+            return workspace.joins(cardID: target.id)
+        }
+        return workspace.joins(cardID: board.id, itemID: item.id)
+    }
+
+    private func linkedTaskNote(board: Card, item: KanbanBoard.Item, loadIfNeeded: Bool) -> Card? {
+        let text = ([item.text] + item.details).joined(separator: "\n")
+        for reference in WikiReference.parse(text) where !reference.embedded {
+            let candidates = wikiCandidates
+            guard case .found(let index) = resolveWiki(reference, source: board.url, candidates: candidates) else { continue }
+            let url = candidates[index].resolvingSymlinksInPath().standardizedFileURL
+            if let target = cards.first(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == url }) ?? linkedCards[url] {
+                return target
+            }
+            if loadIfNeeded, let target = loadFocusedLinkedCard(url: url) {
+                return target
+            }
+        }
+        return nil
     }
 
     /// Load a vault-linked note on demand so a Kanban card that is only
@@ -4075,7 +4088,7 @@ struct ContentView: View {
                                                             ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in wikiLine(detail, source: card).font(.caption) }
                                                             Button("Open card") { if let c = displayBoard.columns.firstIndex(where: { $0.id == column.id }), let r = column.cards.firstIndex(where: { $0.id == item.id }) { kanbanCursor.select(column: c, row: r); kanbanSelectionValid = true }; selectedBoardItem = item }.font(.caption)
                                                         }
-                                                        JoinedRowView(stack: store.workspace.joins(cardID: card.id, itemID: item.id), availableWidth: CrowTheme.Layout.columnWidth - CrowTheme.Space.medium * 4)
+                                                        JoinedRowView(stack: store.boardTaskJoins(board: card, item: item), availableWidth: CrowTheme.Layout.columnWidth - CrowTheme.Space.medium * 4)
                                                     }
                                                     .frame(maxWidth: .infinity, alignment: .leading).padding(12)
                                                     .background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))

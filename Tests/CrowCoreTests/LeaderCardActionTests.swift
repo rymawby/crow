@@ -200,6 +200,9 @@ final class LeaderCardActionTests: XCTestCase {
         let focus = try XCTUnwrap(store.leaderFocus(cardID: boardCard.id, itemID: item.id))
         guard case .note(let targetID) = focus else { return XCTFail("Expected the linked note, got \(focus)") }
         XCTAssertEqual(targetID, linkedCard.id)
+        store.workspace.addJoinPrompt(cardID: linkedCard.id, name: "Linked prompt", text: "Fixture")
+        store.workspace.addJoinPrompt(cardID: boardCard.id, itemID: item.id, name: "Unrelated task prompt", text: "Fixture")
+        XCTAssertEqual(store.boardTaskJoins(board: boardCard, item: item).items.map(\.displayName), ["Linked prompt"])
         XCTAssertNil(store.leaderRevealDisabledReason(cardID: boardCard.id, itemID: item.id))
         let revealedLinked = try store.leaderSourceFile(cardID: targetID)
         store.revealInFinder(revealedLinked)
