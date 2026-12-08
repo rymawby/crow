@@ -31,6 +31,14 @@ offered until its adapter passes the same fixture checks.
 The prompt composer is prefilled with a bracketed paste and is never submitted by Crow. Crow detects
 the user's Return in the terminal, writes the current Crow draft to staging, starts one run for that
 card and consumes only the join batch that was inserted. Results are read from the staging draft.
+Joined prompt text expands the exact `{title}` token at composition time from the same displayed
+target title as the panel; the stored join snapshot and the Markdown template remain verbatim.
+
+Each spawn has a process generation and a process-local phase (`starting`, `ready`, `running`,
+`exited`, `failed`). Closing the panel only detaches the UI. Reopening reuses a live process and
+replaces an exited or failed one with exactly one fresh spawn, resuming the recorded provider
+conversation when an ID exists. Late callbacks from a replaced process are ignored by generation and
+manager identity.
 Crow computes line hunks against the sent baseline and merges them into the current Crow draft:
 clear hunks apply in Direct apply mode and grouped as one undo; overlapping or ambiguous hunks are
 kept and shown as conflicts. Review mode shows the merged proposal and waits for Apply. Only `⌘S`

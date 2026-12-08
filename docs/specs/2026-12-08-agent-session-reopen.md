@@ -1,6 +1,6 @@
 # Feature: Reopen an exited agent session
 
-Status: draft
+Status: implemented, with native Codex verification
 
 Date: 2026-12-08
 
@@ -34,4 +34,24 @@ Start test-first and record the observed failure before implementing. Use dispos
 
 ## Evidence and remaining work
 
-Acceptance criteria are specified. Implementation and verification are pending.
+Implementation (2026-12-08, branch `t3/agent-session-reopen` off merged main `1eca22f`):
+
+- Red: `swift test --filter 'AgentSessionTests|AgentSessionReopenCoreTests|AgentRuntimeTests'` failed to compile with `cannot find type 'AgentProcessDriver' in scope`, after the new reopen, lifecycle and insertion tests were added first. The failure was the missing contract, not a pre-existing test failure.
+- Green: the same targeted filter passed 51 tests, 0 failures. Full `swift test` passed 236 tests, 0 failures. `swift build` and `scripts/build-app.sh` completed.
+- `AgentProcessLifecycle` is generation-checked: a late exit from a terminated process cannot mark a newer process ready, running, exited or failed. `stop()` also invalidates late callbacks.
+- `AgentSessionReopener` reuses a live process and replaces an exited or failed one. Reopen resumes the recorded provider conversation when a non-empty conversation ID exists and starts cleanly when it does not.
+- `AgentSessionManager.openSession`, `resume` and `retry` replace exited runtimes and stop any other runtime for the same target, so a rapid close/reopen keeps one process. `closePanel` still detaches without terminating a live process.
+- Runtime tests with a fake process driver cover: close/reopen reuses the same runtime and one start; exit then reopen starts one replacement with `resume <conversation>`; a conversation that never started remotely starts without `resume`; a late callback leaves the replacement starting; stale runtimes are stopped.
+- Spawn, readiness and delivery failures set an actionable state. The panel shows the reason with Retry (same conversation) and New session (new history record), while the draft and pending joins are preserved.
+- Readiness requires a live process and the provider enabling the terminal’s bracketed-paste mode. A timeout offers Retry or New session. Real Codex verification exercised the composer after resume.
+
+Native scenarios still to run in the integrated QA pass:
+
+1. Start Crow with disposable `CROW_WORKSPACE_PATH` and `CROW_AGENT_STAGING_PATH`; open a disposable note; start Codex; send a message; exit Codex in the terminal; close the panel; reopen. Expect one resumed process and an interactive composer for the saved conversation.
+2. Close the panel while Codex is alive, reopen immediately, and repeat rapidly. Expect the same conversation and one process (check `ps` for the staging directory).
+3. Force a launch failure and a clean exit. Expect the reason plus Retry and New session; Retry resumes the same conversation, New session keeps history, draft and pending joins.
+4. Confirm the original note stays read-only, no unsaved draft is written to disk, and Escape/panel sizing are unchanged (owned by the parallel layout worker).
+
+### Integrated verification
+
+With a disposable workspace, Codex exited inside the panel and showed Session ended. Close returned to the board. Reopening resumed the prior conversation, showed its earlier reply and accepted further typing. A focused regression covers resolving the recorded rollout from the canonical staging directory. OpenCode and Claude recovery were not repeated in the native app.
