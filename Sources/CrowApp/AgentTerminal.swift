@@ -819,15 +819,6 @@ final class AgentSessionManager: ObservableObject {
             store.error = recordCapability.unavailableReason
             return nil
         }
-        if record.provider == .codex, record.conversationID == nil {
-            let cwd = stagingWorkspace(recordID: record.id)
-            let root = (ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")).appendingPathComponent("sessions")
-            if let existing = AgentTerminalRuntime.newestCodexSession(in: root, after: .distantPast, cwd: cwd) {
-                record.conversationID = existing
-                store.workspace.updateAgentSession(record)
-                store.persist()
-            }
-        }
         if let runtime = runtimes[record.id] {
             switch AgentSessionReopener.decision(
                 state: runtime.processState,
@@ -843,6 +834,15 @@ final class AgentSessionManager: ObservableObject {
                 record = runtime.record
                 runtime.stop()
                 runtimes.removeValue(forKey: record.id)
+            }
+        }
+        if record.provider == .codex, record.conversationID == nil {
+            let cwd = stagingWorkspace(recordID: record.id)
+            let root = (ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")).appendingPathComponent("sessions")
+            if let existing = AgentTerminalRuntime.newestCodexSession(in: root, after: .distantPast, cwd: cwd) {
+                record.conversationID = existing
+                store.workspace.updateAgentSession(record)
+                store.persist()
             }
         }
         stopRuntimes(cardID: cardID, itemID: itemID, keeping: record.id)
