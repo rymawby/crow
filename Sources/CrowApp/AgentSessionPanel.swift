@@ -36,7 +36,7 @@ struct AgentSessionPanel: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(runtime.itemID.flatMap { store.agentTaskTitle(cardID: runtime.cardID, itemID: $0) } ?? store.card(id: runtime.cardID)?.projection?.title ?? "Agent session").font(.title3.bold())
+                Text(store.agentDisplayTitle(cardID: runtime.cardID, itemID: runtime.itemID)).font(.title3.bold())
                 Text("\(runtime.record.provider.title) · \(runtime.statusText)").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
             }
             Spacer()
@@ -197,16 +197,36 @@ struct AgentSessionPanel: View {
                 Button(runtime.record.editMode == .review ? "Review changes · on" : "Review changes · off") {
                     manager.setEditMode(runtime.record.editMode == .review ? .direct : .review, runtime: runtime)
                 }.font(.caption)
-                if runtime.canInsertJoinedPrompts {
-                    Button("Insert joined prompts") { runtime.insertJoinedPrompts() }.font(.caption)
+                if runtime.hasPendingJoinedPrompts {
+                    Button("Insert joined prompts") { runtime.insertJoinedPrompts() }
+                        .font(.caption)
+                        .disabled(!runtime.canInsertJoinedPrompts)
+                        .help(runtime.insertionNotice ?? "Insert the pending joins at the composer cursor.")
                 }
+            }
+            if runtime.hasPendingJoinedPrompts, !runtime.canInsertJoinedPrompts, let notice = runtime.insertionNotice {
+                Text(notice).font(.caption2).foregroundColor(CrowTheme.Palette.secondary)
             }
             AgentTerminalRepresentable(terminal: runtime.terminal)
                 .frame(minWidth: 300, minHeight: 220)
                 .background(Color.black)
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.14)))
             Text("The prefill is editable and is not sent until you press Return.").font(.caption2).foregroundColor(CrowTheme.Palette.secondary)
-            if let error = runtime.errorText { Text(error).font(.caption).foregroundColor(CrowTheme.Palette.amber) }
+            if let error = runtime.errorText, !runtime.needsRecovery {
+                Text(error).font(.caption).foregroundColor(CrowTheme.Palette.amber)
+            }
+            if runtime.needsRecovery {
+                HStack(spacing: 8) {
+                    Text(runtime.recoveryMessage ?? "The provider needs attention.")
+                        .font(.caption)
+                        .foregroundColor(CrowTheme.Palette.amber)
+                    Spacer()
+                    Button("Retry") { _ = manager.retry(runtime) }.font(.caption)
+                    Button("New session") {
+                        _ = manager.newSession(cardID: runtime.cardID, itemID: runtime.itemID, provider: runtime.record.provider)
+                    }.font(.caption)
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

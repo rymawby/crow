@@ -331,4 +331,215 @@ final class AgentSessionTests: XCTestCase {
         XCTAssertFalse(targets.canEdit(URL(fileURLWithPath: "/tmp/ref.md")))
         XCTAssertEqual(targets.readOnlyFiles, [URL(fileURLWithPath: "/tmp/ref.md")])
     }
+
+    // MARK: - Join title expansion and insertion
+
+    func testTitleTokenExpandsEveryOccurrenceInOnePassAndPreservesTemplateText() {
+        let template = """
+        You are an expert spec writer. I want to create a spec for a new feature: {title}. \
+        Keep the prose on this line and preserve it exactly.
+
+        ## Problem and outcome
+
+        Describe {title} and its {title} behaviour.
+        """
+        let expanded = AgentPromptText.expandingTitle(template, title: "Credit Card Categorisation")
+        XCTAssertTrue(expanded.hasPrefix(
+            "You are an expert spec writer. I want to create a spec for a new feature: Credit Card Categorisation. Keep the prose on this line and preserve it exactly."
+        ))
+        XCTAssertTrue(expanded.hasSuffix("Describe Credit Card Categorisation and its Credit Card Categorisation behaviour."))
+        XCTAssertFalse(expanded.contains("{title}"))
+        XCTAssertEqual(expanded.components(separatedBy: "\n\n").count, template.components(separatedBy: "\n\n").count)
+    }
+
+    func testTitleExpansionLeavesUnrelatedBracesLiteralAndNeverReexpandsTheTitle() {
+        let expanded = AgentPromptText.expandingTitle(
+            "Feature: {title}. Literal {Title}, {other}, {{title}} and {title}.",
+            title: "Uses {title} literally"
+        )
+        XCTAssertEqual(
+            expanded,
+            "Feature: Uses {title} literally. Literal {Title}, {other}, {{title}} and Uses {title} literally."
+        )
+        XCTAssertEqual(
+            AgentPromptText.expandingTitle("Plan {title}\n{title}.", title: "Café — 分類"),
+            "Plan Café — 分類\nCafé — 分類."
+        )
+        XCTAssertEqual(AgentPromptText.expandingTitle("Literal {titles} and {{title}}.", title: "Card"),
+                       "Literal {titles} and {{title}}.")
+    }
+
+    func testJoinStackComposeExpandsTitleWithoutChangingTheStoredSnapshot() {
+        var stack = JoinStack()
+        _ = stack.addPrompt(
+            name: "Spec",
+            text: "I want to create a spec for a new feature: {title}.\nThen write the rest."
+        )
+        XCTAssertEqual(
+            stack.compose(title: "Credit Card Categorisation"),
+            "I want to create a spec for a new feature: Credit Card Categorisation.\nThen write the rest."
+        )
+        XCTAssertEqual(stack.items.first?.promptText, "I want to create a spec for a new feature: {title}.\nThen write the rest.")
+    }
+
+    func testPrefillExpandsTitleForTheTargetCard() {
+        var stack = JoinStack()
+        let id = stack.addPrompt(name: "Spec", text: "Feature: {title}.")
+        let plan = AgentPrefill.plan(joins: stack, isNewSession: true, inputIsEmpty: true, title: "Credit Card Categorisation")
+        XCTAssertEqual(plan, .prefill("Feature: Credit Card Categorisation.", [id]))
+    }
+
+    func testInsertionIsUnavailableWithAnActionableReasonUntilTheProviderIsReady() {
+        var stack = JoinStack()
+        _ = stack.addPrompt(name: "Spec", text: "Feature: {title}.")
+
+        for (state, reasonFragment) in [
+            (AgentProcessState.starting, "still starting"),
+            (AgentProcessState.running, "working on a response"),
+            (AgentProcessState.exited(0), "has exited"),
+            (AgentProcessState.failed("sandbox denied the launch"), "could not start")
+        ] {
+            guard case .unavailable(let reason) = AgentInsertion.plan(joins: stack, title: "Card", insertedIDs: [], state: state) else {
+                return XCTFail("Expected unavailable for \(state)")
+            }
+            XCTAssertTrue(reason.localizedCaseInsensitiveContains(reasonFragment), "\(reason) should mention \(reasonFragment)")
+        }
+
+        guard case .insert(let text, _) = AgentInsertion.plan(joins: stack, title: "Card", insertedIDs: [], state: .ready) else {
+            return XCTFail("Expected insertion when ready")
+        }
+        XCTAssertEqual(text, "Feature: Card.")
+    }
+
+    func testRepeatedInsertionSkipsAlreadyDeliveredIDsButKeepsDuplicateJoinsDistinct() {
+        var stack = JoinStack()
+        let first = stack.addPrompt(name: "Spec", text: "One {title}")
+        let duplicate = stack.addPrompt(name: "Spec", text: "One {title}")
+        let later = stack.addPrompt(name: "Later", text: "Two {title}")
+
+        guard case .insert(let initial, let initialIDs) = AgentInsertion.plan(
+            joins: stack, title: "Card", insertedIDs: [], state: .ready
+        ) else { return XCTFail("Expected initial insertion") }
+        XCTAssertEqual(initial, "One Card\n\nOne Card\n\nTwo Card")
+        XCTAssertEqual(initialIDs, [first, duplicate, later])
+
+        guard case .insert(let afterFirst, let remainingIDs) = AgentInsertion.plan(
+            joins: stack, title: "Card", insertedIDs: Set([first, duplicate]), state: .ready
+        ) else { return XCTFail("Expected the later join to remain insertable") }
+        XCTAssertEqual(afterFirst, "Two Card")
+        XCTAssertEqual(remainingIDs, [later])
+
+        guard case .unavailable = AgentInsertion.plan(
+            joins: stack, title: "Card", insertedIDs: Set([first, duplicate, later]), state: .ready
+        ) else { return XCTFail("Repeated clicks must not repeat already inserted joins") }
+    }
+
+    func testInsertionWithoutPendingPromptsIsUnavailable() {
+        guard case .unavailable = AgentInsertion.plan(joins: JoinStack(), title: "Card", insertedIDs: [], state: .ready) else {
+            return XCTFail("Expected unavailable without joins")
+        }
+    }
+
+    func testT3CompositionExpandsTheTitleBeforeApplyingTheLinkLimit() throws {
+        var stack = JoinStack()
+        _ = stack.addPrompt(name: "Spec", text: "Feature: {title}.")
+        let short = try AgentHandoff.t3Link(
+            joins: stack,
+            payload: "",
+            repository: "rymawby/crow",
+            title: "Credit Card Categorisation"
+        )
+        XCTAssertTrue(short.absoluteString.removingPercentEncoding?.contains("Feature: Credit Card Categorisation.") == true)
+
+        let longTitle = String(repeating: "x", count: 8_050)
+        XCTAssertThrowsError(try AgentHandoff.t3Link(
+            joins: stack,
+            payload: "",
+            repository: "rymawby/crow",
+            title: longTitle
+        )) {
+            XCTAssertEqual($0 as? T3DraftLink.LinkError, .tooLong)
+        }
+        XCTAssertEqual(stack.items.count, 1)
+    }
+}
+
+final class AgentSessionReopenCoreTests: XCTestCase {
+    func testProcessLifecycleRequiresReadinessAndIgnoresLateCallbacksFromAnEarlierProcess() {
+        var lifecycle = AgentProcessLifecycle()
+        XCTAssertEqual(lifecycle.state, .idle)
+        XCTAssertFalse(lifecycle.state.isLive)
+
+        lifecycle.beginStart()
+        let first = lifecycle.generation
+        XCTAssertEqual(lifecycle.state, .starting)
+        XCTAssertTrue(lifecycle.state.isLive)
+        XCTAssertFalse(lifecycle.state.needsRecovery)
+        XCTAssertFalse(lifecycle.markReady(generation: first + 1))
+        XCTAssertEqual(lifecycle.state, .starting)
+        XCTAssertTrue(lifecycle.markReady(generation: first))
+        XCTAssertEqual(lifecycle.state, .ready)
+        XCTAssertEqual(lifecycle.state.unavailableReason, nil)
+
+        lifecycle.beginRun()
+        XCTAssertEqual(lifecycle.state, .running)
+        lifecycle.finishRun()
+        XCTAssertEqual(lifecycle.state, .ready)
+
+        lifecycle.beginStart()
+        let second = lifecycle.generation
+        XCTAssertNotEqual(first, second)
+        // The terminated process reports after the replacement has started.
+        XCTAssertFalse(lifecycle.end(generation: first, code: 1))
+        XCTAssertEqual(lifecycle.state, .starting)
+        XCTAssertTrue(lifecycle.end(generation: second, code: 1))
+        XCTAssertFalse(lifecycle.state.isLive)
+        XCTAssertTrue(lifecycle.state.needsRecovery)
+        XCTAssertNotNil(lifecycle.state.unavailableReason)
+    }
+
+    func testProcessLifecycleStopInvalidatesLateCallbacks() {
+        var lifecycle = AgentProcessLifecycle()
+        lifecycle.beginStart()
+        let generation = lifecycle.generation
+        XCTAssertTrue(lifecycle.markReady(generation: generation))
+        lifecycle.stop()
+        XCTAssertEqual(lifecycle.state, .idle)
+        XCTAssertFalse(lifecycle.end(generation: generation, code: 0))
+    }
+
+    func testReopenDecisionReusesLiveProcessesAndResumesRecordedConversations() {
+        XCTAssertEqual(
+            AgentSessionReopener.decision(state: .starting, provider: .codex, conversationID: "conversation"),
+            .reuseLiveProcess
+        )
+        XCTAssertEqual(
+            AgentSessionReopener.decision(state: .ready, provider: .codex, conversationID: "conversation"),
+            .reuseLiveProcess
+        )
+        XCTAssertEqual(
+            AgentSessionReopener.decision(state: .running, provider: .codex, conversationID: "conversation"),
+            .reuseLiveProcess
+        )
+        XCTAssertEqual(
+            AgentSessionReopener.decision(state: .exited(0), provider: .codex, conversationID: "conversation"),
+            .resume(provider: .codex, conversationID: "conversation")
+        )
+        XCTAssertEqual(
+            AgentSessionReopener.decision(state: .failed("launch failed"), provider: .opencode, conversationID: "session"),
+            .resume(provider: .opencode, conversationID: "session")
+        )
+        XCTAssertEqual(
+            AgentSessionReopener.decision(state: .failed("launch failed"), provider: .codex, conversationID: nil),
+            .startFresh(provider: .codex)
+        )
+    }
+
+    func testProviderStateReasonsAreActionable() {
+        XCTAssertTrue(AgentProcessState.starting.unavailableReason?.contains("starting") == true)
+        XCTAssertTrue(AgentProcessState.running.unavailableReason?.contains("working") == true)
+        XCTAssertTrue(AgentProcessState.exited(nil).unavailableReason?.contains("exited") == true)
+        XCTAssertTrue(AgentProcessState.failed("no sandbox").unavailableReason?.contains("no sandbox") == true)
+        XCTAssertNil(AgentProcessState.ready.unavailableReason)
+    }
 }
