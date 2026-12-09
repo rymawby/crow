@@ -100,7 +100,7 @@ Add the root board Markdown to the workspace and open it as a Kanban board. Crow
 
 On an Obsidian board, moving a card with Command-Left / Command-H or Command-Right / Command-L writes the move to that board file immediately. The write checks the file revision and lock state. Cards are inserted at the top of the destination column.
 
-On board screens, use Command–arrow keys or Command–H/J/K/L to move the selected card; vertical moves reorder it within its column. Command–Shift–P opens the Command Palette (`Command Palette…` in the File menu); Command–K still moves the selected card up. `scripts/build-app.sh` builds an optimized Release app.
+On board screens, use Command–arrow keys or Command–H/J/K/L to move the selected card; vertical moves reorder it within its column. Command–Shift–P opens the Command Palette (`Command Palette…` in the File menu); Command–K still moves the selected card up. The palette also accepts Shift–Control–P when macOS or a remapper such as Karabiner-Elements swaps Command and Control. `scripts/build-app.sh` builds an optimized Release app.
 
 The Command Palette searches commands, authorized Obsidian boards, sidebar views and the active board’s columns in one ranked list. It can create a zero-column board, focus or clear the active text filter, save a standalone board filter as a local view, add a column, jump to a column, and retrace board/view history. Standalone board filters last for the session; Recent Boards, standalone views and their board references persist in workspace JSON. Create New Board and Add Column only write after their normal checks; creating a board does not add it to aggregate workspace membership.
 

@@ -64,6 +64,25 @@ public struct PaletteItem: Identifiable, Sendable, Equatable {
 
 public typealias PaletteKind = PaletteCandidate.Kind
 
+/// Recognizes `⌘⇧P` by physical key as well as by produced character. Physical
+/// key routing keeps the palette reachable on remapped, non-Latin and
+/// alternative keyboard layouts, matching `BoardKeyRouter`. Control is accepted
+/// in place of Command because a system remapper may swap those logical flags.
+public enum PaletteShortcut {
+    /// Virtual key code for the physical P key on ANSI, ISO and JIS keyboards.
+    public static let keyCodeP: UInt16 = 35
+
+    public static func matches(keyCode: UInt16, characters: String?,
+                               hasCommand: Bool, hasShift: Bool,
+                               hasOption: Bool, hasControl: Bool) -> Bool {
+        // Command is the normal primary modifier. Control is accepted as well
+        // because macOS modifier remapping (for example a Karabiner-Elements
+        // Command/Control swap) changes which logical flag reaches the app.
+        guard hasShift, !hasOption, hasCommand || hasControl else { return false }
+        return keyCode == keyCodeP || characters?.lowercased() == "p"
+    }
+}
+
 public enum PaletteSearch {
     /// Rank 0: exact name. 1: name prefix. 2: every query word appears as a
     /// contiguous substring. 3: in-order fuzzy match ignoring whitespace.

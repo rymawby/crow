@@ -4842,8 +4842,13 @@ struct BoardKeyboard: NSViewRepresentable {
             guard let window = NSApplication.shared.keyWindow, !(window is NSPanel),
                   window.attachedSheet == nil, window.sheetParent == nil,
                   event.window == nil || event.window === window else { return event }
-            if event.modifierFlags.intersection([.command, .shift, .option, .control]) == [.command, .shift],
-               event.charactersIgnoringModifiers?.lowercased() == "p" {
+            let shortcutFlags = event.modifierFlags
+            if PaletteShortcut.matches(keyCode: event.keyCode,
+                                       characters: event.charactersIgnoringModifiers,
+                                       hasCommand: shortcutFlags.contains(.command),
+                                       hasShift: shortcutFlags.contains(.shift),
+                                       hasOption: shortcutFlags.contains(.option),
+                                       hasControl: shortcutFlags.contains(.control)) {
                 NotificationCenter.default.post(name: .crowPalette, object: nil); return nil
             }
             if coordinator?.paletteOpen == true { return event }

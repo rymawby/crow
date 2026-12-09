@@ -126,7 +126,24 @@ public enum AutomationConfiguration {
         #endif
     }
 
+    /// `Yams.load` force-unwraps every mapping key as a string, so a complex
+    /// key would trap instead of reporting a configuration error.
+    private static func containsNonScalarKey(_ node: Node) -> Bool {
+        if let mapping = node.mapping {
+            return mapping.contains { key, value in
+                key.scalar == nil || containsNonScalarKey(value)
+            }
+        }
+        if let sequence = node.sequence {
+            return sequence.contains(where: containsNonScalarKey)
+        }
+        return false
+    }
+
     public static func decode(_ text: String) throws -> AutomationRuleSet {
+        if let root = try? Yams.compose(yaml: text), containsNonScalarKey(root) {
+            throw AutomationError.invalidConfiguration("The root must use string keys.")
+        }
         let raw: Any
         do { raw = try Yams.load(yaml: text) ?? [:] }
         catch { throw AutomationError.invalidConfiguration(error.localizedDescription) }

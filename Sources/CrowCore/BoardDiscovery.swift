@@ -19,9 +19,17 @@ public enum KanbanMarker {    /// Matches the upstream `basicFrontmatter` used w
         var body: [String] = []
         for line in lines.dropFirst() {
             if line.trimmingCharacters(in: .whitespaces) == "---" {
-                guard let loaded = try? Yams.load(yaml: body.joined(separator: "\n")),
-                      let yaml = loaded as? [String: Any] else { return nil }
-                return yaml["kanban-plugin"] as? String
+                // Inspect the parsed node instead of `Yams.load`. Constructing a
+                // Swift dictionary force-unwraps every key as a string, so a
+                // sequence or mapping key in arbitrary vault front matter traps.
+                guard let root = try? Yams.compose(yaml: body.joined(separator: "\n")),
+                      root.tag == Tag(.map), let mapping = root.mapping else { return nil }
+                var value: String?
+                for (key, node) in mapping {
+                    guard key.tag == Tag(.str), key.scalar?.string == "kanban-plugin" else { continue }
+                    value = node.scalar?.string
+                }
+                return value
             }
             body.append(line)
         }

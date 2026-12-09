@@ -73,6 +73,15 @@ final class AutomationTests: XCTestCase {
         }
     }
 
+    func testComplexYAMLMappingKeysAreRejectedInsteadOfCrashing() {
+        let hostile = "version: 1\n? [a, b]\n: value\nrules: []\n"
+        XCTAssertThrowsError(try AutomationConfiguration.decode(hostile)) { error in
+            guard case .invalidConfiguration = error as? AutomationError else {
+                return XCTFail("Expected an invalid-configuration error, got \(error)")
+            }
+        }
+    }
+
     func testMatchingUsesPresenceEqualityContainmentAndAND() throws {
         let rule = AutomationRule(id: "r", name: "R", columnID: "workflow:work", event: .added, matches: [
             AutomationMatch(field: "project", op: .equals, value: "crow"),
