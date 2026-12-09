@@ -111,6 +111,39 @@ final class PaletteSelectionTests: XCTestCase {
     }
 }
 
+final class PaletteShortcutTests: XCTestCase {
+    private func matches(_ keyCode: UInt16, _ characters: String?, command: Bool = true, shift: Bool = true, option: Bool = false, control: Bool = false) -> Bool {
+        PaletteShortcut.matches(keyCode: keyCode, characters: characters,
+                                hasCommand: command, hasShift: shift, hasOption: option, hasControl: control)
+    }
+
+    func testPhysicalPKeyTriggersWhenLayoutProducesAnotherCharacter() {
+        // Remapped or non-Latin layouts can report a different character (or
+        // none) for the same physical P key.
+        XCTAssertTrue(matches(35, nil))
+        XCTAssertTrue(matches(35, "π"))
+        XCTAssertTrue(matches(35, "P"))
+    }
+
+    func testCharacterFallbackTriggersWhenThePhysicalKeyIsRemapped() {
+        XCTAssertTrue(matches(40, "p"))
+    }
+
+    func testShiftWithCommandOrControlTriggers() {
+        XCTAssertTrue(matches(35, "p", command: false, control: true))
+        XCTAssertTrue(matches(35, "p", command: true, control: true))
+        XCTAssertTrue(matches(35, nil, command: false, control: true))
+    }
+
+    func testShiftAndAPrimaryModifierAreRequired() {
+        XCTAssertFalse(matches(35, "p", command: false, control: false))
+        XCTAssertFalse(matches(35, "p", shift: false))
+        XCTAssertFalse(matches(35, "p", option: true))
+        XCTAssertFalse(matches(35, "p", option: true, control: true))
+        XCTAssertFalse(matches(40, "k"))
+    }
+}
+
 final class KanbanMarkerTests: XCTestCase {
     func testBoardAndLegacyBasicMarkersQualifyAtTopLevel() {
         XCTAssertTrue(KanbanMarker.isBoard(markdown: "---\nkanban-plugin: board\n---\n"))
@@ -121,6 +154,15 @@ final class KanbanMarkerTests: XCTestCase {
         XCTAssertFalse(KanbanMarker.isBoard(markdown: "---\nmetadata:\n  kanban-plugin: board\n---\n"))
         XCTAssertFalse(KanbanMarker.isBoard(markdown: "text\n---\nkanban-plugin: board\n---\n"))
         XCTAssertFalse(KanbanMarker.isBoard(markdown: "---\nkanban-plugin: other\n---\n"))
+    }
+
+    func testHostileComplexMappingKeyInFrontMatterDoesNotCrashDiscovery() {
+        // Yams' dictionary construction force-unwraps scalar keys. A sequence or
+        // mapping key in arbitrary note front matter makes Yams.load trap, which
+        // took down board discovery (and the app) for the whole palette.
+        XCTAssertFalse(KanbanMarker.isBoard(markdown: "---\n? [a, b]\n: value\n---\n"))
+        XCTAssertTrue(KanbanMarker.isBoard(markdown: "---\n? [a, b]\n: value\nkanban-plugin: board\n---\n"))
+        XCTAssertTrue(KanbanMarker.isBoard(markdown: "---\n? {a: b}\n: value\nkanban-plugin: basic\n---\n"))
     }
 
     func testNewBoardTemplateMatchesUpstreamAndHasZeroColumns() {

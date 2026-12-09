@@ -505,6 +505,23 @@ final class CrowStoreTests: XCTestCase {
         XCTAssertTrue(store.discoveredBoards.contains { $0.url.standardizedFileURL == recent.standardizedFileURL })
     }
 
+    @MainActor func testBoardDiscoverySkipsHostileFrontMatterWithoutLosingValidBoards() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let vault = root.appendingPathComponent("Vault")
+        try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let hostile = vault.appendingPathComponent("Hostile.md")
+        let board = vault.appendingPathComponent("Valid Board.md")
+        try Data("---\n? [a, b]\n: value\n---\n# Hostile front matter\n".utf8).write(to: hostile)
+        try Data(KanbanMarker.newBoardContents.utf8).write(to: board)
+        let store = CrowStore(storage: root.appendingPathComponent("workspace.json"), lockProvider: UnlockedProvider())
+        await store.waitForFileOperations()
+        store.addVault(vault); await store.waitForVaultIndex()
+        await store.discoverBoards()
+        XCTAssertEqual(store.discoveredBoards.map(\.url.lastPathComponent), ["Valid Board.md"])
+        XCTAssertEqual(try String(contentsOf: hostile, encoding: .utf8), "---\n? [a, b]\n: value\n---\n# Hostile front matter\n")
+    }
+
     @MainActor func testAddColumnUsesRevisionAndLockChecksAndPreservesSourceOnFailure() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
