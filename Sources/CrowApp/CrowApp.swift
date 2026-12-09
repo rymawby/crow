@@ -362,7 +362,10 @@ struct NewCardRequest: Identifiable {
     func waitForVaultIndex() async { await vaultTask?.value }
     func ensureVaultNote(_ url: URL) {
         let url = url.standardizedFileURL
-        guard linkedCards[url] == nil, !vaultReads.contains(url), let vault = workspace.vaults.filter({ url.path.hasPrefix(URL(fileURLWithPath: $0.path).standardizedFileURL.path + "/") }).max(by: { $0.path.count < $1.path.count }) else { return }
+        // A previous failed read leaves an error card; retry it when the note
+        // becomes readable instead of treating the link as permanently gone.
+        let alreadyLoaded = linkedCards[url]?.snapshot != nil
+        guard !alreadyLoaded, !vaultReads.contains(url), let vault = workspace.vaults.filter({ url.path.hasPrefix(URL(fileURLWithPath: $0.path).standardizedFileURL.path + "/") }).max(by: { $0.path.count < $1.path.count }) else { return }
         let bookmark = vault.bookmark
         vaultReads.insert(url)
         let generation = vaultGeneration
@@ -375,10 +378,21 @@ struct NewCardRequest: Identifiable {
                 let fileBookmark = try url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
                 let item = Membership(bookmark: fileBookmark, path: url.path)
                 let card = Card(id: item.id, url: url, snapshot: snapshot, projection: DocumentParser.parse(snapshot.text, filename: url.lastPathComponent), error: nil)
-                await MainActor.run { guard let self, self.vaultGeneration == generation else { return }; self.vaultReads.remove(url); self.linkedMemberships[item.id] = item; self.linkedCards[url] = card }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.vaultReads.remove(url)
+                    guard self.vaultGeneration == generation else { return }
+                    self.linkedMemberships[item.id] = item
+                    self.linkedCards[url] = card
+                }
             } catch {
                 let card = Card(id: UUID(), url: url, snapshot: nil, projection: nil, error: error.localizedDescription)
-                await MainActor.run { guard let self, self.vaultGeneration == generation else { return }; self.vaultReads.remove(url); self.linkedCards[url] = card }
+                await MainActor.run {
+                    guard let self else { return }
+                    self.vaultReads.remove(url)
+                    guard self.vaultGeneration == generation else { return }
+                    self.linkedCards[url] = card
+                }
             }
         }
     }
@@ -1013,6 +1027,14 @@ struct NewCardRequest: Identifiable {
         return nil
     }
 
+    /// Activating a reference opens the target as a normal card unless it is an
+    /// Obsidian Kanban board. Level-two headings alone are not a board;
+    /// explicit board opening remains available through the card actions.
+    func presentsLinkedCardAsBoard(_ card: Card) -> Bool {
+        guard let snapshot = card.snapshot else { return false }
+        return KanbanMarker.isBoard(markdown: snapshot.text)
+    }
+
     /// Load a vault-linked note on demand so a Kanban card that is only
     /// `[[File]]` resolves to that file without waiting for the vault task.
     func loadFocusedLinkedCard(url: URL) -> Card? {
@@ -1141,6 +1163,27 @@ struct NewCardRequest: Identifiable {
         }
     }
 
+    /// An atomic replacement (including Crow's own save) can stale a linked
+    /// note's bookmark. Renew it in place while keeping the membership identity.
+    @discardableResult
+    private func renewBookmark(for target: URL, cardID: UUID) -> Bool {
+        let access = target.startAccessingSecurityScopedResource()
+        defer { if access { target.stopAccessingSecurityScopedResource() } }
+        guard let bookmark = try? target.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) else { return false }
+        if let index = workspace.files.firstIndex(where: { $0.id == cardID }) {
+            guard workspace.files[index].bookmark != bookmark || workspace.files[index].path != target.path else { return true }
+            workspace.files[index].bookmark = bookmark
+            workspace.files[index].path = target.path
+            persist()
+            return true
+        }
+        guard var membership = linkedMemberships[cardID] else { return false }
+        membership.bookmark = bookmark
+        membership.path = target.path
+        linkedMemberships[cardID] = membership
+        return true
+    }
+
     private func resolvedSourceURL(cardID: UUID) throws -> URL {
         guard let source = card(id: cardID), let membership = member(id: cardID) else { throw LeaderActionError.unavailable }
         var stale = false
@@ -1149,9 +1192,10 @@ struct NewCardRequest: Identifiable {
             options: [.withSecurityScope, .withoutUI],
             relativeTo: nil,
             bookmarkDataIsStale: &stale
-        ), !stale, target.standardizedFileURL == source.url.standardizedFileURL else {
+        ), target.standardizedFileURL == source.url.standardizedFileURL else {
             throw LeaderActionError.unavailable
         }
+        if stale { renewBookmark(for: target, cardID: cardID) }
         return target
     }
 
@@ -1584,7 +1628,7 @@ struct NewCardRequest: Identifiable {
         catch { lockProviderError = error.localizedDescription; self.error = "Lock state is unavailable. Your draft is preserved."; return false }
         guard lock(for: card) == nil else { error = "This file is locked by \(lock(for: card)?.owner ?? "another system"). Your draft is preserved."; return false }
         let access = target.startAccessingSecurityScopedResource(); defer { if access { target.stopAccessingSecurityScopedResource() } }
-        do { let saved = try FileRepository.save(FileRepository.preservingLineEndings(draft, baseline: baselineText), to: target, expected: baseline); updateSnapshot(saved, for: card); editing = false; refresh(); return true }
+        do { let saved = try FileRepository.save(FileRepository.preservingLineEndings(draft, baseline: baselineText), to: target, expected: baseline); renewBookmark(for: target, cardID: card.id); updateSnapshot(saved, for: card); editing = false; refresh(); return true }
         catch FileError.changed {
             do { conflict = try FileRepository.read(card.url) }
             catch { self.error = error.localizedDescription }
@@ -1673,7 +1717,8 @@ struct NewCardRequest: Identifiable {
         catch { lockProviderError = error.localizedDescription; self.error = "Lock state is unavailable. Your draft is preserved."; return false }
         guard lock(for: card) == nil else { error = "This file is locked by \(lock(for: card)?.owner ?? "another system"). Your draft is preserved."; return false }
         var stale = false
-        guard let file = try? URL(resolvingBookmarkData: member.bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale), !stale, file.standardizedFileURL == card.url.standardizedFileURL else {
+        guard let file = try? URL(resolvingBookmarkData: member.bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale),
+              file.standardizedFileURL == card.url.standardizedFileURL else {
             error = "The file reference changed. Retry to refresh its location before saving."; return false
         }
         let access = file.startAccessingSecurityScopedResource(); defer { if access { file.stopAccessingSecurityScopedResource() } }
@@ -1687,6 +1732,7 @@ struct NewCardRequest: Identifiable {
                 updated = FileRepository.preservingLineEndings(draft.text, baseline: draft.baselineText)
             }
             let saved = try FileRepository.save(updated, to: file, expected: current.revision)
+            renewBookmark(for: file, cardID: card.id)
             updateSnapshot(saved, for: card)
             draft.baseline = saved.revision
             if let itemID {
@@ -4312,7 +4358,7 @@ struct ContentView: View {
     func openLinkedURL(_ url: URL, edit: Bool = false) {
         store.ensureVaultNote(url)
         func present(_ target: Card) {
-            if !edit, let snapshot = target.snapshot, !KanbanBoard(markdown: snapshot.text).columns.isEmpty {
+            if !edit, store.presentsLinkedCardAsBoard(target) {
                 if rootBoard != target.id { selectedBoardItem = nil; _ = navigateToBoard(target.id) }
             } else {
                 selectedBoardItem = nil
@@ -4364,7 +4410,7 @@ struct ContentView: View {
                             } else { Text("Embedded content unavailable: \(ref.label)").foregroundColor(CrowTheme.Palette.secondary) }
                         }
                         if !ref.embedded { Button(ref.label.isEmpty ? target.url.lastPathComponent : ref.label) {
-                            if let snapshot = target.snapshot, !KanbanBoard(markdown: snapshot.text).columns.isEmpty {
+                            if store.presentsLinkedCardAsBoard(target) {
                                 if rootBoard != target.id { selectedBoardItem = nil; _ = navigateToBoard(target.id) }
                             } else { selectedBoardItem = nil; store.open(target) }
                         }.buttonStyle(.link).help("Open \(target.url.lastPathComponent)") }

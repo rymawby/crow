@@ -581,3 +581,78 @@ final class CrowUITests: XCTestCase {
         XCTAssertEqual(text.components(separatedBy: "## Blocked").count, 3)
     }
 }
+
+/// Native path for the reported failure: activating a normal note from a
+/// Kanban board reference must open the note card, while the explicit board
+/// command keeps its separate board projection.
+final class CrowLinkedNoteOpenUITests: XCTestCase {
+    private var root: URL!
+    private var vault: URL!
+    private var note: URL!
+    private var board: URL!
+    private var app: XCUIApplication!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("CrowLinkedNoteUITest-\(UUID().uuidString)")
+        vault = root.appendingPathComponent("Vault")
+        let kanban = vault.appendingPathComponent("kanban")
+        try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: kanban, withIntermediateDirectories: true)
+        note = vault.appendingPathComponent("Credit Card Categorisation.md")
+        board = kanban.appendingPathComponent("Board Fixture.md")
+        try Data("# Spending Analysis\n\nStatus: discovery.\n\n## Purpose\n\nA normal note with headings.\n\n## Open questions\n\n- One question.\n".utf8).write(to: note)
+        try Data("---\nkanban-plugin: board\n---\n\n## Doing\n- [ ] [[Credit Card Categorisation]]\n".utf8).write(to: board)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        app = XCUIApplication()
+        app.launchEnvironment["CROW_WORKSPACE_PATH"] = root.appendingPathComponent("workspace.json").path
+        app.launch()
+        // The app creates the membership bookmark; the sandboxed test runner
+        // cannot create a resolvable security-scoped bookmark itself.
+        app.typeKey("o", modifierFlags: .command)
+        let panel = app.dialogs.firstMatch
+        XCTAssertTrue(panel.waitForExistence(timeout: 5))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        app.typeText(board.path)
+        app.typeKey(.return, modifierFlags: [])
+        app.typeKey(.return, modifierFlags: [])
+        app.activate()
+    }
+
+    override func tearDownWithError() throws {
+        app?.terminate()
+        if let root { try? FileManager.default.removeItem(at: root) }
+    }
+
+    func testBoardReferenceOpensNormalNoteAndExplicitBoardStillWorks() throws {
+        let original = try Data(contentsOf: note)
+        let boardCard = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Board Fixture")).firstMatch
+        XCTAssertTrue(boardCard.waitForExistence(timeout: 10), app.debugDescription)
+        boardCard.click()
+        app.activate()
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Commands"].waitForExistence(timeout: 5), app.debugDescription)
+        app.typeKey("k", modifierFlags: [])
+        XCTAssertTrue(app.buttons["Read / edit Markdown"].waitForExistence(timeout: 10), "The explicit board view must open first.\n\(app.debugDescription)")
+
+        let link = app.buttons["Credit Card Categorisation"]
+        XCTAssertTrue(link.waitForExistence(timeout: 15), app.debugDescription)
+        link.click()
+
+        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10), "A normal note must open as a focused card.\n\(app.debugDescription)")
+        XCTAssertFalse(app.buttons["Read / edit Markdown"].exists, "Clicking a note reference must not open board mode.")
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Spending Analysis")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(try Data(contentsOf: note), original)
+
+        app.buttons["Close"].click()
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Commands"].waitForExistence(timeout: 5), app.debugDescription)
+        app.typeKey("k", modifierFlags: [])
+        XCTAssertTrue(app.buttons["Read / edit Markdown"].waitForExistence(timeout: 10), "Explicit board opening must remain available.\n\(app.debugDescription)")
+        XCTAssertTrue(app.staticTexts["Purpose"].exists)
+        XCTAssertEqual(try Data(contentsOf: note), original)
+    }
+}
