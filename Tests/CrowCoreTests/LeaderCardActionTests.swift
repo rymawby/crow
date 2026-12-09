@@ -221,6 +221,195 @@ final class LeaderCardActionTests: XCTestCase {
         XCTAssertEqual(store.leaderRevealDisabledReason(cardID: plainCard.id, itemID: plainItem.id), "This card has no linked file to reveal.")
     }
 
+    @MainActor func testVaultOnlyNoteLinkedFromTwoBoardsStaysANormalCardAfterAgentSaveAndRelaunch() async throws {
+        let root = try fixtureRoot()
+        let vault = root.appendingPathComponent("Vault")
+        let kanban = vault.appendingPathComponent("kanban")
+        try FileManager.default.createDirectory(at: kanban, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        let note = vault.appendingPathComponent("Credit Card Categorisation.md")
+        let firstBoard = kanban.appendingPathComponent("First Kanban.md")
+        let secondBoard = kanban.appendingPathComponent("Second Kanban.md")
+        let noteBytes = Data("# Spending Analysis\n\nA specification created outside Crow.\n".utf8)
+        try noteBytes.write(to: note)
+        try Data("## Doing\n- [ ] [[Credit Card Categorisation]]\n".utf8).write(to: firstBoard)
+        try Data("## Do\n- [ ] [[Credit Card Categorisation]]\n".utf8).write(to: secondBoard)
+
+        let store = store(at: root)
+        await importFiles([firstBoard, secondBoard], into: store)
+        let bookmark = try vault.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        store.workspace.vaults = [VaultSource(bookmark: bookmark, path: vault.path)]
+        store.restoreVault()
+        await store.waitForVaultIndex()
+
+        store.ensureVaultNote(note)
+        for _ in 0..<100 where store.linkedCards[note] == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let linked = try XCTUnwrap(store.linkedCards[note])
+        XCTAssertFalse(store.presentsLinkedCardAsBoard(linked), "A note with headings is not a Kanban board.")
+
+        func assertLinkedNoteResolves(in store: CrowStore) throws {
+            for boardURL in [firstBoard, secondBoard] {
+                let boardCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == boardURL.lastPathComponent }))
+                let boardText = try String(contentsOf: boardURL, encoding: .utf8)
+                let item = try XCTUnwrap(KanbanBoard(markdown: boardText).columns.first?.cards.first)
+                let focus = try XCTUnwrap(store.leaderFocus(cardID: boardCard.id, itemID: item.id))
+                guard case .note(let noteID) = focus else { return XCTFail("Expected the linked note, got \(focus)") }
+                XCTAssertNotEqual(noteID, boardCard.id)
+                let revision = try XCTUnwrap(store.card(id: noteID)?.snapshot?.revision)
+                XCTAssertNil(store.leaderEditDisabledReason(cardID: boardCard.id, itemID: item.id))
+                let target = try store.leaderEditTarget(cardID: noteID, expected: revision)
+                guard case .note(let targetID) = target else { return XCTFail("Expected a note target, got \(target)") }
+                XCTAssertEqual(targetID, noteID)
+                XCTAssertTrue(sameFile(try store.leaderSourceFile(cardID: noteID), note))
+            }
+        }
+
+        try assertLinkedNoteResolves(in: store)
+
+        // An in-Crow Agent session writes through the linked note's authorized
+        // bookmark; the note must remain a normal card afterwards.
+        let agentText = "# Spending Analysis\n\nStatus: complete.\n\n## Purpose\n\nUpdated by an agent.\n"
+        XCTAssertTrue(store.beginAgentDraft(cardID: linked.id))
+        store.setAgentDraft(cardID: linked.id, text: agentText)
+        XCTAssertTrue(store.saveAgentDraft(cardID: linked.id))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), agentText)
+        // The same in-session bookmark must still resolve after the agent's
+        // atomic save; a stale bookmark here would produce the reported error.
+        try assertLinkedNoteResolves(in: store)
+        store.persist()
+
+        let restored = self.store(at: root)
+        await restored.waitForFileOperations()
+        await restored.waitForVaultIndex()
+        restored.ensureVaultNote(note)
+        for _ in 0..<100 where restored.linkedCards[note] == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let restoredNote: Card = try XCTUnwrap(restored.linkedCards[note])
+        XCTAssertFalse(restored.presentsLinkedCardAsBoard(restoredNote), "A relaunch must not turn the note into a board.")
+        XCTAssertEqual(restoredNote.snapshot?.text, agentText)
+        try assertLinkedNoteResolves(in: restored)
+
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), agentText)
+        XCTAssertEqual(try Data(contentsOf: firstBoard), Data("## Doing\n- [ ] [[Credit Card Categorisation]]\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: secondBoard), Data("## Do\n- [ ] [[Credit Card Categorisation]]\n".utf8))
+    }
+
+    @MainActor func testAtomicExternalReplacementKeepsLinkedNoteRevealableAndEditable() async throws {
+        let root = try fixtureRoot()
+        let vault = root.appendingPathComponent("Vault")
+        try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        let note = vault.appendingPathComponent("Spec.md")
+        let board = vault.appendingPathComponent("Board.md")
+        try Data("# Spec\n\nOriginal.\n".utf8).write(to: note)
+        try Data("## Do\n- [ ] [[Spec]]\n".utf8).write(to: board)
+        let store = self.store(at: root)
+        await importFiles([board], into: store)
+        let bookmark = try vault.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        store.workspace.vaults = [VaultSource(bookmark: bookmark, path: vault.path)]
+        store.restoreVault()
+        await store.waitForVaultIndex()
+        store.ensureVaultNote(note)
+        for _ in 0..<100 where store.linkedCards[note] == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let card = try XCTUnwrap(store.linkedCards[note])
+        let revision = try XCTUnwrap(card.snapshot?.revision)
+
+        // An external atomic replace changes the file inode; the stored
+        // bookmark is now stale. Opening must still resolve the authorized file.
+        try Data("# Spec\n\nReplaced externally.\n".utf8).write(to: note, options: .atomic)
+        XCTAssertTrue(sameFile(try store.leaderSourceFile(cardID: card.id), note))
+        let target = try store.leaderEditTarget(cardID: card.id, expected: revision)
+        guard case .note(let id) = target else { return XCTFail("Expected a note target, got \(target)") }
+        XCTAssertEqual(id, card.id)
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "# Spec\n\nReplaced externally.\n")
+    }
+
+    @MainActor func testFailedLinkedNoteReadCanBeRetriedAfterTheFileReturns() async throws {
+        let root = try fixtureRoot()
+        let vault = root.appendingPathComponent("Vault")
+        try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        let note = vault.appendingPathComponent("Returning Note.md")
+        let board = vault.appendingPathComponent("Board.md")
+        try Data("## Do\n- [ ] [[Returning Note]]\n".utf8).write(to: board)
+        let store = self.store(at: root)
+        await importFiles([board], into: store)
+        let bookmark = try vault.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        store.workspace.vaults = [VaultSource(bookmark: bookmark, path: vault.path)]
+        store.restoreVault()
+        await store.waitForVaultIndex()
+
+        store.ensureVaultNote(note)
+        for _ in 0..<100 where store.linkedCards[note] == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNil(try XCTUnwrap(store.linkedCards[note]).snapshot, "A missing file must not produce content.")
+
+        try Data("# Returning Note\n\nRecovered.\n".utf8).write(to: note)
+        store.ensureVaultNote(note)
+        for _ in 0..<100 where store.linkedCards[note]?.snapshot == nil {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(try XCTUnwrap(store.linkedCards[note]).snapshot?.text, "# Returning Note\n\nRecovered.\n")
+        let card = try XCTUnwrap(store.linkedCards[note])
+        let target = try store.leaderEditTarget(cardID: card.id, expected: try XCTUnwrap(card.snapshot?.revision))
+        guard case .note(let id) = target else { return XCTFail("Expected a note target, got \(target)") }
+        XCTAssertEqual(id, card.id)
+    }
+
+    @MainActor func testLinkedPlainNotePresentsAsNormalCardWhileExplicitBoardTargetsRemain() async throws {
+        let root = try fixtureRoot()
+        let vault = root.appendingPathComponent("Vault")
+        try FileManager.default.createDirectory(at: vault.appendingPathComponent(".obsidian"), withIntermediateDirectories: true)
+        let task = vault.appendingPathComponent("Task.md")
+        let board = vault.appendingPathComponent("Real Board.md")
+        let spec = vault.appendingPathComponent("Credit Card Categorisation.md")
+        let text = "## Doing\n- [ ] [[Credit Card Categorisation]] and [[Real Board]]\n"
+        try Data(text.utf8).write(to: task)
+        try Data("---\nkanban-plugin: board\n---\n\n## Backlog\n- [ ] Child task\n".utf8).write(to: board)
+        try Data("# Spending Analysis\n\nA normal note with headings.\n\n## Purpose\n\nText.\n".utf8).write(to: spec)
+        let store = store(at: root)
+        await importFiles([task], into: store)
+        let bookmark = try vault.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        store.workspace.vaults = [VaultSource(bookmark: bookmark, path: vault.path)]
+        store.restoreVault()
+        await store.waitForVaultIndex()
+
+        let taskCard = try XCTUnwrap(store.cards.first(where: { $0.url.lastPathComponent == "Task.md" }))
+        let firstItem = try XCTUnwrap(KanbanBoard(markdown: text).columns.first?.cards.first)
+        _ = store.leaderBoardTargets(cardID: taskCard.id, itemID: firstItem.id)
+        for _ in 0..<100 where store.linkedCards.count < 2 {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let targets = store.leaderBoardTargets(cardID: taskCard.id, itemID: firstItem.id)
+        // Explicit "Open as Kanban board" keeps its heading-based contract.
+        XCTAssertEqual(targets.map(\.title), ["Credit Card Categorisation", "Real Board"])
+
+        // Activating either link opens a normal card; only the marker-bearing
+        // file is a board.
+        let plainMarkdown = "# Note\n\n## Section\n\nOnly headings.\n"
+        let plainCard = Card(
+            id: UUID(),
+            url: spec,
+            snapshot: try FileSnapshot(data: Data(plainMarkdown.utf8)),
+            projection: DocumentParser.parse(plainMarkdown, filename: spec.lastPathComponent),
+            error: nil
+        )
+        XCTAssertFalse(store.presentsLinkedCardAsBoard(plainCard))
+        let boardMarkdown = "---\nkanban-plugin: board\n---\n\n## Backlog\n- [ ] Child task\n"
+        let boardCard = Card(
+            id: UUID(),
+            url: board,
+            snapshot: try FileSnapshot(data: Data(boardMarkdown.utf8)),
+            projection: DocumentParser.parse(boardMarkdown, filename: board.lastPathComponent),
+            error: nil
+        )
+        XCTAssertTrue(store.presentsLinkedCardAsBoard(boardCard))
+    }
+
     @MainActor func testRevealReportsUnavailableSourceWithoutInvokingFinder() async throws {
         let root = try fixtureRoot()
         let note = root.appendingPathComponent("note.md")
