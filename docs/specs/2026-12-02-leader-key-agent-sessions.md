@@ -1,8 +1,9 @@
 # Feature: Leader Key agent sessions
 
-Status: implemented 3 December 2026; focused-card targeting amended 3 December 2026. Codex and OpenCode
-meet the shared provider contract in a disposable fixture; Claude is unavailable because its CLI is
-not installed. T3 native draft creation and restore were verified at the model/link level but not by
+Status: implemented 3 December 2026; focused-card targeting amended 3 December 2026; portable
+terminal provider selection and history switching added 14 December 2026. Codex and OpenCode meet
+the shared provider contract in a disposable fixture; Claude is unavailable because its CLI is not
+installed. T3 native draft creation and restore were verified at the model/link level but not by
 opening a new T3 draft in this pass; see Evidence.
 
 Date: 2026-12-02
@@ -318,6 +319,24 @@ Leader registry now has root `A` (displayed `⇧A`) and `j`, alongside the exist
 Apps group. `AgentSessions.swift` also owns join composition, prompt snapshots, prefill planning,
 session history, eligibility, T3 composition and the line-hunk merge used by Direct apply and Review.
 
+### Portable terminal provider selection and history switching
+
+The terminal runtime stores `agentDefaultProvider` in the workspace and exposes it through
+`crow settings set --agent-provider`, the contextual action menu and the palette. Changing the
+default never launches a provider. A new session uses the default only when its adapter is
+available; otherwise the provider chooser shows that adapter's specific reason and waits for an
+explicit choice. There is no automatic fallback.
+
+From the agent draft focus (or an ended session), `p` opens the provider chooser and `h` opens
+provider-scoped session history. A switch is refused while a turn is running; otherwise it stops
+that target's process, keeps the unsaved draft, Undo, review and joins, and appends a new session
+record. The earlier record keeps its provider and conversation identity, and selecting it later
+resumes exactly that conversation. Opening, switching and resuming stop any other runtime for the
+same card or task after attempting Codex conversation-ID discovery. The existing isolation plan is
+still applied to every launch. Red/green Go tests, a real-PTY fixture and a disposable-binary PTY
+run with stub providers are recorded in the
+[provider selection handoff](../handoffs/2026-12-14-terminal-agent-provider-selection-evidence.md).
+
 ### Provider contract verification
 
 Disposable fixtures were created under a temporary directory with an isolated workspace. Codex CLI
@@ -395,6 +414,18 @@ not opened.
 - The Codex TUI continues to print plugin-hook warnings from the user's Codex configuration; they are
   provider diagnostics, not Crow errors. They do not block edits or submission.
 
+### Durable unsaved draft recovery (terminal)
+
+The terminal contract now persists unsaved agent work across app relaunch while keeping the live
+process process-local. Red behavior tests first observed the missing `DraftRecord`/sidecar contract.
+Green coverage includes a Direct-apply draft, Undo, a pending Review, kept merge conflicts, revision
+protection against an external disk change, explicit discard, invalid workspace paths and a real
+macOS ARM64 PTY fixture that edits `draft.md`, relaunches with zero provider starts, recovers the
+draft, and only then saves. The details are in the
+[draft recovery handoff](../handoffs/2026-12-14-terminal-agent-draft-recovery-evidence.md) and
+[ADR 017](../adr/017-durable-agent-draft-recovery.md). Relaunch never resumes a provider or
+writes the original Markdown; [`r` remains the explicit retry](2026-12-14-terminal-crow.md).
+
 ### Remaining gaps
 
 - **T3 native draft creation/restore** was not reopened in this pass because the running T3 Code
@@ -408,6 +439,12 @@ not opened.
   guard are implemented and covered at the model/store level.
 - Claude remains unavailable until its CLI is installed and the adapter passes the same fixture
   checks.
+- Provider selection is now explicit in the terminal: the durable default is a workspace setting
+  and an unavailable default shows its reason in a chooser that starts nothing. Switching appends a
+  new provider-scoped history record and earlier records resume their own recorded provider and
+  conversation identity. The provider chooser is terminal-only and has not had an accessibility
+  pass; switching is refused while a turn is marked running. See the
+  [provider selection handoff](../handoffs/2026-12-14-terminal-agent-provider-selection-evidence.md).
 - The embedded terminal uses a generated outer Seatbelt profile. On current macOS, nested Seatbelt
   application from Codex fails, so Codex's inner sandbox is disabled; the outer profile is the
   enforced boundary and was verified to deny the original note. OpenCode must keep using

@@ -55,3 +55,22 @@ Native scenarios still to run in the integrated QA pass:
 ### Integrated verification
 
 With a disposable workspace, Codex exited inside the panel and showed Session ended. Close returned to the board. Reopening resumed the prior conversation, showed its earlier reply and accepted further typing. A focused regression covers resolving the recorded rollout from the canonical staging directory. OpenCode and Claude recovery were not repeated in the native app.
+
+### 2026-12-14 terminal amendment
+
+The terminal runtime now persists the unsaved agent draft, Undo, pending review,
+kept conflicts, edit mode and captured revision in a Crow-owned sidecar, so
+reopening after an app relaunch restores the work product without starting or
+resuming a provider. The recovery panel and explicit Save/discard paths are
+recorded in [the draft recovery handoff](../handoffs/2026-12-14-terminal-agent-draft-recovery-evidence.md)
+and [ADR 017](../adr/017-durable-agent-draft-recovery.md). Process readiness,
+terminal input and a live PTY remain process-local.
+
+The terminal also lists earlier sessions per card or task and resumes the
+selected record's own provider and conversation identity. A provider switch is
+an explicit chooser action that appends a new history record and keeps the unsaved
+draft, Undo, review and joins; it does not rewrite the earlier record. An
+unavailable provider is reported with its specific reason and the record stays
+available. See the
+[provider selection handoff](../handoffs/2026-12-14-terminal-agent-provider-selection-evidence.md)
+and [ADR 019](../adr/019-provider-selection-and-session-history.md).

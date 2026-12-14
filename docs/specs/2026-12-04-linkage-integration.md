@@ -1,6 +1,6 @@
 # Feature: External links with Linkage
 
-Status: partially implemented — read-only history import, UUID/loop preservation, hotkey preference capture and `linkage://` open handling; capture hotkeys, menu-bar capture, plugins and full history browser remain pending
+Status: partially implemented — portable history import, UUID/loop preservation, hotkey preference capture, all four `linkage://` hosts, terminal chooser/history, copy/loop/Inbox actions, explicit relinking, macOS menu-bar/hotkey/launch-at-login adapters and Linux explicit capture adapters; live LaunchServices/hotkey registration and production permission/move verification remain pending
 
 Date: 2026-12-04
 
@@ -38,3 +38,15 @@ Write failing reference and URL round-trip tests first. Use isolated Linkage his
 - `build/Crow.app` registers both `crow` and `linkage` URL schemes in its Info.plist. Old `linkage://open?id=…` URLs are parsed against imported history and resolve without relying on path-only identity; opening a reference is a separate user action.
 - Standalone Linkage now exposes **Send to Crow Inbox** as action 6 for every supported reference type. It records/reuses the Linkage entry, then opens `crow://add-card` with the title, origin `Linkage`, the `linkage://open?id=…` reference and a stable request id (`linkage-<uuid>-<title hash>`), so replacing the action is idempotent while a changed title can create a new capture.
 - Remaining work on the Crow side: this build does not yet implement Linkage’s global capture/history hotkeys, Crow menu-bar capture, action chooser, history browser, Finder/browser/Outlook/Obsidian capture plugins or launch-at-login registration. Standalone Linkage still owns those native capture/hotkey surfaces; its new Send to Crow Inbox action hands captures to Crow. Crow imports and displays hotkey preferences but does not register them as global shortcuts. Native opening of an external reference could not be visually confirmed because this automation session reports no Crow windows.
+
+### Terminal implementation (2026-12-14)
+
+The TUI-only cutover replaces the native Linkage surfaces with portable equivalents, keeping the original Linkage store read-only.
+
+- `tui/internal/linkage` now parses all four hosts (`open`, `capture`, `store`, `history`), applies Linkage's action vocabulary and aliases, records captures repeat-safely by reference, preserves UUIDs and loops, and prepares the five clipboard actions plus Crow's **Send to Inbox**. History search is fuzzy over title, plugin, target and UUID.
+- The terminal Linkage screen supports open, direct `1`–`5` actions, an action chooser, `s` Send to Inbox, `/` search, `i` import and explicit relinking. Unavailable, denied and bookmark-only references report distinct reasons with `crow link relink <id> --path <file>` guidance.
+- `crow link capture|store|copy|loop|relink|prefs` and `linkage://capture|store|open|history` share the same portable core. A headless capture without an action records the entry and reports how to choose an action; it does not invent a chooser.
+- macOS adapters: a SwiftUI-free menu-bar/global-hotkey agent forwards explicit actions and presents a native action chooser after capture; an optional bookmark resolver reopens moved Finder files. Both are built by scripts and are never registered automatically.
+- Linux uses an explicit `CROW_LINKAGE_CAPTURE_CMD` JSON adapter, never guesses a browser/client, and relinks moved files by path.
+
+Remaining gaps are recorded in [the terminal Linkage/platform evidence handoff](../handoffs/2026-12-14-terminal-linkage-platform-evidence.md), including live LaunchServices, global-hotkey, permission, Outlook/Obsidian and launch-at-login verification.
