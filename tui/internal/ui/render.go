@@ -1,0 +1,804 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/mattn/go-runewidth"
+
+	"crow/tui/internal/agents"
+	"crow/tui/internal/display"
+	"crow/tui/internal/markdown"
+)
+
+var (
+	prismTitle        = lipgloss.NewStyle().Foreground(lipgloss.Color("#A9DED3")).Background(lipgloss.Color("#172D43")).Bold(true)
+	prismFooter       = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDF5FA")).Background(lipgloss.Color("#172D43"))
+	prismMuted        = lipgloss.NewStyle().Foreground(lipgloss.Color("#BACBD7"))
+	prismWarning      = lipgloss.NewStyle().Foreground(lipgloss.Color("#F5D49A"))
+	prismLane         = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDF5FA")).Background(lipgloss.Color("#30495F")).Bold(true)
+	prismActiveLane   = lipgloss.NewStyle().Foreground(lipgloss.Color("#172D43")).Background(lipgloss.Color("#A9DED3")).Bold(true)
+	prismCard         = lipgloss.NewStyle().Foreground(lipgloss.Color("#BACBD7")).Background(lipgloss.Color("#30495F"))
+	prismSelectedCard = lipgloss.NewStyle().Foreground(lipgloss.Color("#20394A")).Background(lipgloss.Color("#DFEAF3"))
+)
+
+func (m *Model) View() tea.View {
+	m.ensureVisible()
+	content := m.render()
+	view := tea.NewView(content)
+	view.AltScreen = true
+	view.WindowTitle = "Crow"
+	return view
+}
+
+func (m *Model) render() string {
+	switch m.mode {
+	case ModeHelp:
+		return m.renderHelp()
+	case ModePalette:
+		return m.renderPalette()
+	case ModePrompt:
+		return m.renderPrompt()
+	case ModeConfirm:
+		return m.renderConfirm()
+	case ModeAction:
+		return m.renderActionMenu()
+	case ModeLeader:
+		return m.renderLeader()
+	case ModeLinks:
+		return m.renderLinks()
+	case ModeAgent:
+		return m.renderAgent()
+	case ModeAgentPrompts:
+		return m.renderAgentPrompts()
+	case ModeAgentPicker:
+		return m.renderAgentPicker()
+	case ModeBindings:
+		return m.renderBindings()
+	case ModeRules:
+		return m.renderRules()
+	case ModeScriptSplit:
+		return m.renderScriptSplit()
+	case ModeDetail:
+		return m.renderDetail()
+	}
+	if m.screen == ScreenBoard {
+		return m.renderBoardScreen()
+	}
+	if m.screen == ScreenInbox {
+		return m.renderInbox()
+	}
+	if m.screen == ScreenLinkage {
+		return m.renderLinkage()
+	}
+	return m.renderWorkspaceScreen()
+}
+
+func (m *Model) bodyHeight() int {
+	height := m.height
+	if height <= 0 {
+		height = 30
+	}
+	return max(3, height-3)
+}
+
+func (m *Model) ensureVisible() {
+	if m.mode == ModeDetail {
+		m.clampDetailScroll()
+		return
+	}
+	rows := max(1, (m.bodyHeight()-2)/4)
+	if m.screen == ScreenBoard && m.board != nil {
+		columns := m.boardColumns()
+		for len(m.board.scroll) < len(columns) {
+			m.board.scroll = append(m.board.scroll, 0)
+		}
+		for index, cards := range columns {
+			limit := max(0, len(cards)-rows)
+			m.board.scroll[index] = clamp(m.board.scroll[index], 0, limit)
+		}
+		if m.board.selection.Col >= 0 && m.board.selection.Col < len(columns) {
+			start := m.board.scroll[m.board.selection.Col]
+			if m.board.selection.Row < start {
+				start = m.board.selection.Row
+			}
+			if m.board.selection.Row >= start+rows {
+				start = m.board.selection.Row - rows + 1
+			}
+			m.board.scroll[m.board.selection.Col] = clamp(start, 0, max(0, len(columns[m.board.selection.Col])-rows))
+		}
+		return
+	}
+	for len(m.scroll) < len(m.visibleWorkflows()) {
+		m.scroll = append(m.scroll, 0)
+	}
+	for index := range m.visibleWorkflows() {
+		cards := m.columnCards(index)
+		limit := max(0, len(cards)-rows)
+		m.scroll[index] = clamp(m.scroll[index], 0, limit)
+	}
+	if m.selection.Col >= 0 && m.selection.Col < len(m.visibleWorkflows()) {
+		start := m.scroll[m.selection.Col]
+		if m.selection.Row < start {
+			start = m.selection.Row
+		}
+		if m.selection.Row >= start+rows {
+			start = m.selection.Row - rows + 1
+		}
+		m.scroll[m.selection.Col] = clamp(start, 0, max(0, len(m.columnCards(m.selection.Col))-rows))
+	}
+}
+
+func (m *Model) frame(title, status, body, footer string) string {
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
+	height := m.height
+	if height <= 0 {
+		height = 30
+	}
+	bodyHeight := max(1, height-3)
+	body = strings.TrimSuffix(body, "\n")
+	bodyLines := strings.Split(body, "\n")
+	if len(bodyLines) == 1 && bodyLines[0] == "" {
+		bodyLines = nil
+	}
+	lines := make([]string, 0, height)
+	lines = append(lines, m.band(prismTitle, " "+title, width))
+	statusText := truncatePlain(display.SanitizeLine(status), width)
+	if m.messageError && status != "" {
+		statusText = m.paint(prismWarning, statusText)
+	} else {
+		statusText = m.paint(prismMuted, statusText)
+	}
+	lines = append(lines, statusText)
+	for index := 0; index < bodyHeight; index++ {
+		line := ""
+		if index < len(bodyLines) {
+			line = bodyLines[index]
+			// Board rows contain only sanitized text and trusted Lip Gloss styles.
+			if m.mode != ModeNormal && m.mode != ModeFilter && m.mode != ModeLeader {
+				line = truncatePlain(display.SanitizeLine(line), width)
+				if strings.HasPrefix(line, "▶ ") {
+					line = m.band(prismSelectedCard, line, width)
+				}
+			}
+		}
+		lines = append(lines, line)
+	}
+	lines = append(lines, m.band(prismFooter, " "+footer, width))
+	for len(lines) < height {
+		lines = append(lines, "")
+	}
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *Model) paint(style lipgloss.Style, text string) string {
+	if !m.color || text == "" {
+		return text
+	}
+	return style.Render(text)
+}
+
+func (m *Model) band(style lipgloss.Style, text string, width int) string {
+	return m.paint(style, padPlain(display.SanitizeLine(text), width))
+}
+
+func (m *Model) laneHeader(text string, active bool, width int) string {
+	style := prismLane
+	if active {
+		style = prismActiveLane
+	}
+	return m.band(style, " "+text, width)
+}
+
+func (m *Model) cardSurface(lines []string, selected bool, width int) []string {
+	style := prismCard
+	if selected {
+		style = prismSelectedCard
+	}
+	for index, line := range lines {
+		lines[index] = m.band(style.Bold(index == 0), " "+line, width)
+	}
+	return append(lines, "")
+}
+
+func joinLanes(columns [][]string, width int) string {
+	var lanes []string
+	gutter := strings.Repeat(" ", 2)
+	for index, column := range columns {
+		if index > 0 {
+			lanes = append(lanes, gutter)
+		}
+		block := lipgloss.NewStyle().Width(width).Render(strings.Join(column, "\n"))
+		lanes = append(lanes, block)
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, lanes...)
+}
+
+func truncatePlain(value string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if runewidth.StringWidth(value) <= width {
+		return value
+	}
+	return runewidth.Truncate(value, width, "…")
+}
+
+func padPlain(value string, width int) string {
+	if runewidth.StringWidth(value) >= width {
+		return truncatePlain(value, width)
+	}
+	return value + strings.Repeat(" ", width-runewidth.StringWidth(value))
+}
+
+func wrapLine(value string, width int) []string {
+	if width <= 0 {
+		return []string{""}
+	}
+	if value == "" {
+		return []string{""}
+	}
+	var result []string
+	var builder strings.Builder
+	current := 0
+	for _, r := range value {
+		cell := runewidth.RuneWidth(r)
+		if current+cell > width && current > 0 {
+			result = append(result, builder.String())
+			builder.Reset()
+			current = 0
+		}
+		builder.WriteRune(r)
+		current += cell
+	}
+	result = append(result, builder.String())
+	return result
+}
+
+func (m *Model) renderWorkspaceScreen() string {
+	bodyHeight := m.bodyHeight()
+	rows := max(1, (bodyHeight-2)/4)
+	columns := m.visibleWorkflows()
+	count := min(m.visibleColumnCount(), len(columns))
+	start := clamp(m.colStart, 0, max(0, len(columns)-count))
+	width := m.columnWidth()
+	var rendered [][]string
+	for index := start; index < start+count && index < len(columns); index++ {
+		workflow := columns[index]
+		cards := m.columnCards(index)
+		active := index == m.selection.Col
+		marker := "  "
+		if active {
+			marker = "● "
+		}
+		header := marker + workflow.Label() + fmt.Sprintf(" (%d)", len(cards))
+		offset := 0
+		if len(m.scroll) > index {
+			offset = m.scroll[index]
+		}
+		if len(cards) > rows {
+			header += fmt.Sprintf("  %d-%d", offset+1, min(offset+rows, len(cards)))
+		}
+		lines := []string{m.laneHeader(header, active, width), ""}
+		if len(cards) == 0 {
+			empty := "— empty —"
+			if m.hasActiveFilter() {
+				empty = "no matches"
+			}
+			lines = append(lines, truncatePlain("  "+empty, width))
+		} else {
+			for row := offset; row < min(offset+rows, len(cards)); row++ {
+				selected := active && row == m.selection.Row
+				lines = append(lines, m.workspaceCardLines(cards[row], selected, width)...)
+			}
+		}
+		rendered = append(rendered, lines)
+	}
+	body := joinLanes(rendered, width)
+	if len(m.cards) > 0 && m.hasActiveFilter() && !m.anyCardsVisible() {
+		panelWidth := min(m.width, 72)
+		body = strings.Join([]string{
+			m.band(prismWarning, "  No cards match the active filter.", panelWidth),
+			m.band(prismCard, "  Ctrl+P → Clear Filter Text clears the text; Clear Saved View leaves the definition.", panelWidth),
+			"",
+			body,
+		}, "\n")
+	}
+	if len(m.cards) == 0 && !m.hasActiveFilter() {
+		panelWidth := min(m.width, 49)
+		body = strings.Join([]string{
+			m.band(prismLane, "  Add your first card", panelWidth),
+			m.band(prismCard, "  a   Add a Markdown note", panelWidth),
+			m.band(prismCard, "  o   Open a Kanban board", panelWidth),
+			m.band(prismCard, "  n   Create a card", panelWidth),
+			"",
+			body,
+		}, "\n")
+	}
+	title := "Crow · " + m.viewLabel()
+	if m.view == allWork {
+		title = "Crow · All work"
+	}
+	title += fmt.Sprintf(" · %d notes", len(m.cards))
+	if len(m.ws.Vaults) > 0 {
+		title += fmt.Sprintf(" · %d vaults", len(m.ws.Vaults))
+	}
+	if len(m.vaultUnavailable) == 1 {
+		title += " · 1 vault unavailable"
+	} else if len(m.vaultUnavailable) > 1 {
+		title += fmt.Sprintf(" · %d vaults unavailable", len(m.vaultUnavailable))
+	}
+	status := m.statusLine()
+	footer := "? help   Shift+←↑↓→ move   Enter open   Space leader   / filter   Ctrl+P palette"
+	return m.frame(title, status, body, footer)
+}
+
+func (m *Model) workspaceCardLines(card Card, selected bool, width int) []string {
+	marker := "  "
+	if selected {
+		marker = "▶ "
+	}
+	title := display.SanitizeLine(card.Projection.Title)
+	if title == "" {
+		title = display.SanitizeLine(card.Filename)
+	}
+	preview := display.SanitizeLine(card.Projection.Preview)
+	var meta []string
+	if indicator := m.workspaceCardIndicator(card); indicator != "" {
+		meta = append(meta, indicator)
+	}
+	if card.Projection.Project != "" {
+		meta = append(meta, card.Projection.Project)
+	}
+	meta = append(meta, card.Projection.Source)
+	if len(card.Projection.Tags) > 0 {
+		meta = append(meta, "#"+strings.Join(card.Projection.Tags, " #"))
+	}
+	if card.Locked != nil {
+		meta = append(meta, "locked by "+card.Locked.Owner)
+	}
+	if card.Missing {
+		preview = "missing · " + card.Err
+		meta = append(meta, "file unavailable")
+	}
+	if card.Projection.Workflow != card.Status && card.Membership.Override == "" {
+		meta = append(meta, "metadata mismatch")
+	}
+	if len(card.Projection.Warnings) > 0 {
+		meta = append(meta, "metadata warning")
+	}
+	lines := []string{
+		truncatePlain(marker+title, width),
+		truncatePlain("   "+preview, width),
+		truncatePlain("   "+strings.Join(meta, " · "), width),
+	}
+	if indicator := m.agentCardIndicator(card.Membership.ID, nil); indicator != "" {
+		lines = append(lines, truncatePlain("   "+indicator, width))
+	}
+	if joined := m.agentJoinedLine(agents.Target{CardID: card.Membership.ID}, width); joined != "" {
+		lines = append(lines, truncatePlain("   "+joined, width))
+	}
+	return m.cardSurface(lines, selected, width)
+}
+
+func (m *Model) statusLine() string {
+	prefix := ""
+	if summary := m.filterSummary(); summary != "" {
+		prefix = summary + " · "
+	}
+	if m.message != "" {
+		return prefix + m.message
+	}
+	if m.screen == ScreenBoard && m.board != nil {
+		if item := m.selectedBoardItem(); item != nil {
+			return prefix + "Focused board card: " + item.Text + " · " + m.board.path
+		}
+		return prefix + "No board card selected · " + m.board.path
+	}
+	if card := m.focusedCard(); card != nil {
+		line := prefix + "Focused: " + card.Projection.Title + " · " + card.Status.Label() + " · " + card.Path
+		if summary := m.agentJoinedSummary(agents.Target{CardID: card.Membership.ID}); summary != "Joined: none" {
+			line += " · " + summary
+		}
+		return line
+	}
+	return prefix + fmt.Sprintf("%d notes · no card selected", len(m.cards))
+}
+
+func (m *Model) renderBoardScreen() string {
+	if m.board == nil {
+		return m.frame("Crow · Board", "No board is open.", "", "esc back to workspace")
+	}
+	columns := m.boardColumns()
+	count := min(m.visibleColumnCount(), len(columns))
+	start := clamp(m.board.colStart, 0, max(0, len(columns)-count))
+	width := m.columnWidth()
+	bodyHeight := m.bodyHeight()
+	rows := max(1, (bodyHeight-2)/4)
+	duplicateCount := map[string]int{}
+	ordinals := make([]int, len(m.board.board.Columns))
+	running := map[string]int{}
+	for index, column := range m.board.board.Columns {
+		duplicateCount[column.Title]++
+		running[column.Title]++
+		ordinals[index] = running[column.Title]
+	}
+	var rendered [][]string
+	for index := start; index < start+count && index < len(columns); index++ {
+		cards := columns[index]
+		active := index == m.board.selection.Col
+		marker := "  "
+		if active {
+			marker = "● "
+		}
+		title := m.board.board.Columns[index].Title
+		if duplicateCount[title] > 1 {
+			title = fmt.Sprintf("%s · %d", title, ordinals[index])
+		}
+		header := marker + title + fmt.Sprintf(" (%d)", len(cards))
+		offset := 0
+		if len(m.board.scroll) > index {
+			offset = m.board.scroll[index]
+		}
+		if len(cards) > rows {
+			header += fmt.Sprintf("  %d-%d", offset+1, min(offset+rows, len(cards)))
+		}
+		lines := []string{m.laneHeader(header, active, width), ""}
+		if len(cards) == 0 {
+			empty := "— empty —"
+			if strings.TrimSpace(m.board.filter) != "" {
+				empty = "no matches"
+			}
+			lines = append(lines, truncatePlain("  "+empty, width))
+		} else {
+			for row := offset; row < min(offset+rows, len(cards)); row++ {
+				selected := active && row == m.board.selection.Row
+				lines = append(lines, m.boardCardLines(cards[row], selected, width)...)
+			}
+		}
+		rendered = append(rendered, lines)
+	}
+	body := joinLanes(rendered, width)
+	title := "Crow · Board · " + m.board.title
+	if lock := m.boardLock(); lock != nil {
+		title += " · LOCKED by " + lock.Owner
+	}
+	footer := "? help   Shift+←↑↓→ move   Enter open   Esc workspace   Ctrl+P palette"
+	return m.frame(title, m.boardStatusLine(), body, footer)
+}
+
+func (m *Model) boardCardLines(item markdown.Item, selected bool, width int) []string {
+	marker := "  "
+	if selected {
+		marker = "▶ "
+	}
+	check := "[ ] "
+	if item.Checked {
+		check = "[x] "
+	}
+	detail := ""
+	if len(item.Details) > 0 {
+		detail = item.Details[0]
+	}
+	meta := fmt.Sprintf("%d detail line(s)", len(item.Details))
+	if indicator := m.boardTaskIndicator(0, item); indicator != "" {
+		meta = indicator + " · " + meta
+	}
+	if lock := m.boardLock(); lock != nil {
+		meta += " · locked by " + lock.Owner
+	}
+	lines := []string{
+		truncatePlain(marker+check+display.SanitizeLine(item.Text), width),
+		truncatePlain("   "+display.SanitizeLine(detail), width),
+		truncatePlain("   "+meta, width),
+	}
+	if label := m.agentBoardItemIndicator(item); label != "" {
+		lines = append(lines, truncatePlain("   "+label, width))
+	}
+	if joined := m.agentBoardItemJoinedLine(item, width); joined != "" {
+		lines = append(lines, truncatePlain("   "+joined, width))
+	}
+	return m.cardSurface(lines, selected, width)
+}
+
+func (m *Model) boardStatusLine() string {
+	prefix := ""
+	if summary := m.filterSummary(); summary != "" {
+		prefix = summary + " · "
+	}
+	if m.message != "" {
+		return prefix + m.message
+	}
+	if lock := m.boardLock(); lock != nil {
+		return prefix + "Locked by " + lock.Owner + " (updated " + lock.Updated + "); reads and navigation work, writes are blocked."
+	}
+	item := m.selectedBoardItem()
+	if item == nil {
+		return prefix + fmt.Sprintf("%d board columns · no card selected · %s", len(m.board.board.Columns), m.board.path)
+	}
+	column := ""
+	if m.board.selection.Col >= 0 && m.board.selection.Col < len(m.board.board.Columns) {
+		column = m.board.board.Columns[m.board.selection.Col].Title
+	}
+	line := prefix + "Focused board card: " + item.Text + " · " + column + " · " + m.board.path
+	if summary := m.agentJoinedSummary(m.agentTargetForBoardItem(*item)); summary != "Joined: none" {
+		line += " · " + summary
+	}
+	return line
+}
+
+func (m *Model) renderDetail() string {
+	if m.detail == nil {
+		return m.frame("Crow", "No detail is open.", "", "esc back")
+	}
+	detail := m.detail
+	bodyHeight := m.bodyHeight()
+	var header []string
+	if m.message != "" {
+		header = append(header, m.message)
+	}
+	if detail.lock != nil {
+		header = append(header, "Locked by "+detail.lock.Owner+" · updated "+detail.lock.Updated+" · editing and moves are disabled")
+	}
+	if detail.draft != nil {
+		header = append(header, "Draft retained: "+detail.draft.DraftPath)
+	}
+	if detail.sourceURL != "" {
+		header = append(header, "Source: "+detail.sourceURL)
+	}
+	for _, warning := range detail.warnings {
+		header = append(header, "Warning: "+warning)
+	}
+	if len(detail.links) > 0 {
+		found, ambiguous, missing := 0, 0, 0
+		for _, link := range detail.links {
+			switch link.status {
+			case "found":
+				found++
+			case "ambiguous":
+				ambiguous++
+			default:
+				missing++
+			}
+		}
+		summary := fmt.Sprintf("Links: %d found · %d ambiguous · %d missing", found, ambiguous, missing)
+		header = append(header, summary)
+		limit := min(len(detail.links), 3)
+		for index := 0; index < limit; index++ {
+			link := detail.links[index]
+			line := fmt.Sprintf("  [[%s]] → %s · %s", link.reference, link.status, link.detail)
+			header = append(header, line)
+		}
+		if len(detail.links) > limit {
+			header = append(header, fmt.Sprintf("  … %d more link(s); press l", len(detail.links)-limit))
+		}
+	}
+	header = append(header, strings.Repeat("─", max(4, min(m.width-2, 72))))
+	content := m.detailLines()
+	visible := max(1, bodyHeight-len(header))
+	offset := clamp(detail.scroll, 0, max(0, len(content)-visible))
+	detail.scroll = offset
+	var body strings.Builder
+	for _, line := range header {
+		body.WriteString(line)
+		body.WriteString("\n")
+	}
+	for index := offset; index < min(offset+visible, len(content)); index++ {
+		body.WriteString(content[index])
+		body.WriteString("\n")
+	}
+	if len(content) > visible {
+		body.WriteString(fmt.Sprintf("— lines %d-%d of %d —", offset+1, min(offset+visible, len(content)), len(content)))
+	}
+	title := "Crow · " + display.SanitizeLine(detail.title)
+	if detail.kind == "conflict" {
+		title = "Crow · Conflict — draft retained"
+	}
+	status := detail.subtitle
+	if status != "" {
+		status += " · "
+	}
+	status += detail.path
+	footer := "esc back   j/k scroll"
+	switch detail.kind {
+	case "conflict":
+		footer = "e reconcile draft   r reload disk (discard draft)   x discard draft   esc keep draft"
+	case "draft":
+		footer = "e reconcile against disk   x discard draft   j/k scroll   esc keep draft"
+	case "board":
+		if detail.editable {
+			footer = "e edit card block   l links   j/k scroll   esc back"
+		} else {
+			footer = "l links   j/k scroll   esc back"
+		}
+	case "inbox":
+		footer = "esc back   o open link   u source   1-9 open attachment   space actions   j/k scroll"
+	default:
+		if detail.editable {
+			footer = "e edit   l links   a add to workspace   o open board   j/k scroll   esc back"
+		} else {
+			footer = "l links   a add to workspace   o open board   j/k scroll   esc back"
+		}
+	}
+	return m.frame(title, status, body.String(), footer)
+}
+
+func (m *Model) renderHelp() string {
+	body := strings.Join(m.helpLines(), "\n")
+	return m.frame("Crow · Help", "Keyboard and installation reference", body, "? or esc close")
+}
+
+func (m *Model) renderPalette() string {
+	items := m.rankedPaletteItems()
+	var body strings.Builder
+	query := ""
+	if m.palette != nil {
+		query = m.palette.query
+	}
+	body.WriteString("> " + query + "▏\n\n")
+	start := 0
+	if m.palette != nil && m.palette.cursor >= 6 {
+		start = m.palette.cursor - 5
+	}
+	limit := max(1, m.bodyHeight()-4)
+	for index := start; index < min(start+limit, len(items)); index++ {
+		item := items[index]
+		marker := "  "
+		if m.palette != nil && index == m.palette.cursor {
+			marker = "▶ "
+		}
+		body.WriteString(marker + m.paletteItemTitle(item) + "  [" + item.Kind + "]\n")
+	}
+	if len(items) == 0 {
+		body.WriteString("No matching destinations. Esc closes the palette.\n")
+	}
+	status := "Type to search views, boards, authorized notes, drafts and commands."
+	if m.palette != nil {
+		var hints []string
+		if m.palette.notice != "" {
+			hints = append(hints, m.palette.notice)
+		}
+		switch {
+		case m.palette.scanning:
+			hints = append(hints, fmt.Sprintf("Indexing authorized boards… %d/%d", m.palette.scanned, m.palette.total))
+		case m.palette.total > 0:
+			hints = append(hints, fmt.Sprintf("Indexed %d authorized notes · %d board(s)", m.palette.total, m.palette.found))
+		}
+		if query == "" && len(m.ws.RecentBoards) > paletteRecentOpeningLimit {
+			hints = append(hints, fmt.Sprintf("showing %d of %d recents", paletteRecentOpeningLimit, len(m.ws.RecentBoards)))
+		}
+		if len(hints) > 0 {
+			status = strings.Join(hints, " · ") + " · type to search"
+		}
+	}
+	return m.frame("Crow · Command palette", status, body.String(), "↑↓ move   enter open   esc close")
+}
+
+func (m *Model) renderPrompt() string {
+	if m.prompt == nil {
+		return m.frame("Crow", "No prompt is open.", "", "esc cancel")
+	}
+	runes := []rune(m.prompt.value)
+	cursor := clamp(m.prompt.cursor, 0, len(runes))
+	value := string(runes[:cursor]) + "▏" + string(runes[cursor:])
+	body := m.prompt.title + "\n\n> " + value + "\n"
+	if m.prompt.err != "" {
+		body += "\nError: " + m.prompt.err + "\n"
+	}
+	body += "\n" + m.prompt.hint
+	return m.frame("Crow · "+m.prompt.title, "Enter confirms · Esc cancels", body, "enter confirm   esc cancel   ctrl+u clear")
+}
+
+func (m *Model) renderConfirm() string {
+	if m.confirm == nil {
+		return m.frame("Crow", "", "", "esc cancel")
+	}
+	body := wrapText(m.confirm.body, max(20, m.width-2))
+	body += "\n\nEnter/y confirm   Esc/n cancel"
+	return m.frame("Crow · "+m.confirm.title, "This action is explicit; source notes are never deleted silently.", body, "enter/y confirm   esc/n cancel")
+}
+
+func (m *Model) renderActionMenu() string {
+	var body strings.Builder
+	body.WriteString("Contextual actions\n\n")
+	if m.actionMenu != nil {
+		visible := max(1, m.bodyHeight()-4)
+		start := 0
+		if m.actionMenu.cursor >= visible {
+			start = m.actionMenu.cursor - visible + 2
+		}
+		for index := start; index < min(start+visible, len(m.actionMenu.items)); index++ {
+			item := m.actionMenu.items[index]
+			marker := "  "
+			if index == m.actionMenu.cursor {
+				marker = "▶ "
+			}
+			line := marker + item.Title
+			if item.Detail != "" {
+				line += " · " + item.Detail
+			}
+			if !item.Enabled {
+				line += "  (unavailable)"
+			}
+			body.WriteString(line + "\n")
+		}
+	}
+	return m.frame("Crow · Actions", "Workspace placement and board writes stay separate.", body.String(), "↑↓ move   enter choose   esc close")
+}
+
+func (m *Model) renderLinks() string {
+	if m.links != nil && m.links.choosing {
+		return m.renderLinkChooser()
+	}
+	var body strings.Builder
+	body.WriteString("Wiki links and embeds\n\n")
+	items := m.linksItems()
+	cursor := 0
+	if m.links != nil {
+		cursor = m.links.cursor
+	}
+	visible := max(1, m.bodyHeight()-5)
+	start := 0
+	if cursor >= visible {
+		start = cursor - visible + 2
+	}
+	for index := start; index < min(start+visible, len(items)); index++ {
+		item := items[index]
+		marker := "  "
+		if index == cursor {
+			marker = "▶ "
+		}
+		line := fmt.Sprintf("%s[[%s]]  %s  %s", marker, item.reference, item.status, item.detail)
+		if item.fragment != "" {
+			line += "  #" + item.fragment
+		}
+		body.WriteString(line + "\n")
+	}
+	if len(items) == 0 {
+		body.WriteString("No wiki links in this card.\n")
+	}
+	body.WriteString("\nAmbiguous links open an explicit chooser; missing links are not loaded from outside authorized paths.")
+	return m.frame("Crow · Links", "Only workspace notes and authorized vault paths are resolved.", body.String(), "↑↓ move   enter open or choose   esc back")
+}
+
+func (m *Model) renderLinkChooser() string {
+	var body strings.Builder
+	link := m.links.choiceLink
+	body.WriteString("Choose an authorized target for [[" + display.SanitizeLine(link.reference) + "]]\n\n")
+	choices := link.choices
+	cursor := clamp(m.links.choiceCursor, 0, max(0, len(choices)-1))
+	visible := max(1, m.bodyHeight()-5)
+	start := 0
+	if cursor >= visible {
+		start = cursor - visible + 2
+	}
+	for index := start; index < min(start+visible, len(choices)); index++ {
+		marker := "  "
+		if index == cursor {
+			marker = "▶ "
+		}
+		line := fmt.Sprintf("%s%d. %s", marker, index+1, display.SanitizeLine(choices[index].label))
+		if link.fragment != "" {
+			line += "  #" + display.SanitizeLine(link.fragment)
+		}
+		body.WriteString(line + "\n")
+	}
+	body.WriteString("\nOnly workspace notes and authorized vault paths are listed. Nothing is guessed or overwritten.")
+	return m.frame("Crow · Choose link target", "This link has more than one authorized match.", body.String(), "↑↓ move   1-9 choose   enter open   esc cancel")
+}
+
+func wrapText(value string, width int) string {
+	var lines []string
+	for _, line := range strings.Split(value, "\n") {
+		lines = append(lines, wrapLine(line, width)...)
+	}
+	return strings.Join(lines, "\n")
+}
