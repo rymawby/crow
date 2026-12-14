@@ -14,3 +14,4 @@ These records document current decisions and their consequences; they do not est
 - [009 — New card creation and missing link targets](009-new-card-creation.md)
 - [010 — URL capture, Inbox, column automations and Linkage](010-url-capture-inbox-automations.md)
 - [011 — Alfred capture, staged text and durable attachments](011-alfred-capture-and-attachments.md)
+- [012 — Manual T3 Code starts reuse automation tracking](012-manual-t3-handoff.md)

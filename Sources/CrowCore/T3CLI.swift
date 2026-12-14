@@ -104,6 +104,9 @@ public final class ProcessT3CLIRunner: T3CLIRunning {
 }
 
 public enum T3CLI {
+    /// Shown when start and track is chosen without a usable CLI.
+    public static let installationGuidance = "The T3 Code CLI was not found. Install or open T3 Code, or set CROW_T3_CLI_PATH to the t3 executable (default ~/.t3/bin/t3)."
+
     public static func discoverExecutable(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
         var candidates: [String] = []
         if let explicit = environment["CROW_T3_CLI_PATH"], !explicit.isEmpty { candidates.append(explicit) }

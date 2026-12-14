@@ -217,7 +217,7 @@ Before saving, compare the on-disk revision against the revision used to open th
 
 Lock state is a separate property from workflow status and external modification. A Work card is not automatically locked, and a changed file is not evidence of an agent lock. A lock identifies owner, target file and last update; it is advisory, not a substitute for revision checks. Never silently clear a lease merely because it appears old. On release, reload/reconcile before enabling editing and announce the change without stealing focus.
 
-V1 must implement this presentation and state handling behind a lock-provider interface with a fixture provider for development. Production files are unlocked unless an explicit supported provider supplies ownership. Do not invent a metadata-based lock protocol or infer an active AI process. Real handoff buttons/providers are later work. If a lock arrives while a draft is dirty, preserve that draft and block saving until release and revision reconciliation.
+V1 must implement this presentation and state handling behind a lock-provider interface with a fixture provider for development. Production files are unlocked unless an explicit supported provider supplies ownership. Do not invent a metadata-based lock protocol or infer an active AI process. Manual T3 Code handoff now starts and tracks a run through the supported CLI (see [the manual handoff spec](docs/specs/2026-12-14-manual-t3-handoff.md)), but it does not create a file lock; production handoff lock providers remain later work. If a lock arrives while a draft is dirty, preserve that draft and block saving until release and revision reconciliation.
 
 ## 10. Keyboard, animation and accessibility
 

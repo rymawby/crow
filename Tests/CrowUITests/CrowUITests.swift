@@ -46,10 +46,23 @@ final class CrowUITests: XCTestCase {
         }
         let workspace = root.appendingPathComponent("workspace.json")
         let projects = root.appendingPathComponent("t3-projects.json")
-        try Data(#"[{"id":"crow","title":"crow","repository":"rymawby/crow"}]"#.utf8).write(to: projects)
+        var projectJSON = #"[{"id":"crow","title":"crow","repository":"rymawby/crow"}]"#
+        var t3CLI: URL?
+        if name.contains("testLeaderStartsAndTracksT3Card") {
+            let cli = root.appendingPathComponent("t3")
+            try Data("""
+            #!/bin/sh
+            printf '{"threadId":"thread-ui-1","projectId":"project-ui","runId":"run-ui-1"}\\n'
+            """.utf8).write(to: cli)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+            t3CLI = cli
+            projectJSON = "[{\"title\":\"UI Start\",\"path\":\"\(root.path)\"}]"
+        }
+        try Data(projectJSON.utf8).write(to: projects)
         app = XCUIApplication()
         app.launchEnvironment["CROW_WORKSPACE_PATH"] = workspace.path
         app.launchEnvironment["CROW_T3_PROJECTS_PATH"] = projects.path
+        if let t3CLI { app.launchEnvironment["CROW_T3_CLI_PATH"] = t3CLI.path }
         app.launch()
         app.typeKey("o", modifierFlags: .command)
         let panel = app.dialogs.firstMatch
@@ -435,6 +448,12 @@ final class CrowUITests: XCTestCase {
         return object["files"] as? [[String: Any]] ?? []
     }
 
+    private func workspaceAutomationRuns() -> [[String: Any]] {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("workspace.json")),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
+        return object["automationRuns"] as? [[String: Any]] ?? []
+    }
+
     func testLeaderSpaceMovesWorkspaceCardAndPreservesSource() throws {
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch.waitForExistence(timeout: 10))
         let original = try String(contentsOf: note, encoding: .utf8)
@@ -462,6 +481,10 @@ final class CrowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Open in default editor"].exists)
         app.typeKey("t", modifierFlags: [])
         XCTAssertTrue(app.staticTexts["Space › T3 Code"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Start and track"].exists)
+        XCTAssertTrue(app.buttons["Prepare draft"].exists)
+        app.typeKey("d", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Space › T3 Code › Prepare draft"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Text"].exists)
         XCTAssertTrue(app.buttons["Link"].exists)
         XCTAssertTrue(app.buttons["Full rendered text"].exists)
@@ -472,6 +495,36 @@ final class CrowUITests: XCTestCase {
         search.click()
         search.typeText("UI Fixture ")
         XCTAssertTrue((search.value as? String ?? "").contains("UI Fixture "))
+    }
+
+    func testLeaderStartsAndTracksT3Card() throws {
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "UI Fixture")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let original = try String(contentsOf: note, encoding: .utf8)
+        app.activate()
+        card.click()
+        XCTAssertTrue(app.buttons["Edit Markdown"].waitForExistence(timeout: 5), app.debugDescription)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Commands"].waitForExistence(timeout: 5), app.debugDescription)
+        app.typeKey("a", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Space › Apps"].waitForExistence(timeout: 5))
+        app.typeKey("t", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Space › T3 Code"].waitForExistence(timeout: 5))
+        app.typeKey("s", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Space › T3 Code › Start and track"].waitForExistence(timeout: 5))
+        app.typeKey("t", modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["Space › T3 Code › Start and track › Project"].waitForExistence(timeout: 5))
+        app.typeKey("1", modifierFlags: [])
+        let tracked = expectation(for: NSPredicate { _, _ in
+            self.workspaceAutomationRuns().contains {
+                ($0["threadID"] as? String) == "thread-ui-1" && ($0["manual"] as? Bool) == true
+            }
+        }, evaluatedWith: nil)
+        wait(for: [tracked], timeout: 10)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "T3 in progress")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), original)
     }
 
     func testLeaderShowsObsidianForVaultCard() {

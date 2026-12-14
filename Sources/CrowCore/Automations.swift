@@ -424,15 +424,80 @@ public struct AutomationRun: Codable, Identifiable, Equatable, Sendable {
     public var runID: String?
     public var threadStatus: String?
     public var threadLink: String?
-    public init(id: UUID = UUID(), ruleID: String, ruleName: String, cardKey: String, columnID: String, event: AutomationEventKind, state: State, message: String? = nil, threadID: String? = nil, completion: AutomationCompletion, startedAt: Date = Date(), finishedAt: Date? = nil, model: String? = nil, project: String? = nil, provider: String? = nil, runID: String? = nil, threadStatus: String? = nil, threadLink: String? = nil) {
+    /// True for a user-started manual handoff rather than a configured rule.
+    /// Optional so workspaces written before manual tracking still decode.
+    public var manual: Bool?
+    /// The card/task title captured at launch. Used to avoid attaching a manual
+    /// board run to a different task after an external board edit shifts line
+    /// identities.
+    public var cardTitle: String?
+    /// Base64 SHA-256 of the board file at launch. Line ids are not durable task
+    /// identities: a title alone cannot distinguish duplicate task text, so a
+    /// manual board run attaches only while the whole board revision still
+    /// matches. Any external edit detaches it rather than risk misattribution.
+    public var cardRevision: String?
+    public init(id: UUID = UUID(), ruleID: String, ruleName: String, cardKey: String, columnID: String, event: AutomationEventKind, state: State, message: String? = nil, threadID: String? = nil, completion: AutomationCompletion, startedAt: Date = Date(), finishedAt: Date? = nil, model: String? = nil, project: String? = nil, provider: String? = nil, runID: String? = nil, threadStatus: String? = nil, threadLink: String? = nil, manual: Bool? = nil, cardTitle: String? = nil, cardRevision: String? = nil) {
         self.id = id; self.ruleID = ruleID; self.ruleName = ruleName; self.cardKey = cardKey
         self.columnID = columnID; self.event = event; self.state = state; self.message = message
         self.threadID = threadID; self.completion = completion; self.startedAt = startedAt
         self.finishedAt = finishedAt; self.model = model; self.project = project
         self.provider = provider; self.runID = runID; self.threadStatus = threadStatus; self.threadLink = threadLink
+        self.manual = manual; self.cardTitle = cardTitle; self.cardRevision = cardRevision
     }
     public var blocksMovement: Bool { state == .started }
     public var isActive: Bool { state == .started }
+    public var isManual: Bool { manual == true }
+
+    /// A confirmed manual T3 launch. No run is recorded until T3 returns a
+    /// thread identity.
+    public static func manualT3(
+        thread: T3CLIThreadStart,
+        cardKey: String,
+        columnID: String,
+        cardTitle: String?,
+        cardRevision: Data? = nil,
+        project: T3Project,
+        now: Date = Date()
+    ) -> AutomationRun {
+        AutomationRun(
+            ruleID: ManualT3.ruleID,
+            ruleName: ManualT3.ruleName,
+            cardKey: cardKey,
+            columnID: columnID,
+            event: .added,
+            state: .started,
+            threadID: thread.threadID,
+            completion: .t3Tracked,
+            startedAt: now,
+            model: project.model,
+            project: thread.projectID ?? project.path ?? project.id,
+            provider: project.provider,
+            runID: thread.runID,
+            manual: true,
+            cardTitle: cardTitle,
+            cardRevision: cardRevision?.base64EncodedString()
+        )
+    }
+
+    /// Accessible card indicator. Unknown or not-yet-polled runs stay visible
+    /// and are labelled as unknown rather than silently disappearing.
+    public var manualT3StatusText: String? {
+        guard isManual, isActive else { return nil }
+        let status = (threadStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if status.isEmpty || status.lowercased() == "unknown" {
+            return "T3 in progress · status unknown"
+        }
+        return "T3 in progress · \(status)"
+    }
+
+    public var manualT3AccessibilityLabel: String {
+        guard isManual, isActive else { return "T3 Code run" }
+        let status = (threadStatus ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if status.isEmpty || status.lowercased() == "unknown" {
+            return "T3 Code run in progress, status unknown"
+        }
+        return "T3 Code run in progress, status \(status)"
+    }
 }
 
 public struct AutomationDispatchResult: Equatable, Sendable {
@@ -564,5 +629,42 @@ extension Workspace {
 
     public func automationRuns(for cardKey: String) -> [AutomationRun] {
         automationRuns.filter { $0.cardKey == cardKey }.sorted { $0.startedAt > $1.startedAt }
+    }
+
+    /// Active runs attached to a card. A manual board run is only attached when
+    /// the task at the recorded line identity still has the captured title and
+    /// the board file still has the revision captured at launch, so an external
+    /// edit cannot move the indicator onto a different task, even when another
+    /// task shares the same text.
+    public func attachedRuns(cardKey: String, itemTitle: String?, cardRevision: Data? = nil) -> [AutomationRun] {
+        automationRuns.filter { run in
+            guard run.cardKey == cardKey, run.isActive else { return false }
+            guard run.isManual, cardKey.hasPrefix("board:") else { return true }
+            guard let storedTitle = run.cardTitle, let storedRevision = run.cardRevision,
+                  let itemTitle, let cardRevision else { return false }
+            return storedTitle == itemTitle && storedRevision == cardRevision.base64EncodedString()
+        }
+    }
+
+    public func hasActiveManualT3(cardKey: String) -> Bool {
+        automationRuns.contains { $0.isManual && $0.isActive && $0.cardKey == cardKey }
+    }
+
+    /// Stops tracking manual T3 runs while leaving configured automation runs
+    /// and the T3 thread itself untouched.
+    @discardableResult
+    public mutating func completeManualT3Runs(matching predicate: (AutomationRun) -> Bool, now: Date = Date()) -> Int {
+        var count = 0
+        for index in automationRuns.indices where automationRuns[index].isManual && automationRuns[index].isActive && predicate(automationRuns[index]) {
+            automationRuns[index].state = .complete
+            automationRuns[index].finishedAt = now
+            count += 1
+        }
+        return count
+    }
+
+    @discardableResult
+    public mutating func completeManualT3Runs(cardKey: String, now: Date = Date()) -> Int {
+        completeManualT3Runs(matching: { $0.cardKey == cardKey }, now: now)
     }
 }
