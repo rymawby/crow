@@ -1,6 +1,6 @@
 # Feature · Leader key
 
-Status: implemented and verified for leader navigation, opening a workspace card or linked Kanban board, the Open boards sidebar list, both card models, Obsidian app routing (URL and menu verified; launch into a registered vault remains owner-tested), and T3 Code Text/Full-rendered-text draft preparation; File attachment and Crow card links remain unavailable; native UI automation is blocked by a runner connection failure.
+Status: implemented and verified for leader navigation, opening a workspace card or linked Kanban board, the Open boards sidebar list, both card models, Obsidian app routing (URL and menu verified; launch into a registered vault remains owner-tested), and T3 Code Text/Full-rendered-text draft preparation; the later [manual T3 handoff spec](2026-12-14-manual-t3-handoff.md) extends `Space a t` with an explicit **Start and track** mode and replaces this spec's draft-only wording for that action. File attachment and Crow card links remain unavailable; native UI automation is blocked by a runner connection failure.
 
 Date: 2026-12-01
 
@@ -27,7 +27,7 @@ When a card is highlighted, the user can press Space to discover and run card co
 | `Space a` | Show apps that can receive content from the highlighted card | Start with source-registered destinations, including T3 Code and Obsidian |
 | `Space a o` | Open the highlighted card in Obsidian | Appears only when the card's file is inside an Obsidian vault and Obsidian is installed. Open the owning vault with the note's relative path; for a board task, open the owning board |
 | `Space a e` | Open the highlighted card in the default editor | Retained from the existing app action; re-keyed from `o` so `o` is unambiguously Obsidian |
-| `Space a t` | Start a T3 Code handoff for the highlighted card | Let the user choose Text, Link, or Full rendered text and a T3 project, then prepare a new draft for review and manual submission. File is omitted until T3 exposes an attachment ingress |
+| `Space a t` | Start a T3 Code handoff for the highlighted card | Let the user choose **Start and track** or **Prepare draft**, then a payload and T3 project. Start submits the chosen payload through the supported CLI and tracks the run; draft prepares a new unsent draft for review. File is omitted until T3 exposes an attachment ingress. The [manual T3 handoff spec](2026-12-14-manual-t3-handoff.md) supersedes the draft-only wording for this row |
 
 ### Move
 
@@ -50,7 +50,7 @@ Open boards and the active board are persisted in the workspace JSON by stable f
 
 ### Apps
 
-Crow currently supports opening a source file in its default editor and in Obsidian when the file belongs to a vault. The T3 Code adapter must let the user select a payload and project, then prepare a new T3 draft for review and manual submission. Choosing an app or payload does not submit a prompt or start an agent run. Choose the payload first, then the project. Verify the supported T3 draft entry point before building the adapter.
+Crow currently supports opening a source file in its default editor and in Obsidian when the file belongs to a vault. The T3 Code adapter offers an explicit **Start and track** action (submit the chosen payload through the supported CLI) and a **Prepare draft** action (open an unsent draft for review). Choosing a payload or project, or preparing a draft, does not submit a prompt; only the explicit start does. This paragraph is superseded for T3 Code by [the manual T3 handoff spec](2026-12-14-manual-t3-handoff.md). Verify the supported T3 draft and CLI entry points before building the adapter.
 
 Obsidian is offered only when the focused card's file is inside an Obsidian vault and Obsidian can handle an `obsidian://` URL. Resolve the owning vault (connected vault or enclosing `.obsidian` directory), then open `obsidian://open?vault=<vault name>&file=<relative note path without extension>`; for a board task, open the owning board. Opening is a user action and does not write the source. Omit the row when no vault or app is available.
 

@@ -665,11 +665,17 @@ extension CrowStore {
 
     /// Polls the supported T3 CLI for tracked threads. A terminal status with
     /// no active run clears movement restriction automatically; waiting or
-    /// running threads stay tracked.
+    /// running threads stay tracked. A thread the CLI cannot reach stays
+    /// tracked and is reported as unknown rather than silently clearing.
     func refreshAutomationThreads() {
         guard automationTrackingTask == nil else { return }
         let ids = Array(Set(workspace.automationRuns.filter { $0.state == .started }.compactMap(\.threadID)))
-        guard !ids.isEmpty, let executable = T3CLI.discoverExecutable() else { return }
+        guard !ids.isEmpty else { return }
+        guard let executable = T3CLI.discoverExecutable() else {
+            // Tracked threads stay active; without a CLI they are unreachable.
+            if markUnknownTrackedThreads(ids) { persist() }
+            return
+        }
         automationTrackingTask = Task { [weak self] in
             let snapshots = await Task.detached(priority: .utility) { () -> [T3CLIThreadSnapshot] in
                 let runner = ProcessT3CLIRunner()
@@ -683,7 +689,7 @@ extension CrowStore {
             }.value
             guard let self else { return }
             self.automationTrackingTask = nil
-            guard !snapshots.isEmpty else { return }
+            let unknown = AutomationTracking.unknownThreadIDs(requested: ids, snapshots: snapshots)
             var settled = false
             for snapshot in snapshots {
                 if snapshot.isTerminal {
@@ -693,6 +699,8 @@ extension CrowStore {
                     self.workspace.updateTrackedAutomation(threadID: snapshot.threadID, status: snapshot.status, link: snapshot.link)
                 }
             }
+            let markedUnknown = self.markUnknownTrackedThreads(unknown)
+            guard !snapshots.isEmpty || markedUnknown else { return }
             self.persist()
             if settled {
                 self.automationNotice = "A tracked T3 run settled."
@@ -701,9 +709,84 @@ extension CrowStore {
         }
     }
 
+    /// Marks started threads as unknown only when their reported status changes,
+    /// so an unreachable T3 run stays tracked without rewriting the workspace on
+    /// every poll.
+    @discardableResult
+    private func markUnknownTrackedThreads(_ ids: [String]) -> Bool {
+        var changed = false
+        for id in ids {
+            guard let index = workspace.automationRuns.firstIndex(where: { $0.threadID == id && $0.state == .started }) else { continue }
+            if workspace.automationRuns[index].threadStatus != "unknown" {
+                workspace.automationRuns[index].threadStatus = "unknown"
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    /// Active runs attached to the exact card/task. A manual board run is
+    /// detached when the board revision captured at launch no longer matches,
+    /// so an external edit cannot attach it to a different task, even one with
+    /// identical text.
     func activeAutomationRuns(cardID: UUID, itemID: Int? = nil) -> [AutomationRun] {
-        let key = itemID.map { "board:\(card(id: cardID)?.url.resolvingSymlinksInPath().standardizedFileURL.path ?? "")#\($0)" } ?? "workspace:\(cardID.uuidString)"
-        return workspace.automationRuns.filter { $0.cardKey == key && $0.isActive }
+        guard let key = automationCardKey(cardID: cardID, itemID: itemID),
+              let card = card(id: cardID) else { return [] }
+        if let itemID {
+            guard let item = boardItem(cardID: cardID, itemID: itemID) else { return [] }
+            return workspace.attachedRuns(cardKey: key, itemTitle: item.text, cardRevision: card.snapshot?.revision)
+        }
+        return workspace.attachedRuns(cardKey: key, itemTitle: nil, cardRevision: card.snapshot?.revision)
+    }
+
+    func activeManualT3Runs(cardID: UUID, itemID: Int? = nil) -> [AutomationRun] {
+        activeAutomationRuns(cardID: cardID, itemID: itemID).filter(\.isManual)
+    }
+
+    /// Render-path variant that reuses an already parsed board item instead of
+    /// reparsing the board for every visible task.
+    func activeManualT3Runs(cardID: UUID, item: KanbanBoard.Item) -> [AutomationRun] {
+        guard let key = automationCardKey(cardID: cardID, itemID: item.id) else { return [] }
+        return workspace.attachedRuns(
+            cardKey: key, itemTitle: item.text, cardRevision: card(id: cardID)?.snapshot?.revision
+        ).filter(\.isManual)
+    }
+
+    /// Every active manual run recorded for this card, whether or not it is
+    /// still attached to a current task. Covers the workspace key and any board
+    /// task key for the card's file.
+    func trackedManualT3Runs(cardID: UUID) -> [AutomationRun] {
+        guard let card = card(id: cardID) else { return [] }
+        let workspaceKey = "workspace:\(cardID.uuidString)"
+        let boardPath = card.url.resolvingSymlinksInPath().standardizedFileURL.path
+        return workspace.automationRuns.filter { run in
+            guard run.isManual, run.isActive else { return false }
+            if run.cardKey == workspaceKey { return true }
+            return ManualT3.boardLocation(of: run.cardKey)?.path == boardPath
+        }
+    }
+
+    /// Tracked manual board runs that no longer match a current task. They stay
+    /// tracked (settlement still applies) but show no in-place indicator, so the
+    /// UI must surface them somewhere the user can clear them.
+    func detachedManualT3Runs(cardID: UUID) -> [AutomationRun] {
+        guard let card = card(id: cardID) else { return [] }
+        let workspaceKey = "workspace:\(cardID.uuidString)"
+        return trackedManualT3Runs(cardID: cardID).filter { run in
+            if run.cardKey == workspaceKey { return false }
+            guard let location = ManualT3.boardLocation(of: run.cardKey), let snapshot = card.snapshot else { return true }
+            let board = KanbanBoard(markdown: snapshot.text)
+            guard let item = board.columns.lazy.flatMap(\.cards).first(where: { $0.id == location.itemID }) else { return true }
+            return !(run.cardTitle == item.text && run.cardRevision == snapshot.revision.base64EncodedString())
+        }
+    }
+
+    /// A focused task shows `true` only when the run is attached to that exact
+    /// task. Without a task, any tracked run (including detached board runs) is
+    /// reported so the leader can still offer manual completion.
+    func hasActiveManualT3(cardID: UUID, itemID: Int? = nil) -> Bool {
+        if itemID != nil { return !activeManualT3Runs(cardID: cardID, itemID: itemID).isEmpty }
+        return !trackedManualT3Runs(cardID: cardID).isEmpty
     }
 
     func hasActiveAutomation(cardID: UUID, itemID: Int? = nil) -> Bool {

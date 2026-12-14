@@ -43,6 +43,8 @@ public struct LeaderChoice: Identifiable, Equatable, Sendable {
 }
 
 public struct T3Project: Equatable, Identifiable, Sendable {
+    /// Crow's local identity for the catalog entry. It is not necessarily a T3
+    /// project id; see `cliTarget`.
     public let id: String
     public let title: String
     /// `owner/name` used by T3 Code's prompt-link project matching.
@@ -52,14 +54,25 @@ public struct T3Project: Equatable, Identifiable, Sendable {
     public let path: String?
     public let provider: String?
     public let model: String?
-    public init(id: String, title: String, repository: String?, path: String? = nil, provider: String? = nil, model: String? = nil) {
+    /// True only when the catalog supplied a real T3 project id or path. A
+    /// synthesized local identity alone cannot target the CLI.
+    public let cliTarget: Bool
+    public init(id: String, title: String, repository: String?, path: String? = nil, provider: String? = nil, model: String? = nil, cliTarget: Bool? = nil) {
         self.id = id
         self.title = title
         self.repository = repository
         self.path = path
         self.provider = provider
         self.model = model
+        self.cliTarget = cliTarget ?? (path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
     }
+
+    /// `t3 thread start` needs a path or a real T3 project id.
+    public var canStartWithCLI: Bool {
+        cliTarget && (path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false || id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+    }
+    /// T3 prompt links match a repository identity; drafts require it.
+    public var canPrepareDraft: Bool { T3DraftLink.isValidRepository(repository) }
 }
 
 public enum LeaderText {
@@ -202,14 +215,26 @@ public enum LeaderPayload {
         return choices
     }
 
-    public static func projectChoices(_ projects: [T3Project]) -> [LeaderChoice] {
-        projects.enumerated().compactMap { index, project in
-            guard T3DraftLink.isValidRepository(project.repository) else { return nil }
+    public static func projectChoices(_ projects: [T3Project], mode: T3HandoffMode? = nil) -> [LeaderChoice] {
+        let eligible = projects.filter { project in
+            switch mode {
+            case .startAndTrack?: return project.canStartWithCLI
+            case .prepareDraft?: return project.canPrepareDraft
+            case nil: return project.canPrepareDraft
+            }
+        }
+        return eligible.enumerated().map { index, project in
+            let detail: String
+            if mode == .startAndTrack {
+                detail = "T3 project · \(project.path ?? project.id)"
+            } else {
+                detail = project.repository.map { "T3 project · \($0)" } ?? "T3 project"
+            }
             return LeaderChoice(
                 id: project.id,
                 key: String(index + 1),
                 label: project.title,
-                detail: project.repository.map { "T3 project · \($0)" } ?? "T3 project"
+                detail: detail
             )
         }
     }

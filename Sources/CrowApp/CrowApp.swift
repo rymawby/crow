@@ -106,6 +106,7 @@ struct NewCardRequest: Identifiable {
     private let lockProvider: any LockProvider
     private let readFile: @Sendable (URL) throws -> FileSnapshot
     let t3Projects: [T3Project]
+    private let manualT3Launcher: T3RunLaunching?
     private var selectionByView: [String: UUID] = [:]
     var scrollPositions: [String: CGPoint] = [:]
     var cardMidpoints: [UUID: CGFloat] = [:]
@@ -118,9 +119,10 @@ struct NewCardRequest: Identifiable {
     let storage: URL
     let captureStagingRoot: URL
     let captureAttachmentsRoot: URL
-    init(storage override: URL? = nil, lockProvider suppliedProvider: (any LockProvider)? = nil, readFile: @escaping @Sendable (URL) throws -> FileSnapshot = { try FileRepository.read($0) }) {
+    init(storage override: URL? = nil, lockProvider suppliedProvider: (any LockProvider)? = nil, readFile: @escaping @Sendable (URL) throws -> FileSnapshot = { try FileRepository.read($0) }, t3Projects: [T3Project]? = nil, manualT3Launcher: T3RunLaunching? = nil) {
         self.readFile = readFile
-        self.t3Projects = T3ProjectCatalog.load()
+        self.t3Projects = t3Projects ?? T3ProjectCatalog.load()
+        self.manualT3Launcher = manualT3Launcher
         if let override { storage = override }
         else if let path = ProcessInfo.processInfo.environment["CROW_WORKSPACE_PATH"] { storage = URL(fileURLWithPath: path) }
         else { storage = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Crow/workspace.json") }
@@ -146,12 +148,17 @@ struct NewCardRequest: Identifiable {
         if workspace.vaults.isEmpty, let id = workspace.defaultBoardID, let member = memberships[id] { connectContainingVault(for: URL(fileURLWithPath: member.path)) }
         restoreVault()
     }
-    func persist() {
-        guard workspaceError == nil else { return }
+    /// Writes workspace JSON and reports whether the record is durable. A caller
+    /// that has already changed the world (for example a confirmed T3 launch)
+    /// must surface `false` instead of implying the change was saved.
+    @discardableResult
+    func persist() -> Bool {
+        guard workspaceError == nil else { return false }
         do {
             try FileManager.default.createDirectory(at: storage.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(workspace).write(to: storage, options: .atomic)
-        } catch { self.error = error.localizedDescription }
+            return true
+        } catch { self.error = error.localizedDescription; return false }
     }
     func retryWorkspace() {
         do {
@@ -975,7 +982,7 @@ struct NewCardRequest: Identifiable {
     func move(_ id: UUID, to status: Workflow?) {
         guard memberships[id] != nil else { return }
         guard !hasActiveAutomation(cardID: id) else {
-            error = "This card has an automation task in progress. Mark it complete before moving the card."
+            error = "This card has a T3 or automation task in progress. Mark it complete before moving the card."
             return
         }
         let old = memberships[id]?.override ?? cards.first(where: { $0.id == id })?.projection?.workflow ?? .triage
@@ -1426,15 +1433,7 @@ struct NewCardRequest: Identifiable {
     func prepareT3Draft(cardID: UUID, expected: Data, itemID: Int?, payload: T3PayloadKind, link: URL?, project: T3Project) throws -> PreparedT3Draft {
         guard T3DraftLink.isValidRepository(project.repository) else { throw T3DraftLink.LinkError.invalidRepository }
         let read = try leaderRead(cardID: cardID, expected: expected, itemID: itemID)
-        let payloadText: String
-        switch payload {
-        case .text: payloadText = read.text
-        case .renderedText: payloadText = leaderRenderedText(read, cardID: cardID)
-        case .link:
-            guard let link else { throw T3DraftLink.LinkError.empty }
-            payloadText = link.absoluteString
-        case .file: throw T3DraftLink.LinkError.empty
-        }
+        let payloadText = try t3PayloadText(read, payload: payload, link: link, cardID: cardID)
         let joins = workspace.joins(cardID: cardID, itemID: itemID)
         let text = AgentHandoff.t3Text(
             joins: joins,
@@ -1446,9 +1445,241 @@ struct NewCardRequest: Identifiable {
             includedJoinIDs: joins.items.map(\.id)
         )
     }
+
+    private func t3PayloadText(_ read: LeaderRead, payload: T3PayloadKind, link: URL?, cardID: UUID) throws -> String {
+        switch payload {
+        case .text: return read.text
+        case .renderedText: return leaderRenderedText(read, cardID: cardID)
+        case .link:
+            guard let link else { throw T3DraftLink.LinkError.empty }
+            return link.absoluteString
+        case .file: throw T3DraftLink.LinkError.empty
+        }
+    }
+
+    var t3CatalogPath: String {
+        ProcessInfo.processInfo.environment["CROW_T3_PROJECTS_PATH"] ?? T3ProjectCatalog.defaultPath.path
+    }
+    var t3CLIAvailable: Bool { T3CLI.discoverExecutable() != nil }
+
+    /// The stable automation key for a workspace card or an opened board task.
+    func automationCardKey(cardID: UUID, itemID: Int? = nil) -> String? {
+        guard let card = card(id: cardID) else { return nil }
+        if let itemID {
+            return "board:\(card.url.resolvingSymlinksInPath().standardizedFileURL.path)#\(itemID)"
+        }
+        return "workspace:\(cardID.uuidString)"
+    }
+
+    func boardItem(cardID: UUID, itemID: Int) -> KanbanBoard.Item? {
+        guard let card = card(id: cardID), let snapshot = card.snapshot else { return nil }
+        return KanbanBoard(markdown: snapshot.text).columns.lazy.flatMap(\.cards).first { $0.id == itemID }
+    }
+
+    struct T3HandoffTarget {
+        let cardID: UUID
+        let itemID: Int?
+        let revision: Data
+    }
+    /// Splits the logical focus from the tracking identity. The payload is read
+    /// from the focus (a board task that links a note reads the note), while
+    /// tracking stays on the originating board task so its indicator, duplicate
+    /// guard, completion and movement guard belong to that task.
+    struct T3HandoffTargets {
+        let payload: T3HandoffTarget
+        let trackingCardID: UUID
+        let trackingItemID: Int?
+        let trackingRevision: Data?
+    }
+    func t3HandoffTargets(cardID: UUID, itemID: Int?) -> T3HandoffTargets? {
+        guard let focus = leaderFocus(cardID: cardID, itemID: itemID) else { return nil }
+        let payload: T3HandoffTarget
+        switch focus {
+        case .note(let id):
+            guard let revision = card(id: id)?.snapshot?.revision else { return nil }
+            payload = T3HandoffTarget(cardID: id, itemID: nil, revision: revision)
+        case .task(let boardID, let taskID):
+            guard let revision = card(id: boardID)?.snapshot?.revision else { return nil }
+            payload = T3HandoffTarget(cardID: boardID, itemID: taskID, revision: revision)
+        }
+        if let itemID, let revision = card(id: cardID)?.snapshot?.revision {
+            return T3HandoffTargets(
+                payload: payload, trackingCardID: cardID, trackingItemID: itemID, trackingRevision: revision
+            )
+        }
+        return T3HandoffTargets(
+            payload: payload, trackingCardID: payload.cardID, trackingItemID: nil, trackingRevision: nil
+        )
+    }
+
+    /// Starts an explicit, user-initiated T3 run through the supported CLI. A
+    /// run is recorded only after T3 confirms a thread identity; failed or
+    /// uncertain launches never create an indicator and are never retried here.
+    /// `trackingCardID`/`trackingItemID` identify where the run attaches, which
+    /// can differ from the payload card when a board task links a note.
+    func startManualT3(
+        cardID: UUID,
+        expected: Data,
+        itemID: Int?,
+        trackingCardID: UUID? = nil,
+        trackingItemID: Int? = nil,
+        trackingRevision: Data? = nil,
+        payload: T3PayloadKind,
+        link: URL?,
+        project: T3Project
+    ) -> Result<ManualT3Start, ManualT3StartError> {
+        guard project.canStartWithCLI else {
+            let message = "\(project.title) cannot be started from the command line. \(T3ProjectCatalog.configurationGuidance(path: t3CatalogPath))"
+            error = message
+            announce(message)
+            return .failure(.invalidProject(message))
+        }
+        let trackingCard = trackingCardID ?? cardID
+        let trackingItem = trackingItemID ?? itemID
+        guard let key = automationCardKey(cardID: trackingCard, itemID: trackingItem) else {
+            error = ManualT3StartError.stale.localizedDescription
+            return .failure(.stale)
+        }
+        let trackingTitle: String?
+        let trackingFingerprint: Data?
+        let columnID: String
+        if let trackingItem {
+            guard let board = card(id: trackingCard), let snapshot = board.snapshot else {
+                error = ManualT3StartError.stale.localizedDescription
+                return .failure(.stale)
+            }
+            if let trackingRevision, trackingRevision != snapshot.revision {
+                error = ManualT3StartError.stale.localizedDescription
+                return .failure(.stale)
+            }
+            let parsed = KanbanBoard(markdown: snapshot.text)
+            guard let item = parsed.columns.lazy.flatMap(\.cards).first(where: { $0.id == trackingItem }) else {
+                error = ManualT3StartError.stale.localizedDescription
+                return .failure(.stale)
+            }
+            let column = parsed.columns.first { $0.cards.contains(where: { $0.id == trackingItem }) }
+            trackingTitle = item.text
+            trackingFingerprint = snapshot.revision
+            columnID = ManualT3.boardKey(
+                path: board.url.resolvingSymlinksInPath().standardizedFileURL.path,
+                itemID: column?.id ?? trackingItem
+            )
+        } else if let card = card(id: trackingCard) {
+            trackingTitle = nil
+            trackingFingerprint = nil
+            columnID = "workflow:\(status(card).rawValue)"
+        } else {
+            error = ManualT3StartError.stale.localizedDescription
+            return .failure(.stale)
+        }
+        guard workspace.attachedRuns(cardKey: key, itemTitle: trackingTitle, cardRevision: trackingFingerprint)
+            .filter(\.isManual).isEmpty else {
+            let message = ManualT3StartError.duplicate.localizedDescription
+            error = message
+            announce(message)
+            return .failure(.duplicate)
+        }
+        do {
+            if let trackingItem, let trackingRevision {
+                _ = try leaderRead(cardID: trackingCard, expected: trackingRevision, itemID: trackingItem)
+            }
+            let read = try leaderRead(cardID: cardID, expected: expected, itemID: itemID)
+            let payloadText = try t3PayloadText(read, payload: payload, link: link, cardID: cardID)
+            let joins = workspace.joins(cardID: cardID, itemID: itemID)
+            let text = AgentHandoff.t3Text(
+                joins: joins,
+                payload: payloadText,
+                title: agentDisplayTitle(cardID: cardID, itemID: itemID)
+            )
+            let cardTitle = trackingTitle ?? agentDisplayTitle(cardID: cardID, itemID: itemID)
+            let handoff = T3Handoff(
+                prompt: text,
+                project: project.id,
+                repository: project.repository,
+                model: nil,
+                ruleID: ManualT3.ruleID,
+                cardKey: key,
+                provider: nil
+            )
+            let launcher = manualT3Launcher ?? CrowT3Launcher(projects: t3Projects)
+            let started: T3CLIThreadStart
+            switch launcher.launch(handoff) {
+            case .started(let threadID):
+                started = T3CLIThreadStart(threadID: threadID)
+            case .startedRun(let thread):
+                started = thread
+            case .failed(let reason):
+                error = "T3 Code could not start the run: \(reason)"
+                announce(error ?? reason)
+                return .failure(.launch(reason))
+            case .draftOpened(_, let reason):
+                error = "T3 Code prepared a draft instead of starting a run: \(reason)"
+                announce(error ?? reason)
+                return .failure(.launch(reason))
+            }
+            let run = AutomationRun.manualT3(
+                thread: started,
+                cardKey: key,
+                columnID: columnID,
+                cardTitle: cardTitle,
+                cardRevision: trackingFingerprint,
+                project: project
+            )
+            workspace.appendAutomationRuns([run])
+            if !joins.items.isEmpty {
+                let consumed = workspace.consumeJoins(cardID: cardID, itemID: itemID, ids: joins.items.map(\.id))
+                workspace.recordT3Restore(cardID: cardID, itemID: itemID, items: consumed)
+            }
+            let persisted = persist()
+            if persisted {
+                automationNotice = "Started T3 Code in \(project.title). Tracking this card until the run settles."
+                announce(automationNotice ?? "Started T3 Code.")
+            } else {
+                // The run exists in T3 and stays tracked in memory, but the
+                // record is not durable. Never claim otherwise.
+                let reason = error ?? "The workspace could not be saved."
+                automationNotice = nil
+                let message = "T3 Code started in \(project.title), but Crow could not save the tracking record. Tracking is kept for this session only and will be lost if Crow quits. \(reason)"
+                error = message
+                announce(message)
+            }
+            return .success(ManualT3Start(run: run, persisted: persisted))
+        } catch {
+            if case FileError.changed = error {
+                self.error = ManualT3StartError.stale.localizedDescription
+                announce(self.error ?? "The card changed.")
+                return .failure(.stale)
+            }
+            let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            self.error = "T3 Code could not start the run: \(message)"
+            announce(self.error ?? message)
+            return .failure(.launch(message))
+        }
+    }
+
+    /// Stops tracking the card's manual T3 run without touching the T3 process.
+    /// With an item id only that task's run is cleared. Without one, every
+    /// manual run on the card is cleared, including board runs detached by an
+    /// external edit, so an unlinked run can always be found and removed.
+    @discardableResult
+    func completeManualT3(cardID: UUID, itemID: Int? = nil) -> Bool {
+        guard let card = card(id: cardID) else { return false }
+        let workspaceKey = "workspace:\(cardID.uuidString)"
+        let boardPath = card.url.resolvingSymlinksInPath().standardizedFileURL.path
+        let itemKey = itemID.flatMap { automationCardKey(cardID: cardID, itemID: $0) }
+        let count = workspace.completeManualT3Runs { run in
+            if let itemKey { return run.cardKey == itemKey }
+            return run.cardKey == workspaceKey || ManualT3.boardLocation(of: run.cardKey)?.path == boardPath
+        }
+        guard count > 0 else { return false }
+        persist()
+        automationNotice = "Stopped tracking the T3 Code run. It continues in T3."
+        announce(automationNotice ?? "Stopped tracking the T3 Code run.")
+        return true
+    }
     @discardableResult func moveWorkspaceCard(_ id: UUID, to destination: Workflow) -> Bool {
         guard workspaceError == nil, selected == id, let card = cards.first(where: { $0.id == id }), visible(card), status(card) != destination else { return false }
-        guard !hasActiveAutomation(cardID: id) else { error = "This card has an automation task in progress. Mark it complete before moving the card."; return false }
+        guard !hasActiveAutomation(cardID: id) else { error = "This card has a T3 or automation task in progress. Mark it complete before moving the card."; return false }
         let old = status(card)
         let first = cards.first(where: { status($0) == destination && $0.id != id })?.id
         workspace.placeAtTop(id, in: destination, before: first)
@@ -1463,7 +1694,7 @@ struct NewCardRequest: Identifiable {
     @discardableResult func moveKanbanItem(boardID: UUID, itemID: Int, destinationID: Int, expected: Data, vertical: Int = 0) -> Bool {
         guard !editing, let source = card(id: boardID), let snapshot = source.snapshot,
               snapshot.revision == expected, let member = member(id: boardID) else { error = "The board changed. Reload it before moving a card."; refresh(); return false }
-        guard !hasActiveAutomation(cardID: boardID, itemID: itemID) else { error = "This card has an automation task in progress. Mark it complete before moving the card."; return false }
+        guard !hasActiveAutomation(cardID: boardID, itemID: itemID) else { error = "This card has a T3 or automation task in progress. Mark it complete before moving the card."; return false }
         let sourceBoard = KanbanBoard(markdown: snapshot.text)
         let oldColumn = sourceBoard.columns.first { $0.cards.contains(where: { $0.id == itemID }) }
         let boardPath = source.url.resolvingSymlinksInPath().standardizedFileURL.path
@@ -1560,7 +1791,7 @@ struct NewCardRequest: Identifiable {
     }
     @discardableResult func moveWorkspaceSelection(_ direction: String) -> Bool {
         guard let id = selected, let card = cards.first(where: { $0.id == id }), workspaceError == nil else { return false }
-        guard !hasActiveAutomation(cardID: id) else { error = "This card has an automation task in progress. Mark it complete before moving the card."; return false }
+        guard !hasActiveAutomation(cardID: id) else { error = "This card has a T3 or automation task in progress. Mark it complete before moving the card."; return false }
         let current = status(card)
         var newStatus: Workflow?
         if direction == "moveUp" || direction == "moveDown" {
@@ -1924,9 +2155,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     .disabled(store.workspace.activeInbox.isEmpty)
                     Button("Mark first in-progress task complete") {
-                        if let run = store.workspace.automationRuns.first(where: \.isActive) { store.markAutomationRunComplete(run.id) }
+                        if let run = store.workspace.automationRuns.first(where: { $0.isActive && $0.cardKey.hasPrefix("inbox:") }) { store.markAutomationRunComplete(run.id) }
                     }
-                    .disabled(!store.workspace.automationRuns.contains(where: \.isActive))
+                    .disabled(!store.workspace.automationRuns.contains { $0.isActive && $0.cardKey.hasPrefix("inbox:") })
                     Divider()
                     Button("Refresh automation changes") { store.refreshAutomationChanges() }
                     Button("Acknowledge changed automation configuration") { store.acknowledgeAutomationChanges() }
@@ -3407,8 +3638,9 @@ struct ContentView: View {
                 origin: context.origin,
                 destinations: context.destinations,
                 boardTargets: boardTargets,
-                hasT3Target: store.t3Projects.contains { T3DraftLink.isValidRepository($0.repository) },
                 hasObsidian: hasObsidian,
+                hasActiveManualT3: cardID.map { store.hasActiveManualT3(cardID: $0, itemID: itemID) } ?? false,
+                detachedManualT3Count: cardID.map { store.detachedManualT3Runs(cardID: $0).count } ?? 0,
                 editDisabledReason: cardID.flatMap { store.leaderEditDisabledReason(cardID: $0, itemID: itemID) },
                 revealDisabledReason: cardID.flatMap { store.leaderRevealDisabledReason(cardID: $0, itemID: itemID) },
                 agentDisabledReason: agentDisabledReason,
@@ -3429,8 +3661,10 @@ struct ContentView: View {
                 state.level = .root; state.highlight = 0; leader = state
             case .apps:
                 state.level = .root; state.highlight = 0; leader = state
-            case .payloads:
+            case .t3modes:
                 state.level = .apps; state.highlight = 0; leader = state
+            case .payloads:
+                state.level = .t3modes; state.highlight = 0; leader = state
             case .links:
                 state.level = .payloads; state.highlight = 0; leader = state
             case .projects:
@@ -3521,6 +3755,18 @@ struct ContentView: View {
                 leader = state
                 store.announce("Rerun automation. \(choices.map(\.ruleName).joined(separator: ", "))")
                 return
+            case .action("c", _, _):
+                guard let cardID = state.cardID else { closeLeader(); return }
+                let focusedRun = state.itemID != nil && store.hasActiveManualT3(cardID: cardID, itemID: state.itemID)
+                guard focusedRun || !store.trackedManualT3Runs(cardID: cardID).isEmpty else { closeLeader(); return }
+                closeLeader(restoreFocus: false)
+                // A focused task clears its own run; otherwise clear every
+                // manual run on the card, including detached board runs.
+                _ = focusedRun
+                    ? store.completeManualT3(cardID: cardID, itemID: state.itemID)
+                    : store.completeManualT3(cardID: cardID)
+                restoreBoardFocus()
+                return
             default: closeLeader(); return
             }
             state.highlight = 0
@@ -3603,9 +3849,26 @@ struct ContentView: View {
                 return
             }
             guard row.key == "t" else { closeLeader(); return }
+            state.choices = T3HandoffAvailability.modeChoices(
+                cliAvailable: store.t3CLIAvailable,
+                projects: store.t3Projects,
+                catalogPath: store.t3CatalogPath
+            )
+            state.modeChoices = state.choices
+            state.level = .t3modes
+            state.highlight = 0
+            leader = state
+            store.announce("T3 Code. Start and track, or prepare a draft.")
+        case .t3modes:
+            guard let choice = state.modeChoices.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
+            guard choice.isAvailable, let mode = T3HandoffMode(rawValue: choice.id) else {
+                store.announce(choice.unavailableReason ?? "Unavailable.")
+                return
+            }
+            state.handoffMode = mode
             guard let read = leaderRead(state) else { return }
-            state.choices = LeaderPayload.choices(hasText: !read.text.isEmpty, hasRenderedText: !read.text.isEmpty, links: read.links)
-            guard !state.choices.isEmpty else {
+            state.payloadChoices = LeaderPayload.choices(hasText: !read.text.isEmpty, hasRenderedText: !read.text.isEmpty, links: read.links)
+            guard !state.payloadChoices.isEmpty else {
                 store.announce("No T3 payload is available for this card.")
                 return
             }
@@ -3614,7 +3877,7 @@ struct ContentView: View {
             leader = state
             store.announce("T3 Code payloads")
         case .payloads:
-            guard let choice = state.choices.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
+            guard let choice = state.payloadChoices.first(where: { $0.key == key.lowercased() }) else { closeLeader(); return }
             guard choice.isAvailable else { store.announce(choice.unavailableReason ?? "Unavailable."); return }
             guard let kind = T3PayloadKind(rawValue: choice.id) else { closeLeader(); return }
             if kind == .link {
@@ -3646,11 +3909,22 @@ struct ContentView: View {
                 state.projectMenu = menu
                 guard state.projects.indices.contains(index) else { closeLeader(); return }
                 let project = state.projects[index]
-                guard T3DraftLink.isValidRepository(project.repository) else {
-                    store.announce("\(project.title) cannot be targeted by a T3 prompt link.")
-                    return
+                switch state.handoffMode {
+                case .startAndTrack?:
+                    guard project.canStartWithCLI else {
+                        store.announce("\(project.title) cannot be started from the command line.")
+                        return
+                    }
+                    dispatchT3Start(state, project: project)
+                case .prepareDraft?:
+                    guard project.canPrepareDraft else {
+                        store.announce("\(project.title) cannot be targeted by a T3 prompt link.")
+                        return
+                    }
+                    dispatchT3Draft(state, project: project)
+                case nil:
+                    closeLeader()
                 }
-                dispatchT3Draft(state, project: project)
             }
         case .boards:
             guard var menu = state.boardMenu else { closeLeader(); return }
@@ -3830,9 +4104,13 @@ struct ContentView: View {
         }
     }
     func openProjectMenu(_ state: inout LeaderUIState) {
-        let projects = store.t3Projects.filter { T3DraftLink.isValidRepository($0.repository) }
+        let mode = state.handoffMode ?? .prepareDraft
+        let projects = store.t3Projects.filter { mode == .startAndTrack ? $0.canStartWithCLI : $0.canPrepareDraft }
         guard !projects.isEmpty else {
-            store.announce("T3 Code has no configured project with a targetable repository.")
+            let reason = mode == .startAndTrack
+                ? T3HandoffAvailability.startReason(cliAvailable: store.t3CLIAvailable, projects: store.t3Projects, catalogPath: store.t3CatalogPath)
+                : T3HandoffAvailability.draftReason(projects: store.t3Projects, catalogPath: store.t3CatalogPath)
+            store.announce(reason ?? "No T3 Code project is configured.")
             return
         }
         state.projects = projects
@@ -3842,6 +4120,32 @@ struct ContentView: View {
         leader = state
         store.announce("Projects")
     }
+
+    func dispatchT3Start(_ state: LeaderUIState, project: T3Project) {
+        guard leaderOriginValid(state) else {
+            closeLeader()
+            store.error = "The card changed. Reopen the command menu."
+            return
+        }
+        guard let payload = state.payloadKind, let cardID = state.cardID,
+              let targets = store.t3HandoffTargets(cardID: cardID, itemID: state.itemID) else { closeLeader(); return }
+        let link = state.selectedLink.flatMap { $0.value.flatMap(URL.init(string:)) }
+        closeLeader()
+        switch store.startManualT3(
+            cardID: targets.payload.cardID, expected: targets.payload.revision, itemID: targets.payload.itemID,
+            trackingCardID: targets.trackingCardID, trackingItemID: targets.trackingItemID,
+            trackingRevision: targets.trackingRevision,
+            payload: payload, link: link, project: project
+        ) {
+        case .success(let started) where started.persisted:
+            store.announce("Started T3 Code in \(project.title). Tracking run \(started.run.threadID ?? "").")
+        case .success:
+            // The store already reported that tracking could not be saved.
+            break
+        case .failure:
+            break // The store has already surfaced an actionable error.
+        }
+    }
     func dispatchT3Draft(_ state: LeaderUIState, project: T3Project) {
         guard leaderOriginValid(state) else {
             closeLeader()
@@ -3849,22 +4153,14 @@ struct ContentView: View {
             return
         }
         guard let payload = state.payloadKind, let cardID = state.cardID,
-              let focus = store.leaderFocus(cardID: cardID, itemID: state.itemID) else { closeLeader(); return }
-        let targetCardID: UUID
-        let targetItemID: Int?
-        let revision: Data
-        switch focus {
-        case .note(let id):
-            guard let current = store.card(id: id)?.snapshot?.revision else { closeLeader(); return }
-            targetCardID = id; targetItemID = nil; revision = current
-        case .task(let boardID, let itemID):
-            guard let current = store.card(id: boardID)?.snapshot?.revision else { closeLeader(); return }
-            targetCardID = boardID; targetItemID = itemID; revision = current
-        }
+              let targets = store.t3HandoffTargets(cardID: cardID, itemID: state.itemID) else { closeLeader(); return }
         let link = state.selectedLink.flatMap { $0.value.flatMap(URL.init(string:)) }
         closeLeader()
         do {
-            let prepared = try store.prepareT3Draft(cardID: targetCardID, expected: revision, itemID: targetItemID, payload: payload, link: link, project: project)
+            let prepared = try store.prepareT3Draft(
+                cardID: targets.payload.cardID, expected: targets.payload.revision,
+                itemID: targets.payload.itemID, payload: payload, link: link, project: project
+            )
             guard NSWorkspace.shared.urlForApplication(toOpen: prepared.url) != nil else {
                 store.error = "T3 Code is not installed or does not handle draft links on this Mac."
                 return
@@ -3874,8 +4170,8 @@ struct ContentView: View {
                 return
             }
             if !prepared.includedJoinIDs.isEmpty {
-                let consumed = store.workspace.consumeJoins(cardID: targetCardID, itemID: targetItemID, ids: prepared.includedJoinIDs)
-                store.workspace.recordT3Restore(cardID: targetCardID, itemID: targetItemID, items: consumed)
+                let consumed = store.workspace.consumeJoins(cardID: targets.payload.cardID, itemID: targets.payload.itemID, ids: prepared.includedJoinIDs)
+                store.workspace.recordT3Restore(cardID: targets.payload.cardID, itemID: targets.payload.itemID, items: consumed)
                 store.persist()
             }
             store.announce("T3 draft prepared in \(project.title). Review it before sending.")
@@ -4061,6 +4357,14 @@ struct ContentView: View {
                 if agentManager.isRunning(cardID: card.id) { Text("Agent working").font(.caption).foregroundColor(CrowTheme.Palette.seafoam) }
                 if store.agentDrafts.contains(where: { $0.key.cardID == card.id && $0.value.dirty }) { Text("Agent edit · unsaved").font(.caption).foregroundColor(CrowTheme.Palette.amber) }
                 if store.workspace.t3Restore(cardID: card.id) != nil { Text("T3 handoff restorable").font(.caption).foregroundColor(CrowTheme.Palette.secondary) }
+                if let run = store.activeManualT3Runs(cardID: card.id).first
+                    ?? store.trackedManualT3Runs(cardID: card.id).first,
+                   let status = run.manualT3StatusText {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundColor(CrowTheme.Palette.seafoam)
+                        .accessibilityLabel(run.manualT3AccessibilityLabel)
+                }
                 if let error = card.error { Text(error).font(.caption).foregroundColor(CrowTheme.Palette.amber) }
                 if let lock = store.lock(for: card) { Text("Locked · \(lock.owner)").font(.caption).foregroundColor(CrowTheme.Palette.amber) }
                 if let warnings = card.projection?.warnings, !warnings.isEmpty { Text("Metadata warning").font(.caption).foregroundColor(CrowTheme.Palette.amber).help(warnings.joined(separator: "\n")) }
@@ -4077,6 +4381,12 @@ struct ContentView: View {
             if card.snapshot != nil { Button("Open as Kanban board") { _ = navigateToBoard(card.id) } }
             Menu("Move to…") { ForEach(Workflow.allCases) { status in Button(status.label) { store.move(card.id, to: status) } }; Button("Use file status") { store.move(card.id, to: nil) } }
             if store.workspace.t3Restore(cardID: card.id) != nil { Button("Restore joined prompts") { store.t3RestoreJoinAlbum(cardID: card.id) } }
+            let trackedRuns = store.trackedManualT3Runs(cardID: card.id)
+            if !trackedRuns.isEmpty {
+                Button(trackedRuns.count == 1 ? "Mark T3 Code run complete" : "Stop tracking \(trackedRuns.count) T3 Code runs") {
+                    store.completeManualT3(cardID: card.id)
+                }
+            }
             Button("Locate…") { store.locate(card.id) }; Button("Retry") { store.refresh() }; if card.error == FileError.largeFile.localizedDescription { Button("Load large file…") { store.approveLargeFile(card.id) } }; Button("Remove from board") { store.remove(card.id) }
         }
     }
@@ -4112,6 +4422,30 @@ struct ContentView: View {
                 .onExitCommand { boardFilterFocused = false }
                 if !filter.isEmpty { Button("Clear") { store.setBoardFilter("", for: card.url); reconcileBoardSelection(board: board, display: board) } }
             }.padding(8).background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            let detachedRuns = store.detachedManualT3Runs(cardID: card.id)
+            if !detachedRuns.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                    Text(detachedRuns.count == 1
+                         ? "1 T3 Code run is no longer attached to a task"
+                         : "\(detachedRuns.count) T3 Code runs are no longer attached to tasks")
+                        .accessibilityLabel(detachedRuns.count == 1
+                            ? "1 T3 Code run is no longer attached to a task. It is still tracked."
+                            : "\(detachedRuns.count) T3 Code runs are no longer attached to tasks. They are still tracked.")
+                    Spacer()
+                    Button("Stop tracking") {
+                        let ids = Set(detachedRuns.map(\.id))
+                        store.workspace.completeManualT3Runs { ids.contains($0.id) }
+                        store.persist()
+                        store.announce("Stopped tracking detached T3 Code runs. They continue in T3.")
+                    }
+                        .accessibilityLabel("Stop tracking T3 Code runs that are no longer attached")
+                }
+                .font(.caption)
+                .foregroundColor(CrowTheme.Palette.amber)
+                .padding(8)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            }
             if board.columns.isEmpty {
                 VStack(spacing: 12) {
                     Text("This board has no columns yet.").font(.title3)
@@ -4158,6 +4492,17 @@ struct ContentView: View {
                                                             HStack(alignment: .top) { Text(item.checked ? "✓" : "○"); wikiLine(item.text, source: card) }
                                                             ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in wikiLine(detail, source: card).font(.caption) }
                                                             Button("Open card") { if let c = displayBoard.columns.firstIndex(where: { $0.id == column.id }), let r = column.cards.firstIndex(where: { $0.id == item.id }) { kanbanCursor.select(column: c, row: r); kanbanSelectionValid = true }; selectedBoardItem = item }.font(.caption)
+                                                        }
+                                                        if let run = store.activeManualT3Runs(cardID: card.id, item: item).first, let status = run.manualT3StatusText {
+                                                            HStack(spacing: 6) {
+                                                                Text(status)
+                                                                    .font(.caption)
+                                                                    .foregroundColor(CrowTheme.Palette.seafoam)
+                                                                    .accessibilityLabel(run.manualT3AccessibilityLabel)
+                                                                Button("Mark complete") { store.completeManualT3(cardID: card.id, itemID: item.id) }
+                                                                    .font(.caption)
+                                                                    .buttonStyle(.borderless)
+                                                            }
                                                         }
                                                         JoinedRowView(stack: store.boardTaskJoins(board: card, item: item), availableWidth: CrowTheme.Layout.columnWidth - CrowTheme.Space.medium * 4)
                                                     }
@@ -4568,19 +4913,23 @@ struct LeaderUIState {
         ]),
         .action("A", "Open agent session", "agent.open"),
         .action("k", "Open as Kanban board", "openBoard"),
-        .action("u", "Rerun automation…", "automation.rerun")
+        .action("u", "Rerun automation…", "automation.rerun"),
+        .action("c", "Mark T3 Code complete", "t3.complete")
     ])
     enum Origin {
         case workspace(UUID?, Workflow, Data?)
         case board(UUID, Int?, Data)
     }
-    enum Level: Equatable { case root, new, move, apps, payloads, links, projects, boards, join, prompts, automations }
+    enum Level: Equatable { case root, new, move, apps, t3modes, payloads, links, projects, boards, join, prompts, automations }
     let origin: Origin
     var destinations: LeaderDestinations
     var level: Level = .root
     var highlight = 0
     var choices: [LeaderChoice] = []
+    var modeChoices: [LeaderChoice] = []
+    var payloadChoices: [LeaderChoice] = []
     var selectedLink: LeaderChoice?
+    var handoffMode: T3HandoffMode?
     var payloadKind: T3PayloadKind?
     var projectMenu: LeaderDestinations?
     var projects: [T3Project] = []
@@ -4589,8 +4938,9 @@ struct LeaderUIState {
     var prompts: [PromptTemplate] = []
     var promptMenu: PromptMenu?
     var automationChoices: [AutomationRerunChoice] = []
-    var hasT3Target = false
     var hasObsidian = false
+    var hasActiveManualT3 = false
+    var detachedManualT3Count = 0
     var editDisabledReason: String?
     var revealDisabledReason: String?
     var agentDisabledReason: String?
@@ -4624,9 +4974,10 @@ struct LeaderUIState {
         case .new: return "Space › New"
         case .move: return "Space › Move"
         case .apps: return "Space › Apps"
-        case .payloads: return "Space › T3 Code"
+        case .t3modes: return "Space › T3 Code"
+        case .payloads: return "Space › T3 Code › \(handoffMode?.label ?? "Payload")"
         case .links: return "Space › T3 Code › Link"
-        case .projects: return "Space › T3 Code › \(payloadKind?.label ?? "Project")"
+        case .projects: return "Space › T3 Code › \(handoffMode?.label ?? "Project") › Project"
         case .boards: return "Space › Kanban boards"
         case .join: return "Space › Join"
         case .prompts: return "Space › Join › Prompts"
@@ -4640,6 +4991,7 @@ struct LeaderUIState {
             return Self.registry.nodes.compactMap { node in
                 if !hasCardFocus, node.key != "n" { return nil }
                 if node.key == "k", boardTargets.isEmpty { return nil }
+                if node.key == "c", !hasActiveManualT3, detachedManualT3Count == 0 { return nil }
                 let disabledReason: String?
                 switch node.key {
                 case "e": disabledReason = editDisabledReason
@@ -4648,7 +5000,15 @@ struct LeaderUIState {
                 default: disabledReason = nil
                 }
                 let label = node.key == "A" && agentFocusedTask ? "Open agent session for card" : node.label
-                let detail = node.key == "A" && agentFocusedTask ? "Edits this card's text" : nil
+                let detail: String?
+                switch node.key {
+                case "A" where agentFocusedTask: detail = "Edits this card's text"
+                case "c" where !hasActiveManualT3 && detachedManualT3Count > 0:
+                    detail = detachedManualT3Count == 1
+                        ? "1 run is no longer attached to a task"
+                        : "\(detachedManualT3Count) runs are no longer attached to tasks"
+                default: detail = nil
+                }
                 return LeaderRow(id: "root-\(node.key)", key: node.key, label: label, detail: detail, disabledReason: disabledReason, isBranch: node.children != nil)
             }
         case .new:
@@ -4677,12 +5037,15 @@ struct LeaderUIState {
         case .apps:
             return Self.appNodes.filter { node in
                 switch node.key {
-                case "t": return hasT3Target
                 case "o": return hasObsidian
                 default: return true
                 }
             }.map { node in
                 LeaderRow(id: "apps-\(node.key)", key: node.key, label: node.label, detail: nil, disabledReason: nil, isBranch: node.key == "t")
+            }
+        case .t3modes:
+            return modeChoices.map { choice in
+                LeaderRow(id: "t3mode-\(choice.id)", key: choice.key, label: choice.label, detail: choice.detail, disabledReason: choice.unavailableReason, isBranch: false)
             }
         case .move:
             var rows = destinations.visible.map { index in
@@ -4699,13 +5062,17 @@ struct LeaderUIState {
                 rows.append(LeaderRow(id: "move-more", key: "0", label: "More columns", detail: nil, disabledReason: nil, isBranch: true))
             }
             return rows
-        case .payloads, .links:
-            return choices.filter(\.isAvailable).map { choice in
+        case .payloads:
+            return payloadChoices.filter(\.isAvailable).map { choice in
                 LeaderRow(id: "\(choice.id)-\(choice.key)", key: choice.key, label: choice.label, detail: choice.detail, disabledReason: nil, isBranch: choice.id == "link")
+            }
+        case .links:
+            return choices.map { choice in
+                LeaderRow(id: "\(choice.id)-\(choice.key)", key: choice.key, label: choice.label, detail: choice.detail, disabledReason: nil, isBranch: false)
             }
         case .projects:
             guard let menu = projectMenu else { return [] }
-            let projectChoices = LeaderPayload.projectChoices(projects)
+            let projectChoices = LeaderPayload.projectChoices(projects, mode: handoffMode)
             var rows = menu.visible.map { index in
                 let choice = projectChoices[index]
                 return LeaderRow(id: "project-\(choice.id)", key: menu.pageShortcut(index), label: "\(menu.originalNumber(index))  \(choice.label)", detail: choice.detail, disabledReason: nil, isBranch: false)

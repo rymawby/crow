@@ -44,7 +44,22 @@ public enum T3ProjectCatalog {
     public static func decode(_ data: Data) -> [T3Project]? {
         guard let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return nil }
         return entries.enumerated().map { index, entry in
-            T3Project(id: entry.id ?? "project-\(index)", title: entry.title, repository: entry.repository, path: entry.path, provider: entry.provider, model: entry.model)
+            T3Project(
+                id: entry.id ?? "project-\(index)",
+                title: entry.title,
+                repository: entry.repository,
+                path: entry.path,
+                provider: entry.provider,
+                model: entry.model,
+                cliTarget: entry.path?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                    || entry.id?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            )
         }
+    }
+
+    /// Actionable guidance used when the catalog cannot supply a usable project.
+    public static func configurationGuidance(path: String? = ProcessInfo.processInfo.environment["CROW_T3_PROJECTS_PATH"]) -> String {
+        let resolved = path ?? defaultPath.path
+        return "Configure T3 Code projects in \(resolved). The file is a JSON array; each entry needs a title plus a path or T3 project id to start and track, and an owner/name repository to prepare a draft. Set CROW_T3_PROJECTS_PATH to use a different file."
     }
 }
