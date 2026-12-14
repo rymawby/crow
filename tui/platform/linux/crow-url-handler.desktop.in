@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Crow URL Handler
+Comment=Route crow:// and linkage:// requests to the portable Crow CLI
+Exec="@CROW_CLI@" handle-url %u
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+MimeType=x-scheme-handler/crow;x-scheme-handler/linkage;

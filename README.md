@@ -1,10 +1,154 @@
-# Crow — development build
+# Crow
 
-Crow is a native local Markdown board built against `SPEC.md`. The verification limits for the development build are recorded below.
+Crow is a keyboard-first terminal app for local Markdown and Obsidian Kanban. The [terminal parity audit](docs/TERMINAL-PARITY.md) tracks the migration from the legacy macOS app, including workflows that still need terminal integration.
 
 For contributors and new sessions, start with [AGENTS.md](AGENTS.md), [architecture](docs/ARCHITECTURE.md), and the [feature spec and TDD workflow](docs/FEATURES.md). Architectural decisions are indexed in [docs/adr](docs/adr/README.md); use the [feature spec template](docs/specs/TEMPLATE.md) for new work.
 
-## Build and run
+## Terminal app
+
+The terminal app lives in the Go module under `tui/`. It uses Bubble Tea v2 for input and rendering, and Lip Gloss for Prism styling. It uses the same Markdown files and the same product rules for cards, workflow placement, Obsidian Kanban boards, vault-authorized wiki links and guarded saves, without depending on the macOS app. The shared contract is [the terminal feature spec](docs/specs/2026-12-14-terminal-crow.md); the workspace and coordination decision is [ADR 013](docs/adr/013-terminal-workspace-and-coordination.md).
+
+Requires Go 1.26 or newer. Build and run from the repository root:
+
+```sh
+cd tui
+mkdir -p ../build
+go build -o ../build/crow-terminal ./cmd/crow
+../build/crow-terminal /path/to/note.md /path/to/vault-folder /path/to/board.md
+```
+
+A Markdown file argument becomes a workspace card. A folder argument authorizes an Obsidian vault for link discovery; it does not add every note as a card. A Markdown file carrying the `kanban-plugin: board` or `basic` front matter marker opens explicitly as an Obsidian Kanban board. With no arguments the last terminal workspace is restored at `~/Library/Application Support/CrowTerminal/workspace.json` on macOS, or `$XDG_STATE_HOME/crow/workspace.json` (`~/.local/state/crow/workspace.json` by default) on Linux. `CROW_WORKSPACE_PATH` overrides that path, which is useful for disposable fixtures. The terminal schema is deliberately separate; pointing it at the macOS app's workspace JSON is refused visibly and the file is left untouched.
+
+### Installing and starting
+
+Build once, then run the binary from a stable path. The TUI and the headless commands share one terminal workspace, so a capture made while the TUI is closed appears in Inbox on the next launch (or automatically while it is open):
+
+```sh
+mkdir -p build ~/bin
+(cd tui && go build -trimpath -o ../build/crow-terminal ./cmd/crow)
+cp build/crow-terminal ~/bin/crow
+~/bin/crow                    # restore the terminal workspace
+~/bin/crow note.md vault/     # start with explicit paths
+```
+
+Install OS routing only after the CLI works from a terminal. On macOS:
+
+```sh
+scripts/install-macos-url-handler.sh
+# Move build/Crow URL Handler.app to a stable location, then open it once
+# (or rerun with --register) and select Crow for crow:// and linkage://.
+```
+
+The bundle contains the portable CLI, so LaunchServices does not need a shell `PATH` or `CROW_CLI`. LaunchServices does not inherit shell variables; the bundled binary is used. An idle launch exits after a few seconds, so the installer's "open it once" step does not leave an invisible process. On Linux:
+
+```sh
+CROW_CLI="$HOME/bin/crow" scripts/install-linux-desktop.sh --install
+```
+
+This writes the per-user desktop entry and selects it for both schemes with `xdg-mime`. Without `CROW_CLI` the installer uses `build/crow-terminal`, then `build/crow`, then `crow` on PATH. Desktop dispatch comes from the desktop environment; a headless machine still uses the CLI directly.
+
+### Startup and migration order
+
+Use a disposable copy first. The native workspace is a migration source, not a live terminal state.
+
+1. Copy the native state; do not point the terminal app at the live file:
+
+   ```sh
+   cp "$HOME/Library/Application Support/Crow/workspace.json" ./crow-native-copy.json
+   cp "$HOME/Library/Preferences/com.linkage.Linkage.plist" ./Linkage-copy.plist  # if present
+   ```
+
+2. Preview the import, review every skipped or unresolved record, then import the copy into the terminal workspace:
+
+   ```sh
+   ./build/crow-terminal migrate-native ./crow-native-copy.json --dry-run
+   ./build/crow-terminal migrate-native ./crow-native-copy.json
+   ```
+
+3. Import Linkage history from the copied preferences, then check preserved UUIDs and loops:
+
+   ```sh
+   ./build/crow-terminal link import --plist ./Linkage-copy.plist
+   ./build/crow-terminal link list
+   ```
+
+4. Start the TUI and review Inbox, filed history, Linkage history, old `linkage://open?id=…` links, saved filters and boards before installing OS routing or Alfred.
+
+5. Keep the legacy app installed read-only until the remaining items in the [parity audit](docs/TERMINAL-PARITY.md) are closed. Installed Crow handlers forward to the portable CLI and do not launch the SwiftUI app.
+
+The destination defaults to Crow Terminal's workspace. Migration refuses to replace an existing workspace unless you explicitly use `--force`, which only permits an existing terminal workspace. The original remains readable as a migration source. Migration also restores saved filters, standalone board views and recent boards. Use `Ctrl+P` to find them, edit an existing saved filter or board view in place, or create a new board, add a column or save the current filter as a view. `Space n m` creates a linked Markdown card, and `Space r` reveals the source.
+
+### Terminal keys
+
+| Input | Action |
+| --- | --- |
+| Arrow keys or `h` `j` `k` `l` | Move focus between cards and columns |
+| `Tab` / `Shift+Tab` | Next / previous column |
+| `Enter` | Open the focused card or board card |
+| `e` | Edit the focused note in `$VISUAL` or `$EDITOR` (default `vi`) |
+| `Shift+H` `Shift+J` `Shift+K` `Shift+L` or `Shift`+arrows | Move the selected card left/down/up/right |
+| `Command`+arrows | Move the selected card when the terminal sends Command as Super or Meta |
+| `Space` | Bottom-right leader popup with command keys and groups |
+| `m` | Full contextual action list |
+| `i` | Inbox, including pending captures and filed history |
+| `Ctrl+L` | Linkage history |
+| `n` | New card; on the workspace this creates a backing Markdown note |
+| `a` / `o` | Add a Markdown file / open an Obsidian Kanban board |
+| `/` | Filter the current workspace or board |
+| `Ctrl+P` or `P` | Searchable command palette, including authorized vault notes and retained drafts |
+| `v` / `V` | Cycle All work and single-column views |
+| `r` | Reload notes or the board from disk |
+| `?` | Keyboard and installation help |
+| `Esc` | Go back, close an overlay, or clear the filter |
+| `q` / `Ctrl+C` | Quit |
+
+If your terminal handles Command+arrow itself, use Shift+arrow or uppercase H/J/K/L. Plain arrows only change focus.
+
+On the board, press `Space m b` to move a card to Backlog when it is an eligible destination, `Space n t` to create a card, or `Space f o` to open a board from the workspace. Use `Backspace` to go back a group, `Esc` to close, or arrows and `Enter` to choose a visible row. Crow lists duplicate column names with their original numbers.
+
+`Space k` opens the focused card's Kanban target read-only: its own marked Kanban board when it has level-two columns, otherwise a linked board resolved from the note or task. Several targets open a numbered shortlist and the current board is never offered for a task. `Space a` shows the eligible apps for the selection — T3 Code, Obsidian only inside a vault when an installed app can handle `obsidian://`, and Open in default editor. `Space o` is the terminal equivalent of Saved views → Open boards: numbered rows switch boards, `x` closes the current board, `c` closes a chosen board, and `b` retraces the board/workspace history. Closing a row never deletes the board file. The default Obsidian check only inspects installed application paths; `CROW_OBSIDIAN_APP` can point at a disposable bundle for isolated checks.
+
+Inside a focused card, `j`/`k` scroll and `l` opens the resolved wiki-link list. `a` adds a read-only linked note to the workspace and `o` opens a marked note as a board. A conflict view keeps both the current disk text and the retained draft; `e` reopens the draft against the current revision, `r` reloads the disk version after confirmation, and `x` discards the draft.
+
+### Capture and Linkage
+
+Use the portable CLI with or without the TUI running:
+
+```sh
+./build/crow-terminal capture --title "Follow up" --origin Terminal
+./build/crow-terminal inbox list
+./build/crow-terminal link import --plist /path/to/Linkage-copy.plist
+./build/crow-terminal link list
+./build/crow-terminal link prefs
+./build/crow-terminal link capture --action copyMarkdown
+./build/crow-terminal link relink <uuid> --path /moved/file.pdf
+```
+
+Press `i` to review or file captures and `Ctrl+L` for Linkage history. Captures that arrive while the TUI is active appear automatically with a quiet Inbox notice; `r` remains available as an explicit reload. Linkage history supports fuzzy search, open, `1`–`5` copy/loop actions, a chooser, Send to Inbox and explicit relinking. The macOS Linkage importer and Linux importer both accept binary and XML preference copies, including history UUIDs, loops and hotkey preferences.
+
+For Alfred, build and import the [Crow Capture workflow](alfred/CrowCapture/README.md) and set its `CROW_CAPTURE_CLI` variable to the absolute path of `build/crow-terminal`. That sends captures directly to the terminal Inbox. For OS-level `crow://` and `linkage://` links, [build the macOS URL handler](scripts/install-macos-url-handler.sh) or [preview the Linux desktop entry](scripts/install-linux-desktop.sh). [Build the macOS menu-bar/hotkey agent](scripts/install-macos-linkage-agent.sh) for global capture with a native chooser; it reads the imported hotkey pairs and opens Linkage history in the TUI. All adapters use the portable CLI. Registration, login items and hotkeys are separate explicit installation steps. See [ADR 014](docs/adr/014-terminal-ingress-and-migration.md), [ADR 015](docs/adr/015-portable-linkage-actions-and-adapters.md) and the [Linkage evidence](docs/handoffs/2026-12-14-terminal-linkage-platform-evidence.md).
+
+### Automation and T3
+
+Use `settings show` on the Crow CLI to see the scripts folder, project catalog, CLI path and default agent provider. `Space u s` shows automation status, `Space u r` lists every configured rule with its exact source revisions, `e` opens the plaintext `rules.yaml` in `$VISUAL`/`$EDITOR`, and `Enter`/`s` opens the selected script in an in-app split editor beside an interactive terminal; `ctrl+t` starts the shell explicitly (it gets no Crow-supplied command and runs in the scripts folder), `ctrl+s` saves through the revision-checked path, and `ctrl+\` closes the split and stops the shell. On the rules screen, `t` enables or disables the selected rule, `J`/`K` move it one position, and `c` assigns it to Inbox, a workspace column or a known board column; each change is confirmed and requires the exact reviewed rules revision. A missing script inside the automation folder can be created from the split editor with `ctrl+s`. `Space u a` asks you to acknowledge the current rules and scripts before they can run, and `Space u b` reviews stale board-column rule selectors after a heading shift so you can rebind one explicitly; the same review is in the full action menu and the palette. Rules use an isolated external draft; script edits stay in memory until saved, never overwrite a changed source, never acknowledge themselves and never dispatch; a saved revision pauses affected rules until `Space u a`. Typing in the shell is your own input and does not run the configured script. Committed Inbox arrivals and filings can trigger configured rules. The full action menu (`m`) exposes applicable automation reruns and completion.
+
+`Space a t` opens T3 Code choices. Choose `s` to start and track a run or `d` to prepare an unsent draft, then choose **Text**, **Link** or **Full rendered text** and a configured project. Link opens an ordered chooser over the original source URL, the source file, the Obsidian location and resolved linked notes. File is not offered because T3 has no attachment ingress. `Space a t r` refreshes thread status. Active runs block moving their card. Marking a run complete stops Crow's tracking while the thread continues. Pending joins prefix the chosen payload in order and are consumed only by an accepted start or draft delivery. See the [terminal parity audit](docs/TERMINAL-PARITY.md) for pending events, provider sessions and verification limits.
+
+### Editing, locks and limits
+
+Editing writes the card to an isolated draft under `drafts/` beside the terminal workspace JSON, then runs the editor with the note path as one argv argument (never through a shell). Leaving the editor attempts a guarded save. The terminal compares a SHA-256 content revision while holding an advisory `flock` in the system temporary directory, preserves the existing file permissions and line-ending convention, and atomically replaces the target. If the disk changed, both the disk file and the draft are kept; the draft is recorded in workspace JSON so it survives restart and appears in the palette. Workspace moves change placement only. Board moves, edits, captures and removals rewrite only the owning board file and preserve its other lines, duplicate headings, nested detail lines and `%% kanban:settings` block. Removing a membership or a board card never deletes a linked note.
+
+`CROW_LOCK_FIXTURE` points at the same development-only JSON lock array used by the macOS app. Locked cards remain readable but cannot be edited or moved; this is not a production lease integration. External editors and other programs that ignore Crow's advisory lock cannot be excluded from writing. Crow still refuses to overwrite a file whose revision changed before the guarded save, but a writer that changes the file between that check and the atomic rename can win; keep the draft and reconcile if that happens. Source saves and workspace saves both coordinate with other terminal instances. A stale workspace save is rejected. Restart to load the latest workspace before retrying the change. The terminal stores plain paths rather than macOS security-scoped bookmarks and relies on filesystem permissions. Files over 5 MB are not loaded for editing. A background poll (1 s, or 3 s above 100 sources) baselines at launch, debounces bursts and refreshes authorized notes and opened/member boards without `r`; external changes become unambiguous Added/Removed/Edited automation events, while duplicate titles, renamed/replacement tasks and unsafe shifted column identities are suppressed with a visible notice. A board rule whose stored selector no longer resolves to its recorded heading pauses as **Skipped** and is reviewed and explicitly rebound with `Space u b` after exact rules and board revision checks; the rebind writes only that rule's selector and heading, runs nothing and does not enable an unacknowledged workspace. A same-title duplicate shift and the duplicate-title/rename chooser remain open, and there is no filesystem event subscription. See [the observation handoff](docs/handoffs/2026-12-14-terminal-observation-evidence.md) and [the binding rebind handoff](docs/handoffs/2026-12-14-terminal-binding-rebind-evidence.md) for the exact limits.
+
+The terminal uses textual focus and status cues and supports `NO_COLOR`. The [parity audit](docs/TERMINAL-PARITY.md) tracks remaining workflows, including provider sessions, the visual automation rule surface and live macOS/Linux installation checks. Linkage actions and platform adapters are implemented; their unverified live registration, permission and bookmark paths are listed in the [Linkage evidence](docs/handoffs/2026-12-14-terminal-linkage-platform-evidence.md).
+
+### Terminal verification
+
+`cd tui && go test -race ./... -count=1` and `go vet ./...` exercise the terminal Go implementation. The audit records the environments and interactive workflows verified independently.
+
+Independent PTY runs of the macOS ARM64 and Linux ARM64 binaries covered normal and 32×14 terminals, focused reading, workspace moves and restart persistence, external-editor save and conflict retention, and moves between duplicate headings in a CRLF Obsidian board. The tests verified that workspace moves preserved the source note and that board moves preserved nested tasks and settings. Linux AMD64 passed the same PTY smoke test under Docker emulation. See the terminal spec for the 500-note macOS measurement and remaining limits, including saved custom filters and Obsidian plugin round-trip verification.
+
+## Legacy macOS development reference
 
 Select Xcode's developer directory, run `scripts/build-app.sh`, then open `build/Crow.app`. Alternatively open `Crow.xcodeproj` and run the Crow scheme. The Xcode project is generated from `project.yml` with XcodeGen; regenerate it after changing the project definition. `swift test` runs the core and store integration tests. The package uses Yams to parse YAML nodes without constructing arbitrary tagged values.
 
@@ -12,13 +156,14 @@ The Xcode scheme includes `CrowUITests`, which use only freshly created temporar
 
 To exercise the development-only lock provider, create a JSON file containing an array such as `[{"path":"/tmp/example.md","owner":"Fixture agent","updated":"test time"}]`, and launch with `open -n --env CROW_LOCK_FIXTURE=/path/to/locks.json build/Crow.app`. Replace its contents with `[]` to release the fixture. This is not a live lock integration. Provider errors retain the last known lock and block editing and saving. `CROW_WORKSPACE_PATH` can point a development run at a separate workspace JSON file.
 
+
 ## Decisions
 
 A Swift package separates document projection, workspace data, lock providers and coordinated file writes from the SwiftUI shell. Workspace data is stored as JSON in Application Support/Crow by default, with security-scoped bookmarks and independent membership IDs. Manual placement is stored outside Markdown. Saved filters remember the view from which they were created, so clearing them returns there; older filters default to All work. Saves compare a SHA-256 content revision inside a coordinated write before atomically replacing the selected file. Drafts retain their original baseline across refreshes; a conflict blocks saving until disk content is reloaded or the user explicitly reconciles against the exact compared version, and the next save checks again. The app preserves existing line-ending conventions when saving. Selected files are polled for changes; unchanged content reuses its projection. The interface uses the exported Prism theme, Sentinel mark and app icon. Focused reading currently shows Markdown source with its original line structure; editing uses the full raw source.
 
 ### Leader commands and T3 handoffs
 
-With a card highlighted and board keyboard focus, press Space to open Crow's command menu. The menu is anchored at the bottom right of the board. `m` opens numbered column destinations; letters select a column by its first letter, duplicate initials open a numbered shortlist, and `0` opens the next page of columns. `a` opens apps: T3 Code, Obsidian when the card's file is inside an Obsidian vault, and Open in default editor. Use `o` for Obsidian and `e` for the default editor. T3 Code then offers **Start and track** (explicitly starts a run through the T3 Code CLI and shows an in-progress indicator on the card) and **Prepare draft** (opens an unsent draft). `k` opens the card's Kanban target: its own board when it has level-two columns, otherwise a linked board in a board task or note. Several targets open a numbered shortlist; the row is omitted when there is no target. Escape closes the menu, Delete returns one level, Space or an outside click dismisses it, and Up/Down plus Return navigates rows. Text fields, sheets and native menus keep their normal priority. Moves use the existing workspace or board operation, so revision checks, locks and source preservation still apply.
+With a card highlighted and board keyboard focus, press Space to open Crow's command menu. The menu is anchored at the bottom right of the board. `m` opens numbered column destinations; letters select a column by its first letter, duplicate initials open a numbered shortlist, and `0` opens the next page of columns. `a` opens apps: T3 Code, Obsidian when the card's file is inside an Obsidian vault, and Open in default editor. Use `o` for Obsidian and `e` for the default editor. T3 Code then offers **Start and track** (explicitly starts a run through the T3 Code CLI and shows an in-progress indicator on the card) and **Prepare draft** (opens an unsent draft), followed by **Text**, **Link** or **Full rendered text** and a project. Choosing a payload, a link or a project does not submit; only the explicit start or a draft-link delivery has a handoff side effect. `k` opens the card's Kanban target: its own board when it has level-two columns, otherwise a linked board in a board task or note. Several targets open a numbered shortlist; the row is omitted when there is no target. Escape closes the menu, Delete returns one level, Space or an outside click dismisses it, and Up/Down plus Return navigates rows. Text fields, sheets and native menus keep their normal priority. Moves use the existing workspace or board operation, so revision checks, locks and source preservation still apply.
 
 Opened boards are listed under **Saved views → Open boards** on the left. The list and the active board are saved in the workspace JSON, so they survive relaunch. Selecting a row switches to that board and the `×` control closes it. Closing the current board opens the last remaining board, or returns to the workspace. If you quit while on a workspace view, that view is restored while the open-board list remains. The first launch after this change seeds the list from the existing default board; once you close a board, it will not reopen automatically. Closing an entry never deletes the board file.
 
@@ -59,11 +204,11 @@ open -n --env CROW_WORKSPACE_PATH=/tmp/crow-test/workspace.json   --env CROW_DIS
 
 Check `pgrep -fl Crow` before relying on URL delivery. Settings → Capture shows the staging and attachment roots used by that instance.
 
-Column automations use `rules.yaml` (version 1) in a chosen scripts folder plus plaintext scripts. Rules bind to stable identities such as `workflow:work` or `board:<path>#<column>`, receive versioned event JSON on stdin, and run in configured order. External rule or script edits pause affected rules; the next matching event is recorded as Skipped until the changed revision is acknowledged in Settings or the Inbox menu. Shell tasks remain in progress after process exit until marked complete; a rerun from the Space menu resolves the current rule, script, project and model settings. See [the column automation spec](docs/specs/2026-12-04-column-automations.md).
+Column automations use `rules.yaml` (version 1) in a chosen scripts folder plus plaintext scripts. Rules bind to stable identities such as `workflow:work` or `board:<path>#<column>`, receive versioned event JSON on stdin, and run in configured order. External rule or script edits pause affected rules; the next matching event is recorded as Skipped until the changed revision is acknowledged in Settings or the Inbox menu. A board selector whose heading moved pauses its rule and is reviewed and explicitly rebound with `Space u b`; the rebind requires the exact reviewed rules and board revisions. Shell tasks remain in progress after process exit until marked complete; a rerun from the Space menu resolves the current rule, script, project and model settings. See [the column automation spec](docs/specs/2026-12-04-column-automations.md).
 
-Linkage history can be imported read-only from a copied preferences plist (or `CROW_LINKAGE_PLIST`). UUIDs, loops and hotkey preferences are preserved, so existing `linkage://open?id=…` links keep resolving. Global capture hotkeys, the menu-bar capture chooser and Linkage plugins are not implemented yet; see [the Linkage spec](docs/specs/2026-12-04-linkage-integration.md).
+Linkage history can be imported read-only from a copied preferences plist (or `CROW_LINKAGE_PLIST`). UUIDs, loops and hotkey preferences are preserved, so existing `linkage://open?id=…` links keep resolving. The terminal runtime now handles all four `linkage://` hosts, copy/loop/Inbox actions and relinking; the SwiftUI-free macOS agent supplies the menu-bar action chooser, global hotkeys and launch-at-login wiring, while Linux capture uses an explicit adapter. Live registration and permission verification remain outstanding; see [the Linkage spec](docs/specs/2026-12-04-linkage-integration.md).
 
-T3 automation and manual starts use T3 Code’s supported CLI (`t3 thread start --json` and `t3 thread show --json`). Crow resolves the project through the T3 project catalog (id, title, path or repository), passes optional provider/model bindings, records the returned thread and run ids, and polls thread state. A terminal T3 status clears the tracked task automatically; waiting or running threads stay in progress, and an unreachable thread stays tracked as unknown. T3 Code’s `t3code://new` link remains the **Prepare draft** path, not the launch path. A manual **Start and track** records a separate manual run on the card, blocks in-app movement while it is active, and is cleared by settlement or **Mark T3 Code complete** without stopping the T3 thread.
+T3 automation and manual starts use T3 Code’s supported CLI (`t3 thread start --json` and `t3 thread show --json`). Crow resolves the project through the T3 project catalog (id, title, path or repository), passes optional provider/model bindings, records the returned thread and run ids, and polls thread state. A terminal T3 status clears the tracked task automatically; waiting or running threads stay in progress, and an unreachable thread stays tracked as unknown. T3 Code’s `t3code://new` link remains the **Prepare draft** path, not the launch path. A manual **Start and track** records a separate manual run on the card, blocks in-app movement while it is active, and is cleared by settlement or **Mark T3 Code complete** without stopping the T3 thread. Manual handoffs compose pending joins, then the explicitly chosen Text, Link or Full rendered text payload; a board task that links a note sends the note and note joins while tracking the originating task.
 
 ### Agent sessions and joins
 
@@ -71,24 +216,35 @@ With a card highlighted, `Space Shift+A` opens or resumes its in-Crow agent sess
 `Space a` still opens Apps. On an opened Kanban board, the focused card is the target: a card that is
 a wiki link to a note opens that note's session, while a plain card opens a task-scoped session whose
 draft is only that card and whose Save writes it back into the board. Close the session panel to keep
-a run working in the background. Use **New session** to start a fresh conversation and **History** to reopen an earlier
-one. The split panel pairs Crow's Markdown draft with the provider's real embedded terminal. Direct
+a run working in the background. Press `n` for a new conversation and `h` (from the draft focus) to reopen
+an earlier one. The split panel pairs Crow's Markdown draft with the provider's real embedded terminal. Direct
 apply is the default; **Review changes** waits for Apply. Only explicit `⌘S` writes the selected
-Markdown file. Only that draft is editable; added references are read-only.
+Markdown file. Only that draft is editable; added references are read-only. Unsaved draft changes,
+Undo, a pending Review and kept conflicts survive relaunch in a Crow-owned `agent-drafts/` sidecar
+beside the terminal workspace. Relaunch starts no provider and writes nothing: the card shows an
+unsaved indicator, `Ctrl+P` offers **Recover agent draft**, and `ctrl+d` discards it while keeping the
+source Markdown. Saving still checks the captured revision and lock; a changed file blocks the save
+and keeps both versions.
 
 `Space j p` joins a prompt (`s` is **Write a spec**; custom prompts come from the folder in Crow
 Settings). `Space j f` joins a file as read-only context. Joined items are snapshots and persist in
 the workspace; remove one or clear the stack from the agent panel. Joins attach to the focused card,
 including a task-scoped card on an open board. A joined prompt is inserted into the provider's composer,
 where it remains editable and unsent until Return. A successful send consumes the inserted batch.
-`Space a t` offers **Start and track** or **Prepare draft**, then its payload/project choosers. Preparing a draft prefixes the unsent T3 draft with joined prompts and file links; after macOS accepts the link, the included joins are consumed and a one-shot **Restore joined prompts** action is offered on that card. Starting a run sends the composed text through the supported CLI and records only the confirmed thread.
+`Space a t` offers **Start and track** or **Prepare draft**, then an explicit **Text**, **Link** or **Full rendered text** payload and a project. The composed text is the joined prompts in order followed by the selected payload, with `{title}` expanded at composition time. Link lists the original source URL, source file, Obsidian location and resolved linked notes, each chosen explicitly; File remains absent. Preparing a draft prefixes the unsent T3 draft with the joins and consumes them only after the link opener accepts it; a one-shot **Restore joined prompts** action is then offered on that card. Starting a run sends the composed text through the supported CLI, consumes the joins with the confirmed tracking record, and records only the confirmed thread.
 
 Providers: Codex and OpenCode are supported when their CLIs are installed. Crow runs them inside a
 generated outer `sandbox-exec` profile that denies reads of the original note and writes to the
 original or reference files. Codex's inner sandbox is disabled because nested Seatbelt application
 fails inside the outer profile; OpenCode uses `--standalone` so its server stays inside the sandbox.
 Claude is shown unavailable until its CLI is installed and the adapter passes the same checks.
-Provider availability and reasons appear in Settings (`⌘,`).
+Provider availability and reasons appear in the explicit provider chooser. Set the default with
+`crow settings set --agent-provider codex|claude|opencode` (shown by `settings show`), the action
+menu or the palette. A new session uses that default only when it is available; otherwise the
+chooser shows the specific reason and starts nothing until you choose. From the draft focus, `p`
+switches provider and `h` reopens an earlier conversation. A switch appends a new history record,
+keeps the unsaved draft, Undo, Review and joins, and never rewrites the previous provider's
+conversation identity; a card or task has at most one live provider process.
 
 ### Adding a command or app adapter
 

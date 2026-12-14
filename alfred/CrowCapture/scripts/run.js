@@ -109,13 +109,29 @@ function openCaptureURL(url) {
     emit(url);
     return;
   }
+  var cli = env('CROW_CAPTURE_CLI', '');
+  if (cli) {
+    var capture = $.NSTask.alloc.init;
+    capture.launchPath = cli;
+    capture.arguments = ['capture-url', url];
+    capture.standardOutput = $.NSPipe.pipe;
+    capture.standardError = $.NSPipe.pipe;
+    capture.launch;
+    capture.waitUntilExit;
+    if (capture.terminationStatus !== 0) {
+      var errorData = capture.standardError.fileHandleForReading.readDataToEndOfFile;
+      var message = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(errorData, $.NSUTF8StringEncoding));
+      throw new Error(message || 'Crow could not capture this request. Check CROW_CAPTURE_CLI and CROW_WORKSPACE_PATH.');
+    }
+    return;
+  }
   var task = $.NSTask.alloc.init;
   task.launchPath = '/usr/bin/open';
   task.arguments = ['-g', url];
   task.launch;
   task.waitUntilExit;
   if (task.terminationStatus !== 0) {
-    throw new Error('Crow could not be opened. Install Crow and make sure it registers the crow:// URL scheme.');
+    throw new Error('Crow could not be opened. Install Crow and make sure it registers the crow:// URL scheme, or set CROW_CAPTURE_CLI to the portable crow binary.');
   }
 }
 

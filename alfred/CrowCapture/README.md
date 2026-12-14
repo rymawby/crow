@@ -25,7 +25,8 @@ Defaults: origin `Alfred`, request ID a fresh UUID, no new Markdown note, no boa
 ## Configuration
 
 - **Capture origin** is stored with each card.
-- **Staging folder** must match Crow's `CROW_CAPTURE_STAGING_PATH`. Leave it empty for `~/Library/Application Support/Crow/Capture Staging`.
+- **Staging folder** must match Crow's `CROW_CAPTURE_STAGING`. Leave it empty for `~/Library/Application Support/Crow/Capture Staging`.
+- **CROW_CAPTURE_CLI** is optional. When set to Crow's portable binary (for example `/usr/local/bin/crow`), the workflow runs `crow capture-url` directly instead of `open crow://…`. This is the TUI-only path and needs no URL registration. When unset, the existing `crow://` contract is unchanged.
 
 The workflow never runs remote downloads, uploads, or arbitrary path reads. It copies selected files into the staging folder; Crow validates and copies them again into its durable attachment store. Selected text and files are written to `capture.json`, not embedded in the URL. The original selected file is never modified or deleted.
 
