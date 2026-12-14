@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import XCTest
 
 final class CrowUITests: XCTestCase {
@@ -71,6 +72,27 @@ final class CrowUITests: XCTestCase {
         card.click()
         XCTAssertTrue(app.buttons["Edit Markdown"].waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["Edit Markdown"].click()
+    }
+
+    func testRepeatedCaptureURLsReuseExistingWindow() throws {
+        let runningApps = NSRunningApplication.runningApplications(withBundleIdentifier: "local.crow.development.xcode")
+        guard runningApps.count == 1 else { throw XCTSkip("URL delivery requires exactly one isolated Xcode Crow process") }
+        let running = try XCTUnwrap(runningApps.first)
+        let applicationURL = try XCTUnwrap(running.bundleURL)
+        XCTAssertEqual(app.windows.count, 1)
+        for index in 1...3 {
+            let url = try XCTUnwrap(URL(string: "crow://add-card?title=Capture%20\(index)&requestId=window-test-\(index)"))
+            try NSWorkspace.shared.open([url], withApplicationAt: applicationURL, options: [.withoutActivation], configuration: [:])
+        }
+        let workspace = root.appendingPathComponent("workspace.json")
+        let captures = expectation(for: NSPredicate { _, _ in
+            guard let data = try? Data(contentsOf: workspace),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let items = json["inboxItems"] as? [[String: Any]] else { return false }
+            return items.filter { ($0["title"] as? String)?.hasPrefix("Capture ") == true }.count == 3
+        }, evaluatedWith: nil)
+        wait(for: [captures], timeout: 10)
+        XCTAssertEqual(app.windows.count, 1, app.debugDescription)
     }
 
     func testExplicitSaveUpdatesOnlyFixture() throws {

@@ -79,6 +79,10 @@ extension CrowStore {
     func receiveIncomingURL(_ url: URL) {
         switch url.scheme?.lowercased() {
         case "crow":
+            if ProcessInfo.processInfo.environment["CROW_DISABLE_CAPTURE_URL"] == "1" {
+                automationNotice = "This Crow instance ignores capture URLs (CROW_DISABLE_CAPTURE_URL=1)."
+                return
+            }
             receiveCaptureURL(url)
         case "linkage":
             openLinkageURL(url)
@@ -91,27 +95,47 @@ extension CrowStore {
         switch CrowCaptureURL.parse(url, history: workspace.linkageEntries) {
         case .blocked(let reason), .malformed(let reason):
             error = reason
-        case .request(let request):
-            if let existing = workspace.existingCapture(for: request) {
-                let message = existing.message ?? "That capture already exists."
-                automationNotice = message
+        case .staged(let token):
+            if let existing = workspace.existingStagedCapture(token: token) {
+                CaptureStaging.remove(token: token, root: captureStagingRoot)
+                automationNotice = existing.message ?? "That capture already exists."
+                announce(existing.message ?? "That capture already exists.")
+                return
+            }
+            do {
+                let resolved = try CaptureStaging.load(token: token, root: captureStagingRoot, history: workspace.linkageEntries)
+                deliverCapture(resolved.request, staged: resolved, url: url)
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                self.error = message
                 announce(message)
-                return
             }
-            let needsInteraction = request.effectiveTitle == nil || (request.newMarkdown && captureFolderURL() == nil)
-            if needsInteraction, editing || focused != nil || pendingCapture != nil {
-                deferredCaptureURLs.append(url)
-                automationNotice = "A capture is waiting for the current edit or sheet to finish."
-                announce("A Crow capture is waiting to be completed.")
-                return
-            }
-            guard let title = request.effectiveTitle else {
-                let reason = request.link?.problem ?? "Enter a title for this Inbox capture."
-                pendingCapture = PendingCapture(request: request, title: "", message: reason, requiresFolder: request.newMarkdown && captureFolderURL() == nil)
-                return
-            }
-            completeCapture(request, title: title)
+        case .request(let request):
+            deliverCapture(request, staged: nil, url: url)
         }
+    }
+
+    private func deliverCapture(_ request: AddCardRequest, staged: ResolvedStagedCapture?, url: URL) {
+        if let existing = workspace.existingCapture(for: request) {
+            removeStaging(for: request)
+            let message = existing.message ?? "That capture already exists."
+            automationNotice = message
+            announce(message)
+            return
+        }
+        let needsInteraction = request.effectiveTitle == nil || (request.newMarkdown && captureFolderURL() == nil)
+        if needsInteraction, editing || focused != nil || pendingCapture != nil {
+            deferredCaptureURLs.append(url)
+            automationNotice = "A capture is waiting for the current edit or sheet to finish."
+            announce("A Crow capture is waiting to be completed.")
+            return
+        }
+        guard let title = request.effectiveTitle else {
+            let reason = request.link?.problem ?? "Enter a title for this Inbox capture."
+            pendingCapture = PendingCapture(request: request, title: "", message: reason, requiresFolder: request.newMarkdown && captureFolderURL() == nil)
+            return
+        }
+        completeCapture(request, title: title, staged: staged)
     }
 
     /// Processes captures deferred behind an editor or sheet. Complete silent
@@ -123,15 +147,33 @@ extension CrowStore {
         for url in urls { receiveCaptureURL(url) }
     }
 
-    /// Commits one capture. The Inbox row and its request association are
-    /// saved in one workspace write; a failed write rolls both back.
-    func completeCapture(_ request: AddCardRequest, title: String) {
+    /// Commits one capture. The Inbox row, durable attachment copies and its
+    /// request association are saved in one workspace write; a failed write
+    /// rolls both back. Staged files are copied before commit so a missing or
+    /// unreadable item fails the whole capture explicitly.
+    func completeCapture(_ request: AddCardRequest, title: String, staged suppliedStaged: ResolvedStagedCapture? = nil) {
+        var staged = suppliedStaged
+        var request = request
+        if request.stagedToken != nil, staged == nil {
+            do {
+                let reloaded = try CaptureStaging.load(token: request.stagedToken ?? "", root: captureStagingRoot, history: workspace.linkageEntries)
+                staged = reloaded
+                request = reloaded.request
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                self.error = message
+                pendingCapture = nil
+                announce(message)
+                return
+            }
+        }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             pendingCapture = PendingCapture(request: request, title: title, message: "Enter a title before creating the card.", requiresFolder: false)
             return
         }
         if let existing = workspace.existingCapture(for: request) {
+            removeStaging(for: request)
             automationNotice = existing.message ?? "That capture already exists."
             pendingCapture = nil
             return
@@ -152,22 +194,38 @@ extension CrowStore {
                 return
             }
         }
+        var attachments: [InboxAttachment] = []
+        var attachmentBatchID: UUID?
+        if let staged, !staged.files.isEmpty {
+            let batchID = UUID()
+            do {
+                attachments = try CaptureAttachmentImporter(root: captureAttachmentsRoot).importAttachments(staged.files, batchID: batchID)
+                attachmentBatchID = batchID
+            } catch {
+                self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                return
+            }
+        }
         let before = workspace
         let started = workspace.beginCapture(request)
         guard started.created, started.state == .reserved else {
             workspace = before
+            if let attachmentBatchID { CaptureAttachmentImporter(root: captureAttachmentsRoot).remove(batchID: attachmentBatchID) }
+            if !started.created { removeStaging(for: request) }
             automationNotice = started.message ?? "That capture already exists."
             pendingCapture = nil
             return
         }
-        let item = workspace.commitCapture(request, title: trimmed, notePath: noteURL?.path, noteBookmark: noteBookmark, reference: request.link)
+        let item = workspace.commitCapture(request, title: trimmed, notePath: noteURL?.path, noteBookmark: noteBookmark, reference: request.link, attachments: attachments)
         do {
             try writeWorkspace()
         } catch {
             workspace = before
+            if let attachmentBatchID { CaptureAttachmentImporter(root: captureAttachmentsRoot).remove(batchID: attachmentBatchID) }
             self.error = "Inbox could not be saved: \(error.localizedDescription)"
             return
         }
+        removeStaging(for: request)
         pendingCapture = nil
         automationNotice = "Captured to Inbox · \(trimmed)"
         announce("Captured to Inbox: \(trimmed)")
@@ -176,9 +234,17 @@ extension CrowStore {
     }
 
     func cancelPendingCapture() {
-        if let pendingCapture { workspace.cancelCapture(pendingCapture.request); persist() }
+        if let pendingCapture {
+            workspace.cancelCapture(pendingCapture.request)
+            removeStaging(for: pendingCapture.request)
+            persist()
+        }
         pendingCapture = nil
         processDeferredCaptures()
+    }
+
+    private func removeStaging(for request: AddCardRequest) {
+        if let token = request.stagedToken { CaptureStaging.remove(token: token, root: captureStagingRoot) }
     }
 
     func chooseCaptureFolderForPending() {
@@ -211,13 +277,14 @@ extension CrowStore {
         let noteText = inboxBackingText(item)
         do {
             let noteURL: URL
-            if let path = item.notePath, FileManager.default.fileExists(atPath: path) {
-                noteURL = URL(fileURLWithPath: path)
+            if let existing = existingInboxNoteURL(item) {
+                noteURL = existing
+                try materializeCaptureContent(item, at: noteURL)
             } else {
                 noteURL = try createUniqueNote(base: CardNaming.safeFilename(from: item.title), in: folder, text: noteText)
             }
             let outcome = try registerWorkspaceNote(noteURL, status: status)
-            workspace.markInboxFiled(item.id, destinationLabel: status.label, isBoard: false, path: outcome.noteURL?.path, cardID: outcome.cardID, itemID: nil)
+            workspace.markInboxFiled(item.id, destinationLabel: status.label, isBoard: false, path: outcome.noteURL?.path, cardID: outcome.cardID, itemID: nil, notePath: noteURL.path)
             try writeWorkspace()
             dispatchInboxRemoved(item)
             dispatchDestinationAutomation(cardID: outcome.cardID, itemID: nil, columnID: "workflow:\(status.rawValue)", columnName: status.label, kind: .added)
@@ -231,14 +298,15 @@ extension CrowStore {
     func fileInboxItem(_ id: UUID, toBoard boardCard: Card, column: KanbanBoard.Column) {
         guard let item = workspace.inboxItems.first(where: { $0.id == id && !$0.isFiled }),
               let snapshot = boardCard.snapshot else { return }
-        let taskText: String
-        if let path = item.notePath, FileManager.default.fileExists(atPath: path) {
-            let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-            taskText = "[[\(name)]]"
-        } else {
-            taskText = inboxBackingText(item)
-        }
         do {
+            let taskText: String
+            if let existing = existingInboxNoteURL(item) {
+                try materializeCaptureContent(item, at: existing)
+                let name = existing.deletingPathExtension().lastPathComponent
+                taskText = "[[\(name)]]"
+            } else {
+                taskText = inboxBackingText(item)
+            }
             let outcome = try createTextCard(destination: .board(cardID: boardCard.id, columnID: column.id, expected: snapshot.revision), text: taskText)
             let boardPath = boardCard.url.resolvingSymlinksInPath().standardizedFileURL.path
             let savedColumn = card(id: boardCard.id)?.snapshot.map { KanbanBoard(markdown: $0.text) }?.columns.first { $0.cards.contains(where: { $0.id == outcome.itemID }) }
@@ -252,11 +320,46 @@ extension CrowStore {
         }
     }
 
+    private func existingInboxNoteURL(_ item: InboxItem) -> URL? {
+        if let bookmark = item.noteBookmark {
+            var stale = false
+            if let url = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale),
+               FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        guard let path = item.notePath, FileManager.default.fileExists(atPath: path) else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    /// A note created by `newMarkdown` is intentionally empty at capture time.
+    /// At filing, fill only a still-empty note; never overwrite later edits.
+    private func materializeCaptureContent(_ item: InboxItem, at url: URL) throws {
+        guard item.body != nil || item.sourceURL != nil || item.rawLink != nil || !item.attachments.isEmpty else { return }
+        let access = url.deletingLastPathComponent().startAccessingSecurityScopedResource()
+        defer { if access { url.deletingLastPathComponent().stopAccessingSecurityScopedResource() } }
+        let snapshot = try FileRepository.read(url)
+        guard snapshot.text.isEmpty else { return }
+        _ = try FileRepository.save(inboxBackingText(item), to: url, expected: snapshot.revision)
+    }
+
     private func inboxBackingText(_ item: InboxItem) -> String {
         var lines = ["# \(item.title)"]
-        if let link = item.rawLink {
+        if let body = item.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             lines.append("")
-            lines.append("[\(item.title)](\(link))")
+            lines.append(body)
+        }
+        if let link = item.sourceURL ?? item.rawLink {
+            lines.append("")
+            let label = item.sourceURL == nil ? item.title : (URL(string: link)?.host ?? item.title)
+            lines.append("[\(label)](\(link))")
+        }
+        if !item.attachments.isEmpty {
+            lines.append("")
+            lines.append("## Attachments")
+            for attachment in item.attachments {
+                let fileURL = URL(fileURLWithPath: attachment.path).absoluteString
+                let escaped = attachment.name.replacingOccurrences(of: "]", with: "\\]")
+                lines.append(attachment.isImage ? "![\(escaped)](<\(fileURL)>)" : "- [\(escaped)](<\(fileURL)>)")
+            }
         }
         if let origin = item.origin {
             lines.append("")
@@ -312,6 +415,27 @@ extension CrowStore {
     func openInboxLink(_ item: InboxItem) {
         guard let url = item.linkURL else { return }
         openLinkageURL(url)
+    }
+
+    func openInboxSourceURL(_ item: InboxItem) {
+        guard let url = item.sourceURLValue else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func openInboxAttachment(_ attachment: InboxAttachment) {
+        guard FileManager.default.fileExists(atPath: attachment.path) else {
+            error = "“\(attachment.name)” is no longer available in Crow's attachment store."
+            return
+        }
+        NSWorkspace.shared.open(attachment.url)
+    }
+
+    func revealInboxAttachment(_ attachment: InboxAttachment) {
+        guard FileManager.default.fileExists(atPath: attachment.path) else {
+            error = "“\(attachment.name)” is no longer available in Crow's attachment store."
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([attachment.url])
     }
 
     // MARK: - Automation configuration

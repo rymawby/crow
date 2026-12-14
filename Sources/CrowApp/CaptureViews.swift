@@ -23,6 +23,18 @@ struct CaptureComposerView: View {
                     }
                 }
             }
+            if let body = pending.request.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Captured text").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+                    Text(body).font(.caption2).lineLimit(4).textSelection(.enabled)
+                }
+            }
+            if let source = pending.request.sourceURL {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("URL").font(.caption).foregroundColor(CrowTheme.Palette.secondary)
+                    Text(source).font(.caption2).lineLimit(2).textSelection(.enabled)
+                }
+            }
             TextField("Title", text: $title)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { create() }
@@ -172,6 +184,50 @@ struct InboxView: View {
                     }
                 }.foregroundColor(CrowTheme.Palette.secondary)
             }
+            if let source = item.sourceURL, let sourceURL = item.sourceURLValue {
+                HStack(spacing: 8) {
+                    Text(sourceURL.host ?? source).font(.caption2).lineLimit(1).textSelection(.enabled)
+                    Button("Open URL") { store.openInboxSourceURL(item) }
+                }.foregroundColor(CrowTheme.Palette.secondary)
+            }
+            if let body = item.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(body)
+                    .font(.callout)
+                    .lineLimit(4)
+                    .textSelection(.enabled)
+                    .foregroundColor(CrowTheme.Palette.secondary)
+            }
+            if !item.attachments.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(item.attachments) { attachment in
+                        HStack(spacing: 8) {
+                            if attachment.isImage, attachment.byteCount < 10_000_000, let image = NSImage(contentsOfFile: attachment.path) {
+                                Image(nsImage: image)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 42, height: 42)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                            } else {
+                                Image(systemName: attachment.isImage ? "photo" : "doc")
+                                    .frame(width: 20)
+                                    .foregroundColor(CrowTheme.Palette.seafoam)
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(attachment.name).font(.caption).lineLimit(1)
+                                Text(ByteCountFormatter.string(fromByteCount: attachment.byteCount, countStyle: .file))
+                                    .font(.caption2).foregroundColor(CrowTheme.Palette.secondary)
+                            }
+                            Spacer()
+                            Button("Open") { store.openInboxAttachment(attachment) }
+                                .controlSize(.small)
+                            Button("Reveal") { store.revealInboxAttachment(attachment) }
+                                .controlSize(.small)
+                        }
+                        .padding(6)
+                        .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
             if let note = item.notePath {
                 Text(URL(fileURLWithPath: note).lastPathComponent).font(.caption2).foregroundColor(CrowTheme.Palette.secondary)
             }
@@ -195,6 +251,16 @@ struct AutomationSettingsSection: View {
     @EnvironmentObject var store: CrowStore
 
     var body: some View {
+        Section("Capture") {
+            Text("Staging: \(store.captureStagingRoot.path)")
+                .font(.caption2).foregroundColor(.secondary).textSelection(.enabled)
+            Text("Attachments: \(store.captureAttachmentsRoot.path)")
+                .font(.caption2).foregroundColor(.secondary).textSelection(.enabled)
+            if ProcessInfo.processInfo.environment["CROW_DISABLE_CAPTURE_URL"] == "1" {
+                Text("This instance ignores crow:// capture URLs (CROW_DISABLE_CAPTURE_URL=1).")
+                    .font(.caption2).foregroundColor(.orange)
+            }
+        }
         Section("Column automations") {
             Text(store.workspace.automationRulesText == nil ? "No automation rules configured." : "Rules: \(store.currentAutomationRuleSet()?.rules.count ?? 0)")
                 .font(.caption).foregroundColor(.secondary)

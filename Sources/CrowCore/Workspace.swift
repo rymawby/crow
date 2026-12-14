@@ -135,6 +135,9 @@ public struct Workspace: Codable, Sendable {
     public var captureFolderBookmark: Data?
     public var inboxItems: [InboxItem] = []
     public var inboxRequests: [String: InboxRequestRecord] = [:]
+    /// Staged hand-off token to committed Inbox item. Token lookup stays after
+    /// filing or removal so a redelivered staged URL never duplicates a card.
+    public var stagedCaptureTokens: [String: UUID] = [:]
     public var linkageEntries: [LinkageEntry] = []
     public var linkageActionHotkey: LinkageHotkey?
     public var linkageHistoryHotkey: LinkageHotkey?
@@ -148,7 +151,7 @@ public struct Workspace: Codable, Sendable {
     public var automationScriptRevisions: [String: String] = [:]
     public var automationRuns: [AutomationRun] = []
     public init() {}
-    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, recentBoards, standaloneViews, openBoards, currentBoardPath, openBoardsInitialized, joinsByCard, agentSessionsByCard, activeAgentSessionByCard, t3RestoresByCard, defaultAgentProvider, promptFolderPath, promptFolderBookmark, captureFolderPath, captureFolderBookmark, inboxItems, inboxRequests, linkageEntries, linkageActionHotkey, linkageHistoryHotkey, linkageLaunchAtLogin, automationRulesText, automationRulesRevision, automationScriptFolderPath, automationScriptFolderBookmark, automationScriptRevisions, automationRuns }
+    private enum CodingKeys: String, CodingKey { case files, filters, activeView, defaultBoardID, vaultBookmark, vaultPath, vaults, recentBoards, standaloneViews, openBoards, currentBoardPath, openBoardsInitialized, joinsByCard, agentSessionsByCard, activeAgentSessionByCard, t3RestoresByCard, defaultAgentProvider, promptFolderPath, promptFolderBookmark, captureFolderPath, captureFolderBookmark, inboxItems, inboxRequests, stagedCaptureTokens, linkageEntries, linkageActionHotkey, linkageHistoryHotkey, linkageLaunchAtLogin, automationRulesText, automationRulesRevision, automationScriptFolderPath, automationScriptFolderBookmark, automationScriptRevisions, automationRuns }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         files = try c.decodeIfPresent([Membership].self, forKey: .files) ?? []
@@ -178,6 +181,7 @@ public struct Workspace: Codable, Sendable {
         captureFolderBookmark = try c.decodeIfPresent(Data.self, forKey: .captureFolderBookmark)
         inboxItems = try c.decodeIfPresent([InboxItem].self, forKey: .inboxItems) ?? []
         inboxRequests = try c.decodeIfPresent([String: InboxRequestRecord].self, forKey: .inboxRequests) ?? [:]
+        stagedCaptureTokens = try c.decodeIfPresent([String: UUID].self, forKey: .stagedCaptureTokens) ?? [:]
         linkageEntries = try c.decodeIfPresent([LinkageEntry].self, forKey: .linkageEntries) ?? []
         linkageActionHotkey = try c.decodeIfPresent(LinkageHotkey.self, forKey: .linkageActionHotkey)
         linkageHistoryHotkey = try c.decodeIfPresent(LinkageHotkey.self, forKey: .linkageHistoryHotkey)

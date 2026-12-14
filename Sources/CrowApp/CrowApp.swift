@@ -116,12 +116,19 @@ struct NewCardRequest: Identifiable {
     private var pendingLocks: [FileLock]?
     weak var agentManager: AgentSessionManager?
     let storage: URL
+    let captureStagingRoot: URL
+    let captureAttachmentsRoot: URL
     init(storage override: URL? = nil, lockProvider suppliedProvider: (any LockProvider)? = nil, readFile: @escaping @Sendable (URL) throws -> FileSnapshot = { try FileRepository.read($0) }) {
         self.readFile = readFile
         self.t3Projects = T3ProjectCatalog.load()
         if let override { storage = override }
         else if let path = ProcessInfo.processInfo.environment["CROW_WORKSPACE_PATH"] { storage = URL(fileURLWithPath: path) }
         else { storage = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Crow/workspace.json") }
+        let captureRoot = storage.deletingLastPathComponent()
+        captureStagingRoot = ProcessInfo.processInfo.environment["CROW_CAPTURE_STAGING_PATH"].map { URL(fileURLWithPath: $0) }
+            ?? captureRoot.appendingPathComponent("Capture Staging", isDirectory: true)
+        captureAttachmentsRoot = ProcessInfo.processInfo.environment["CROW_CAPTURE_ATTACHMENTS_PATH"].map { URL(fileURLWithPath: $0) }
+            ?? captureRoot.appendingPathComponent("Capture Attachments", isDirectory: true)
         if let suppliedProvider { lockProvider = suppliedProvider }
         else if let path = ProcessInfo.processInfo.environment["CROW_LOCK_FIXTURE"] { lockProvider = FixtureLockProvider(url: URL(fileURLWithPath: path)) }
         else { lockProvider = UnlockedProvider() }
@@ -2161,6 +2168,7 @@ struct ContentView: View {
         .onChange(of: store.workspace.defaultBoardID) { id in if let id { openBoard(id) } }
         .onChange(of: agentManager.presentedSessionID) { id in if id == nil { restoreBoardFocus() } }
         .onReceive(refreshTimer) { _ in store.poll(); store.refreshAutomationChanges(); store.refreshAutomationThreads() }
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         .onOpenURL { url in store.receiveIncomingURL(url) }
         .onChange(of: store.view) { newView in
             leader = nil
