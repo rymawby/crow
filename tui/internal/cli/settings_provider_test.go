@@ -1,0 +1,41 @@
+package cli
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestSettingsCLIPersistsDefaultAgentProvider(t *testing.T) {
+	dir := t.TempDir()
+	env := automationEnv(t, dir, nil)
+
+	code, out, errOut := run(t, env, "settings", "set", "--agent-provider", "opencode", "--json")
+	if code != 0 {
+		t.Fatalf("set = %d %s", code, errOut)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal([]byte(out), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["AgentDefaultProvider"] != "opencode" {
+		t.Fatalf("saved default = %s, want opencode", out)
+	}
+
+	code, out, errOut = run(t, env, "settings", "show", "--json")
+	if code != 0 {
+		t.Fatalf("show = %d %s", code, errOut)
+	}
+	var shown map[string]any
+	if err := json.Unmarshal([]byte(out), &shown); err != nil {
+		t.Fatal(err)
+	}
+	if shown["AgentDefaultProvider"] != "opencode" {
+		t.Fatalf("shown default = %s, want opencode", out)
+	}
+
+	code, _, errOut = run(t, env, "settings", "set", "--agent-provider", "not-a-provider")
+	if code == 0 || !strings.Contains(errOut, "provider") {
+		t.Fatalf("invalid provider = %d %s, want a specific error", code, errOut)
+	}
+}

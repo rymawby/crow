@@ -1,0 +1,460 @@
+package agents
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/charmbracelet/x/vt"
+	"github.com/creack/pty"
+)
+
+// Launch describes one provider process. It never contains a prompt: prompts
+// are delivered as editable, unsent terminal input after readiness.
+type Launch struct {
+	Executable string
+	Args       []string
+	Dir        string
+	Env        []string
+	Columns    int
+	Rows       int
+}
+
+// Process is one interactive child attached to a terminal. Implementations are
+// supplied by PTYStarter in production and by tests for controlled events.
+type Process interface {
+	Read([]byte) (int, error)
+	Write([]byte) (int, error)
+	Resize(columns, rows int) error
+	Wait() (int32, error)
+	Close() error
+}
+
+// Starter starts a process. Tests inject fake starters; production uses a PTY.
+type Starter interface {
+	Start(launch Launch) (Process, error)
+}
+
+type PTYStarter struct{}
+
+func (PTYStarter) Start(launch Launch) (Process, error) {
+	if strings.TrimSpace(launch.Executable) == "" {
+		return nil, errors.New("the provider executable is empty")
+	}
+	columns, rows := launch.Columns, launch.Rows
+	if columns <= 0 {
+		columns = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	command := exec.Command(launch.Executable, launch.Args...)
+	command.Dir = launch.Dir
+	command.Env = launch.Env
+	file, err := pty.StartWithSize(command, &pty.Winsize{Cols: uint16(columns), Rows: uint16(rows)})
+	if err != nil {
+		return nil, err
+	}
+	return &ptyProcess{file: file, command: command}, nil
+}
+
+type ptyProcess struct {
+	file    *os.File
+	command *exec.Cmd
+	once    sync.Once
+}
+
+func (p *ptyProcess) Read(buffer []byte) (int, error)  { return p.file.Read(buffer) }
+func (p *ptyProcess) Write(buffer []byte) (int, error) { return p.file.Write(buffer) }
+
+func (p *ptyProcess) Resize(columns, rows int) error {
+	return pty.Setsize(p.file, &pty.Winsize{Cols: uint16(columns), Rows: uint16(rows)})
+}
+
+func (p *ptyProcess) Wait() (int32, error) {
+	err := p.command.Wait()
+	if err == nil {
+		return 0, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return int32(exit.ExitCode()), nil
+	}
+	return -1, nil
+}
+
+func (p *ptyProcess) Close() error {
+	p.once.Do(func() {
+		if p.command.Process != nil {
+			_ = p.command.Process.Kill()
+		}
+		_ = p.file.Close()
+	})
+	return nil
+}
+
+var readinessSequence = []byte("\x1b[?2004h")
+
+const defaultReadinessTimeout = 8 * time.Second
+
+// TerminalOptions configures one provider terminal. It does not start anything.
+type TerminalOptions struct {
+	Starter        Starter
+	Width          int
+	Height         int
+	Now            func() time.Time
+	ReadinessLimit time.Duration
+	// ReadyImmediately marks the process ready as soon as the PTY exists. An
+	// interactive shell has no provider readiness marker; waiting for one would
+	// leave the user's input blocked and eventually time the live shell out.
+	ReadyImmediately bool
+}
+
+// Terminal owns exactly one PTY process and its terminal state. Closing the UI
+// panel detaches; only Stop terminates the process.
+type Terminal struct {
+	mu        sync.Mutex
+	starter   Starter
+	process   Process
+	lifecycle Lifecycle
+	emulator  *vt.SafeEmulator
+	width     int
+	height    int
+	startedAt time.Time
+	now       func() time.Time
+	timeout   time.Duration
+	readyNow  bool
+}
+
+func NewTerminal(options TerminalOptions) *Terminal {
+	starter := options.Starter
+	if starter == nil {
+		starter = PTYStarter{}
+	}
+	width, height := options.Width, options.Height
+	if width <= 0 {
+		width = 80
+	}
+	if height <= 0 {
+		height = 24
+	}
+	now := options.Now
+	if now == nil {
+		now = time.Now
+	}
+	timeout := options.ReadinessLimit
+	if timeout <= 0 {
+		timeout = defaultReadinessTimeout
+	}
+	return &Terminal{
+		starter: starter, width: width, height: height,
+		emulator: vt.NewSafeEmulator(width, height),
+		now:      now, timeout: timeout, readyNow: options.ReadyImmediately,
+	}
+}
+
+func (t *Terminal) Start(launch Launch) error {
+	t.mu.Lock()
+	if t.lifecycle.State().Live() {
+		t.mu.Unlock()
+		return errors.New("the provider session is already running")
+	}
+	t.lifecycle.BeginStart()
+	generation := t.lifecycle.Generation()
+	t.startedAt = t.now()
+	t.width, t.height = normalizeSize(launch.Columns, launch.Rows, t.width, t.height)
+	launch.Columns, launch.Rows = t.width, t.height
+	t.mu.Unlock()
+
+	process, err := t.starter.Start(launch)
+	if err != nil {
+		t.mu.Lock()
+		t.lifecycle.Fail(generation, err.Error())
+		t.mu.Unlock()
+		return err
+	}
+
+	t.mu.Lock()
+	if t.lifecycle.Generation() != generation || t.lifecycle.State().Kind != ProcessStarting {
+		t.mu.Unlock()
+		_ = process.Close()
+		return errors.New("the provider start was superseded")
+	}
+	t.process = process
+	t.emulator = vt.NewSafeEmulator(t.width, t.height)
+	if t.readyNow {
+		t.lifecycle.MarkReady(generation)
+	}
+	t.mu.Unlock()
+
+	go t.readLoop(generation, process)
+	go t.waitLoop(generation, process)
+	return nil
+}
+
+func normalizeSize(columns, rows, fallbackColumns, fallbackRows int) (int, int) {
+	if columns <= 0 {
+		columns = fallbackColumns
+	}
+	if rows <= 0 {
+		rows = fallbackRows
+	}
+	if columns <= 0 {
+		columns = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	return columns, rows
+}
+
+func (t *Terminal) readLoop(generation int, process Process) {
+	buffer := make([]byte, 32*1024)
+	for {
+		count, err := process.Read(buffer)
+		if count > 0 {
+			chunk := append([]byte(nil), buffer[:count]...)
+			t.mu.Lock()
+			emulator := t.emulator
+			t.mu.Unlock()
+			if emulator != nil {
+				_, _ = emulator.Write(chunk)
+			}
+			if bytes.Contains(chunk, readinessSequence) {
+				t.mu.Lock()
+				t.lifecycle.MarkReady(generation)
+				t.mu.Unlock()
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func (t *Terminal) waitLoop(generation int, process Process) {
+	code, _ := process.Wait()
+	t.mu.Lock()
+	t.lifecycle.End(generation, &code)
+	t.mu.Unlock()
+}
+
+// Check advances the readiness timeout and returns the current state.
+func (t *Terminal) Check(now time.Time) ProcessState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.lifecycle.State()
+	if state.Kind == ProcessStarting && !t.startedAt.IsZero() && now.Sub(t.startedAt) > t.timeout {
+		t.lifecycle.Fail(t.lifecycle.Generation(), "The provider did not become ready in time.")
+	}
+	return t.lifecycle.State()
+}
+
+func (t *Terminal) State() ProcessState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lifecycle.State()
+}
+
+func (t *Terminal) Generation() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lifecycle.Generation()
+}
+
+func (t *Terminal) Live() bool { return t.State().Live() }
+
+func (t *Terminal) Render() string {
+	t.mu.Lock()
+	emulator := t.emulator
+	t.mu.Unlock()
+	if emulator == nil {
+		return ""
+	}
+	return emulator.Render()
+}
+
+// Write forwards raw terminal input. It never decides that a prompt was
+// submitted; Submit is separate.
+func (t *Terminal) Write(data []byte) (bool, error) {
+	t.mu.Lock()
+	state := t.lifecycle.State()
+	process := t.process
+	t.mu.Unlock()
+	if !state.Live() || process == nil {
+		return false, errors.New(state.UnavailableReason())
+	}
+	if _, err := process.Write(data); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Paste delivers editable text using bracketed paste. It never appends Return.
+func (t *Terminal) Paste(text string) (bool, error) {
+	t.mu.Lock()
+	state := t.lifecycle.State()
+	process := t.process
+	t.mu.Unlock()
+	if state.Kind != ProcessReady || process == nil {
+		reason := state.UnavailableReason()
+		if reason == "" {
+			reason = "The provider is not ready for joined prompts."
+		}
+		return false, errors.New(reason)
+	}
+	if _, err := process.Write([]byte("\x1b[200~" + text + "\x1b[201~")); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Submit writes exactly one Return after the caller observed an explicit user
+// submission. A successful return is the only proof the host can record.
+func (t *Terminal) Submit() (bool, error) {
+	t.mu.Lock()
+	state := t.lifecycle.State()
+	process := t.process
+	t.mu.Unlock()
+	if !state.Live() || process == nil {
+		return false, errors.New(state.UnavailableReason())
+	}
+	if _, err := process.Write([]byte("\r")); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (t *Terminal) Resize(columns, rows int) error {
+	if columns <= 0 || rows <= 0 {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if columns == t.width && rows == t.height {
+		return nil
+	}
+	t.width, t.height = columns, rows
+	if t.emulator != nil {
+		t.emulator.Resize(columns, rows)
+	}
+	if t.process != nil && t.lifecycle.State().Live() {
+		return t.process.Resize(columns, rows)
+	}
+	return nil
+}
+
+// Stop terminates the process and invalidates late callbacks.
+func (t *Terminal) Stop() {
+	t.mu.Lock()
+	t.lifecycle.Stop()
+	process := t.process
+	t.process = nil
+	t.mu.Unlock()
+	if process != nil {
+		_ = process.Close()
+	}
+}
+
+// NewestCodexConversation scans Codex rollout files for the newest session
+// whose recorded cwd matches. The root is injectable so tests never touch a
+// real provider state directory.
+func NewestCodexConversation(root string, since time.Time, cwd string) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", nil
+	}
+	wanted := resolvedPath(cwd)
+	type candidate struct {
+		id      string
+		modTime time.Time
+	}
+	var candidates []candidate
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if entry.IsDir() || !strings.EqualFold(filepath.Ext(path), ".jsonl") {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil || info.ModTime().Before(since) {
+			return nil
+		}
+		id := codexSessionID(path, wanted)
+		if id == "" {
+			return nil
+		}
+		candidates = append(candidates, candidate{id: id, modTime: info.ModTime()})
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return candidates[i].modTime.After(candidates[j].modTime)
+	})
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	return candidates[0].id, nil
+}
+
+func codexSessionID(path, wantedCWD string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	data := make([]byte, 16*1024)
+	count, _ := file.Read(data)
+	if count == 0 {
+		return ""
+	}
+	line := bytes.SplitN(data[:count], []byte("\n"), 2)[0]
+	var event struct {
+		Type    string `json:"type"`
+		Payload struct {
+			ID        string `json:"id"`
+			SessionID string `json:"session_id"`
+			CWD       string `json:"cwd"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(line, &event); err != nil || event.Type != "session_meta" {
+		return ""
+	}
+	if resolvedPath(event.Payload.CWD) != wantedCWD {
+		return ""
+	}
+	if event.Payload.ID != "" {
+		return event.Payload.ID
+	}
+	return event.Payload.SessionID
+}
+
+func resolvedPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(absolute)
+}
+
+func (t *Terminal) String() string {
+	state := t.State()
+	return fmt.Sprintf("%s (%d)", state.Kind, t.Generation())
+}
