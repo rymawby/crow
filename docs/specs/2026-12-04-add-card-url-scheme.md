@@ -1,6 +1,6 @@
 # Feature: Add a card through a Crow URL
 
-Status: implemented for URL delivery, Inbox persistence and automation dispatch; visual composer verification is blocked by the current non-interactive WindowServer session
+Status: implemented for URL delivery, text/URL/attachment capture, Inbox persistence and automation dispatch; live Alfred import and visual composer verification remain outstanding
 
 Date: 2026-12-04
 
@@ -44,14 +44,20 @@ flowchart TD
 
 ### URL contract
 
-Use `crow://add-card` with optional `title`, `origin`, `link`, `newMarkdown` and `requestId` query parameters. Encode values as UTF-8 percent-encoded query components. Decode once, treat literal plus as plus, and encode the entire nested Linkage URL as the value of `link`. Reject unknown or repeated parameters, fragments, malformed escapes, and values of `newMarkdown` other than `true` and `false`. Omission defaults to false. Trim title and origin and treat whitespace-only values as missing. An explicit title wins over Linkage metadata. Accept Linkage `open` references for supported Linkage target types. Validate the reference without opening its target. Keep invalid-link diagnostics distinct from valid unavailable targets. There is no body parameter.
+Use `crow://add-card` with optional `title`, `origin`, `link`, `body`, `url`, `newMarkdown`, `requestId` and `staged` query parameters. Encode values as UTF-8 percent-encoded query components. Decode once, treat literal plus as plus, and encode the entire nested Linkage URL as the value of `link`. Reject unknown or repeated parameters, fragments, malformed escapes, and values of `newMarkdown` other than `true` and `false`. Omission defaults to false. Trim title and origin and treat whitespace-only values as missing. An explicit title wins over Linkage metadata. Accept Linkage `open` references for supported Linkage target types. Validate the reference without opening its target. Keep invalid-link diagnostics from valid unavailable targets. There is no arbitrary body injection beyond the optional text `body` parameter.
+
+`body` preserves selected text exactly (after one decode) and is limited to 1 MB of UTF-8. `url` accepts only HTTP(S) addresses up to 8 KB and is mutually exclusive with `link`. `staged` is an opaque UUID for an Alfred hand-off: the URL carries no paths or content, and the matching `capture.json` in Crow's app-owned staging folder supplies the title, body, web/Linkage reference and file names. A staged URL cannot be combined with other parameters. See [ADR 011](../adr/011-alfred-capture-and-attachments.md).
 
 ```text
 crow://add-card?title=Follow%20up&origin=Alfred&requestId=alfred-001
 crow://add-card?link=linkage%3A%2F%2Fopen%3Fid%3D53BAE4F1-3F1A-446A-85B3-865CB83DA928
+crow://add-card?title=Reading&origin=Alfred&url=https%3A%2F%2Fexample.test%2Farticle&body=Selected%20text
+crow://add-card?staged=8a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9
 ```
 
-On silent success, keep the current selection and draft. On cold launch, process after workspace restore. If interactive completion is needed while another editor or sheet has focus, queue it until that interaction ends and never dismiss an existing draft. Expose failures via actionable Crow feedback without logging raw URL content. Use the existing collision and partial-save recovery rules for explicitly created notes.
+Staged files are copied into a durable Crow attachment store and recorded on the Inbox item. One selection with several files becomes one Inbox card with one attachment per file. Attachment failures fail the whole request explicitly; no partial Inbox row is committed. Originals are never modified or deleted.
+
+On silent success, keep the current selection and draft. When a Crow window is already open, deliver each URL to that window without creating another window. On cold launch, process after workspace restore. If interactive completion is needed while another editor or sheet has focus, queue it until that interaction ends and never dismiss an existing draft. Expose failures via actionable Crow feedback without logging raw URL content. Use the existing collision and partial-save recovery rules for explicitly created notes.
 
 Use the existing [capture composer](2026-12-03-add-kanban-card.md#capture-interaction). Proposed example for a request missing a title:
 
@@ -68,9 +74,18 @@ Observe failing behavior tests before implementation. Exercise URL decoding with
 
 ## Evidence and remaining work
 
+### Window routing change (2026-12-14)
+
+The existing Crow window now declares that it can handle external events, so SwiftUI can route incoming URLs to it instead of creating a fresh `WindowGroup` window for each URL. A native UI regression scenario sends three captures to an isolated workspace and checks that the original window remains the only window. `swift test` passed 283 tests and the Xcode test target built successfully. The new UI scenario has not been run: the user's Xcode Crow instance was already running, and the test runner could disturb that session. No red/green native result is claimed.
+
 ### Test-first evidence (2026-12-06)
 
 - The capture, Linkage and automation suites were written with this implementation; no initial behavior-red claim is made. Subsequent runs exposed two real defects before green: a first script launch was skipped because the restored script-revision baseline was empty, and `/var` versus `/private/var` paths prevented an external script edit from matching its rule and pausing it. Both were reproduced by failing tests and then fixed with baseline establishment and canonical path comparison.
 - Green: `swift test` executed 214 tests with 0 failures. Capture tests cover nested Linkage URL decoding, literal plus handling, unknown/repeated/fragment/routing rejection, whitespace titles, valid-unavailable links, request-id idempotency across workspace round trips, payload mismatch, cancellation, deferred interactive completion behind an active edit, and filed/removed late retries. Store tests cover one persisted capture across retries and relaunch, missing-title composer behavior, one empty note for `newMarkdown`, workspace filing, board filing, and post-commit automation.
 - Native delivery used `build/Crow.app` with an isolated `CROW_WORKSPACE_PATH` and disposable capture/board fixtures. `open -a … 'crow://add-card?…'` delivered on a warm launch and after terminating/relaunching the app; repeating `requestId=native-001` left exactly one Inbox item. `Native%20capture` decoded to a space, while a literal `+` remained `+`. The captured item was filed to Backlog through the native menu action, producing one workspace membership, a backing Markdown note, and a `workflow:backlog` automation script event.
 - Blocked: this automation session reports zero Crow windows to System Events and screenshots are black, so the Inbox screen, the interactive New Card composer, the Space rerun menu, VoiceOver, and normal/smaller layout could not be visually exercised. URL delivery, persistence, filing and menu-driven automation were exercised through the real app process; the interactive presentation remains a verification gap.
+
+### Alfred capture extension (2026-12-11)
+
+- The capture contract now also preserves selected text (`body`), a web origin (`url`) and staged attachment hand-offs (`staged`). The first behavior tests were added before the implementation and failed to compile because the new types did not exist; after implementation, `swift test` passed 283 tests with 0 failures. Coverage includes legacy canonical payloads, body/URL preservation, staged parsing, traversal/symlink/missing-file rejection, duplicate display names, multi-file captures, idempotent retries, request-id mismatch, durable copies, original-file preservation, filing and attachment links.
+- Staged delivery is exercised in store tests through `CrowCaptureURL.makeStaged`, which mirrors the real URL the workflow emits. Live Alfred Powerpack and `open crow://…` delivery were not exercised in this session; the workflow was validated with `plutil`, JavaScript syntax checks, dry-run text/file/URL/Linkage invocations and archive-root inspection. See [the Alfred capture spec](2026-12-11-alfred-capture.md).
