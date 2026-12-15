@@ -27,7 +27,7 @@ func (m *Model) openLinkage() {
 }
 
 func (m *Model) handleLinkageKey(msg tea.KeyPressMsg) tea.Cmd {
-	if msg.Mod&tea.ModCtrl != 0 && msg.Code == 'p' {
+	if isPaletteShortcut(msg) {
 		return m.openPalette()
 	}
 	switch msg.Code {

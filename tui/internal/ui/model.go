@@ -221,6 +221,10 @@ type paletteState struct {
 	query  string
 	cursor int
 	items  []paletteItem
+	// boardsOnly turns the palette surface into the Inbox board jump: only
+	// Board destinations are ranked, while discovery and activation share the
+	// same background/revalidation path as the command palette.
+	boardsOnly bool
 
 	// Background discovery state. The command catalog is usable while
 	// authorized Markdown is still being examined for Kanban markers.
@@ -324,6 +328,7 @@ type Model struct {
 	quit              bool
 	color             bool
 	vaultIndex        *vaults.Index
+	vaultExclusions   vaults.Exclusions
 	authorized        []string
 	vaultUnavailable  []string
 	pending           *pendingEdit
@@ -548,7 +553,7 @@ func New(opts Options) (*Model, error) {
 		m.setMessage(fmt.Sprintf("Recovered %d unsaved agent draft(s). Open the palette (Ctrl+P) and choose Recover agent draft; no provider was started.", pending), false)
 	}
 	if m.screen == ScreenInbox && m.message == "" {
-		m.setMessage("Inbox · active and filed captures. Enter opens, Space leader, m actions, tab switches.", false)
+		m.setMessage("Inbox · active and filed captures. Enter opens, b jumps to boards, Space leader, m actions, tab switches.", false)
 	}
 	return m, nil
 }
@@ -805,6 +810,9 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 	if m.screen == ScreenLinkage {
 		return m.handleLinkageKey(msg)
 	}
+	if isPaletteShortcut(msg) {
+		return m.openPalette()
+	}
 	// Bubble Tea decodes CSI-u Command as Super and xterm-style
 	// modified arrows with the same wire bit as Meta.
 	mod := msg.Mod &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock)
@@ -832,8 +840,6 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if msg.Mod&tea.ModCtrl != 0 {
 		switch msg.Code {
-		case 'p':
-			return m.openPalette()
 		case 'l':
 			m.openLinkage()
 			return nil
@@ -843,9 +849,6 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 	if key == "?" {
 		m.mode = ModeHelp
 		return nil
-	}
-	if key == "P" {
-		return m.openPalette()
 	}
 	switch key {
 	case "q":
@@ -1191,11 +1194,33 @@ func effectiveStatus(file workspace.File, projection markdown.Projection) markdo
 }
 
 func (m *Model) rebuildVaultIndex() {
+	var roots []string
+	for _, vault := range m.ws.Vaults {
+		roots = append(roots, vault.Path)
+	}
+	// Include an enclosing vault's Excluded files setting for individually
+	// added notes even when that vault was not connected as a whole.
+	exclusionRoots := append([]string(nil), roots...)
+	for _, card := range m.cards {
+		if root, ok := vaults.EnclosingVault(card.Path); ok {
+			exclusionRoots = append(exclusionRoots, root)
+		}
+	}
+	if m.board != nil {
+		if root, ok := vaults.EnclosingVault(m.board.path); ok {
+			exclusionRoots = append(exclusionRoots, root)
+		}
+	}
+	m.vaultExclusions = vaults.LoadExclusions(exclusionRoots)
+
 	var candidates []string
 	seen := map[string]bool{}
 	add := func(path string) {
 		canonical, err := canonicalPath(path)
 		if err != nil {
+			return
+		}
+		if m.vaultExclusions.Excludes(canonical) {
 			return
 		}
 		if !seen[canonical] {
@@ -1216,10 +1241,8 @@ func (m *Model) rebuildVaultIndex() {
 			add(board.Path)
 		}
 	}
-	var roots []string
 	m.vaultUnavailable = nil
 	for _, vault := range m.ws.Vaults {
-		roots = append(roots, vault.Path)
 		files, err := vaults.IndexFiles(vault.Path)
 		if err != nil {
 			m.vaultUnavailable = append(m.vaultUnavailable, vault.Path)

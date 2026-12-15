@@ -76,7 +76,7 @@ Use a disposable copy first. The native workspace is a migration source, not a l
 
 5. Keep the legacy app installed read-only until the remaining items in the [parity audit](docs/TERMINAL-PARITY.md) are closed. Installed Crow handlers forward to the portable CLI and do not launch the SwiftUI app.
 
-The destination defaults to Crow Terminal's workspace. Migration refuses to replace an existing workspace unless you explicitly use `--force`, which only permits an existing terminal workspace. The original remains readable as a migration source. Migration preserves legacy saved-filter records for compatibility and restores standalone board views and recent boards. Use `Ctrl+P` to find recent boards, notes, and standalone board views, edit a standalone board view in place, or create a new board or add a column. On an Inbox or standalone board, `Space f o` explicitly opens a marked board and `Space f a` adds a Markdown file. `Space u r` opens rules from the Inbox leader; `Space r` reveals the source on a board task.
+The destination defaults to Crow Terminal's workspace. Migration refuses to replace an existing workspace unless you explicitly use `--force`, which only permits an existing terminal workspace. The original remains readable as a migration source. Migration preserves legacy saved-filter records for compatibility and restores standalone board views and recent boards. Use `b` in Inbox to jump to a Kanban board. `Ctrl+P` searches recent boards, commands, and standalone board views (authorized notes appear once you type a query), edits a standalone board view in place, or creates a new board or column. On an Inbox or standalone board, `Space f o` explicitly opens a marked board and `Space f a` adds a Markdown file. `Space u r` opens rules from the Inbox leader; `Space r` reveals the source on a board task.
 
 ### Terminal keys
 
@@ -93,10 +93,11 @@ The destination defaults to Crow Terminal's workspace. Migration refuses to repl
 | `i` | Inbox, including pending captures and filed history (default home screen) |
 | `Ctrl+L` | Linkage history |
 | `n` | New card on a standalone board; creates a backing-note card |
-| `a` | Inbox: add a Markdown membership, discoverable in `Ctrl+P`; `Space f o` opens a marked board |
+| `b` | Inbox: board-only quick jump to open, recent and discovered marked Kanban boards (archive folders and Obsidian Excluded files omitted); on a standalone board, return to Inbox |
+| `a` | Inbox: add a Markdown membership, searchable in `Ctrl+P`; `Space f o` opens a marked board |
 | `o` | Inbox: open the selected Linkage reference; on a standalone board, see `Space m` and `Space o` |
 | `/` | Filter the focused standalone board |
-| `Ctrl+P` or `P` | Searchable command palette: open/recent boards, notes and details, board views, rules, retained drafts |
+| `Ctrl+P`, `Command+P` or `P` | Searchable command palette: commands, open/recent/discovered boards, board views, rules, retained drafts; authorized notes appear when you type a query |
 | `r` | Reload the focused board or notes from disk |
 | `?` | Keyboard and installation help |
 | `Esc` | Go back, close an overlay, clear a board filter, or return to Inbox from a board |
@@ -124,7 +125,7 @@ Use the portable CLI with or without the TUI running:
 ./build/crow-terminal link relink <uuid> --path /moved/file.pdf
 ```
 
-The terminal starts in Inbox: press `i` to return to it and `Ctrl+L` for Linkage history. Captures that arrive while the TUI is active appear automatically in Inbox with a quiet notice; `r` remains available as an explicit reload. Inbox cards Copy or Move to an open/recent standalone board column through the shared leader; the original capture, note and attachment files stay intact. Linkage history supports fuzzy search, open, `1`–`5` copy/loop actions, a chooser, Send to Inbox and explicit relinking. The macOS Linkage importer and Linux importer both accept binary and XML preference copies, including history UUIDs, loops and hotkey preferences.
+The terminal starts in Inbox: press `i` to return to it, `b` to jump directly to a Kanban board, and `Ctrl+L` for Linkage history. Captures that arrive while the TUI is active appear automatically in Inbox with a quiet notice; `r` remains available as an explicit reload. Inbox cards Copy or Move to an open/recent standalone board column through the shared leader; the original capture, note and attachment files stay intact. Linkage history supports fuzzy search, open, `1`–`5` copy/loop actions, a chooser, Send to Inbox and explicit relinking. The macOS Linkage importer and Linux importer both accept binary and XML preference copies, including history UUIDs, loops and hotkey preferences.
 
 For Alfred, build and import the [Crow Capture workflow](alfred/CrowCapture/README.md) and set its `CROW_CAPTURE_CLI` variable to the absolute path of `build/crow-terminal`. That sends captures directly to the terminal Inbox. For OS-level `crow://` and `linkage://` links, [build the macOS URL handler](scripts/install-macos-url-handler.sh) or [preview the Linux desktop entry](scripts/install-linux-desktop.sh). [Build the macOS menu-bar/hotkey agent](scripts/install-macos-linkage-agent.sh) for global capture with a native chooser; it reads the imported hotkey pairs and opens Linkage history in the TUI. All adapters use the portable CLI. Registration, login items and hotkeys are separate explicit installation steps. See [ADR 014](docs/adr/014-terminal-ingress-and-migration.md), [ADR 015](docs/adr/015-portable-linkage-actions-and-adapters.md) and the [Linkage evidence](docs/handoffs/2026-12-14-terminal-linkage-platform-evidence.md).
 
