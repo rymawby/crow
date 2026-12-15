@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -189,13 +190,15 @@ func (t *Terminal) Start(launch Launch) error {
 		return errors.New("the provider start was superseded")
 	}
 	t.process = process
-	t.emulator = vt.NewSafeEmulator(t.width, t.height)
+	emulator := vt.NewSafeEmulator(t.width, t.height)
+	t.emulator = emulator
 	if t.readyNow {
 		t.lifecycle.MarkReady(generation)
 	}
 	t.mu.Unlock()
 
-	go t.readLoop(generation, process)
+	go t.readLoop(generation, process, emulator)
+	go relayTerminalResponses(process, emulator)
 	go t.waitLoop(generation, process)
 	return nil
 }
@@ -216,18 +219,17 @@ func normalizeSize(columns, rows, fallbackColumns, fallbackRows int) (int, int) 
 	return columns, rows
 }
 
-func (t *Terminal) readLoop(generation int, process Process) {
+// readLoop feeds process output into the emulator for this generation. Closing
+// the emulator on exit unblocks responseLoop, which is parked on the emulator's
+// input pipe.
+func (t *Terminal) readLoop(generation int, process Process, emulator *vt.SafeEmulator) {
+	defer emulator.Close()
 	buffer := make([]byte, 32*1024)
 	for {
 		count, err := process.Read(buffer)
 		if count > 0 {
-			chunk := append([]byte(nil), buffer[:count]...)
-			t.mu.Lock()
-			emulator := t.emulator
-			t.mu.Unlock()
-			if emulator != nil {
-				_, _ = emulator.Write(chunk)
-			}
+			chunk := buffer[:count]
+			_, _ = emulator.Write(chunk)
 			if bytes.Contains(chunk, readinessSequence) {
 				t.mu.Lock()
 				t.lifecycle.MarkReady(generation)
@@ -237,6 +239,19 @@ func (t *Terminal) readLoop(generation int, process Process) {
 		if err != nil {
 			return
 		}
+	}
+}
+
+// relayTerminalResponses drains the emulator's input pipe and relays the replies it
+// generates for terminal queries (DSR, DA, DECRQM) back to the process. Without
+// this drain, emulator.Write blocks on the pipe while holding the emulator lock
+// whenever a provider queries the terminal before enabling bracketed paste,
+// freezing Render and the event loop.
+func relayTerminalResponses(process Process, emulator *vt.SafeEmulator) {
+	if _, err := io.Copy(process, emulator); err != nil {
+		// The PTY can reject writes while there is still output to render.
+		// Drain any further replies until readLoop closes the emulator.
+		_, _ = io.Copy(io.Discard, emulator)
 	}
 }
 

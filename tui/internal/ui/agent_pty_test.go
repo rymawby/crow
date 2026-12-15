@@ -1,8 +1,6 @@
 package ui
 
 import (
-	"bufio"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,46 +12,30 @@ import (
 	"crow/tui/internal/agents"
 )
 
-// TestUIAgentPTYHelperProcess is a real fixture provider. The UI smoke test
-// launches this test binary on a PTY and drives it through the panel.
-func TestUIAgentPTYHelperProcess(t *testing.T) {
-	if os.Getenv("CROW_UI_PTY_HELPER") != "1" {
-		return
-	}
-	fmt.Printf("PROVIDER:%s\r\n", os.Getenv("CROW_AGENT_PROVIDER"))
-	fmt.Print("\x1b[?2004hUI fixture ready\r\n")
-	if os.Getenv("CROW_UI_PTY_EDIT_AT_START") == "1" {
-		go func() {
-			for attempt := 0; attempt < 40; attempt++ {
-				if err := os.WriteFile(os.Getenv("CROW_AGENT_DRAFT"), []byte("# Alpha\nPTY start edit.\n"), 0o600); err == nil {
-					return
-				}
-				time.Sleep(50 * time.Millisecond)
-			}
-			fmt.Print("start edit failed\r\n")
-		}()
-	}
-	scanner := bufio.NewScanner(os.Stdin)
-	for scanner.Scan() {
-		line := scanner.Text()
-		switch line {
-		case "exit":
-			return
-		case "edit":
-			draft := os.Getenv("CROW_AGENT_DRAFT")
-			if err := os.WriteFile(draft, []byte("# Alpha\nPTY agent conclusion.\n"), 0o600); err != nil {
-				fmt.Printf("write failed: %v\r\n", err)
-				continue
-			}
-			fmt.Print("EDITED\r\n")
-		default:
-			fmt.Printf("ECHO:%s\r\n", line)
-		}
-	}
+// Bubblewrap replaces /tmp, where Go normally puts the test binary. Run the
+// fixture through the system shell, which is visible in the read-only root.
+func launchUIAgentPTYFixture(agents.ProviderID, string, bool, bool) (string, []string) {
+	return "/bin/sh", []string{"-c", `
+set -eu
+if [ "${CROW_UI_PTY_EDIT_AT_START:-}" = 1 ]; then
+    printf '%s\n' '# Alpha' 'PTY start edit.' > "$CROW_AGENT_DRAFT"
+fi
+printf 'PROVIDER:%s\n' "$CROW_AGENT_PROVIDER"
+printf '\033[?2004hUI fixture ready\n'
+while IFS= read -r line; do
+    case "$line" in
+        exit) exit 0 ;;
+        edit)
+            printf '%s\n' '# Alpha' 'PTY agent conclusion.' > "$CROW_AGENT_DRAFT"
+            printf 'EDITED\n'
+            ;;
+        *) printf 'ECHO:%s\n' "$line" ;;
+    esac
+done
+`}
 }
 
 func TestUIAgentPTYDraftSurvivesRelaunchWithoutProviderStart(t *testing.T) {
-	t.Setenv("CROW_UI_PTY_HELPER", "1")
 	dir := t.TempDir()
 	note := writeNote(t, dir, "Alpha.md", "# Alpha\nOriginal conclusion.\n")
 	probeStaging := filepath.Join(t.TempDir(), "probe-staging")
@@ -72,9 +54,7 @@ func TestUIAgentPTYDraftSurvivesRelaunchWithoutProviderStart(t *testing.T) {
 		Paths:           []string{note},
 		AgentStarter:    agents.PTYStarter{},
 		AgentExecutable: func(string) bool { return true },
-		AgentLauncher: func(agents.ProviderID, string, bool, bool) (string, []string) {
-			return os.Args[0], []string{"-test.run=TestUIAgentPTYHelperProcess"}
-		},
+		AgentLauncher:   launchUIAgentPTYFixture,
 	})
 	openAgentKey(t, m)
 	if m.agent == nil {
@@ -92,7 +72,7 @@ func TestUIAgentPTYDraftSurvivesRelaunchWithoutProviderStart(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if m.agent.host.State().Kind != agents.ProcessReady {
-		t.Fatalf("PTY fixture never became ready: %+v", m.agent.host.State())
+		t.Fatalf("PTY fixture never became ready: %+v\n%s", m.agent.host.State(), m.agent.host.Render())
 	}
 	for _, char := range "edit" {
 		press(m, tea.KeyPressMsg{Code: char, Text: string(char)})
@@ -148,7 +128,6 @@ func TestUIAgentPTYDraftSurvivesRelaunchWithoutProviderStart(t *testing.T) {
 }
 
 func TestUIAgentProviderSwitchUsesOneRealPTYPerTarget(t *testing.T) {
-	t.Setenv("CROW_UI_PTY_HELPER", "1")
 	t.Setenv("CROW_UI_PTY_EDIT_AT_START", "1")
 	dir := t.TempDir()
 	note := writeNote(t, dir, "Alpha.md", "# Alpha\nOriginal conclusion.\n")
@@ -168,9 +147,7 @@ func TestUIAgentProviderSwitchUsesOneRealPTYPerTarget(t *testing.T) {
 		Paths:           []string{note},
 		AgentStarter:    agents.PTYStarter{},
 		AgentExecutable: func(string) bool { return true },
-		AgentLauncher: func(agents.ProviderID, string, bool, bool) (string, []string) {
-			return os.Args[0], []string{"-test.run=TestUIAgentPTYHelperProcess"}
-		},
+		AgentLauncher:   launchUIAgentPTYFixture,
 	})
 	openAgentKey(t, m)
 	if m.agent == nil {
@@ -188,7 +165,7 @@ func TestUIAgentProviderSwitchUsesOneRealPTYPerTarget(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if m.agent.host.State().Kind != agents.ProcessReady {
-		t.Fatalf("first PTY fixture never became ready: %+v", m.agent.host.State())
+		t.Fatalf("first PTY fixture never became ready: %+v\n%s", m.agent.host.State(), m.agent.host.Render())
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -223,7 +200,7 @@ func TestUIAgentProviderSwitchUsesOneRealPTYPerTarget(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if m.agent.host.State().Kind != agents.ProcessReady {
-		t.Fatalf("second PTY fixture never became ready: %+v", m.agent.host.State())
+		t.Fatalf("second PTY fixture never became ready: %+v\n%s", m.agent.host.State(), m.agent.host.Render())
 	}
 	if !strings.Contains(m.agent.host.Render(), "PROVIDER:opencode") {
 		t.Fatalf("the replacement process did not receive the selected provider: %q", m.agent.host.Render())
@@ -256,7 +233,6 @@ func TestUIAgentProviderSwitchUsesOneRealPTYPerTarget(t *testing.T) {
 }
 
 func TestUIAgentPanelRunsARealPTYFixtureAndAppliesAnEdit(t *testing.T) {
-	t.Setenv("CROW_UI_PTY_HELPER", "1")
 	dir := t.TempDir()
 	note := writeNote(t, dir, "Alpha.md", "# Alpha\nOriginal conclusion.\n")
 	probeStaging := filepath.Join(t.TempDir(), "probe-staging")
@@ -275,9 +251,7 @@ func TestUIAgentPanelRunsARealPTYFixtureAndAppliesAnEdit(t *testing.T) {
 		Paths:           []string{note},
 		AgentStarter:    agents.PTYStarter{},
 		AgentExecutable: func(string) bool { return true },
-		AgentLauncher: func(agents.ProviderID, string, bool, bool) (string, []string) {
-			return os.Args[0], []string{"-test.run=TestUIAgentPTYHelperProcess"}
-		},
+		AgentLauncher:   launchUIAgentPTYFixture,
 	})
 	openAgentKey(t, m)
 	if m.agent == nil {
@@ -294,7 +268,7 @@ func TestUIAgentPanelRunsARealPTYFixtureAndAppliesAnEdit(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if m.agent.host.State().Kind != agents.ProcessReady {
-		t.Fatalf("PTY fixture never became ready: %+v", m.agent.host.State())
+		t.Fatalf("PTY fixture never became ready: %+v\n%s", m.agent.host.State(), m.agent.host.Render())
 	}
 	if !strings.Contains(m.agent.host.Render(), "UI fixture ready") {
 		t.Fatalf("PTY output was not rendered: %q", m.agent.host.Render())

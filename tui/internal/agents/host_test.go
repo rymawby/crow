@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/term"
 )
 
 // TestAgentPTYHelperProcess is a fixture provider. It is a real child process
@@ -166,4 +168,97 @@ func eventually(t *testing.T, timeout time.Duration, condition func() bool, mess
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal(message)
+}
+
+// TestAgentPTYQueryHelperProcess issues a terminal query before enabling
+// bracketed paste and blocks until the host relays the emulator's reply. A real
+// provider performs this handshake while sizing its UI, and a host that never
+// drains the emulator's response pipe freezes here forever.
+func TestAgentPTYQueryHelperProcess(t *testing.T) {
+	if os.Getenv("CROW_AGENT_PTY_QUERY_HELPER") != "1" {
+		return
+	}
+	state, err := term.MakeRaw(os.Stdin.Fd())
+	if err != nil {
+		fmt.Printf("MAKE_RAW_ERROR:%v\r\n", err)
+		return
+	}
+	// Ask for operating status and wait for the reply byte-for-byte before
+	// enabling bracketed paste. The DSR reply carries no newline, so it can
+	// only be read in raw mode.
+	fmt.Print("\x1b[5n")
+	reply := make([]byte, 0, 8)
+	one := make([]byte, 1)
+	for len(reply) < len("\x1b[?0n") {
+		n, rerr := os.Stdin.Read(one)
+		if rerr != nil {
+			fmt.Printf("READ_ERROR:%v\r\n", rerr)
+			return
+		}
+		if n > 0 {
+			reply = append(reply, one[0])
+		}
+	}
+	_ = term.Restore(os.Stdin.Fd(), state)
+	fmt.Printf("GOT_RESPONSE:%q\r\n", string(reply))
+	fmt.Print("\x1b[?2004hCrow query fixture ready\r\n")
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		line := scanner.Text()
+		if line == "exit" {
+			return
+		}
+		fmt.Printf("ECHO:%s\r\n", line)
+	}
+}
+
+func queryFixtureLaunch(t *testing.T) Launch {
+	t.Helper()
+	env := append([]string{}, os.Environ()...)
+	env = append(env, "CROW_AGENT_PTY_QUERY_HELPER=1")
+	return Launch{
+		Executable: os.Args[0],
+		Args:       []string{"-test.run=TestAgentPTYQueryHelperProcess"},
+		Env:        env,
+		Columns:    80,
+		Rows:       24,
+	}
+}
+
+// TestPTYHostRelaysTerminalQueriesBeforeReadiness reproduces the Linux startup
+// freeze: a provider that queries the terminal (DSR) before enabling bracketed
+// paste stalls the host unless the emulator's response pipe is drained and
+// relayed back to the process.
+func TestPTYHostRelaysTerminalQueriesBeforeReadiness(t *testing.T) {
+	terminal := NewTerminal(TerminalOptions{Starter: PTYStarter{}, Width: 80, Height: 24})
+	if err := terminal.Start(queryFixtureLaunch(t)); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer terminal.Stop()
+
+	eventually(t, 5*time.Second, func() bool {
+		terminal.Check(time.Now())
+		return terminal.State().Kind == ProcessReady
+	}, "fixture never became ready after its terminal query")
+
+	if text := terminal.Render(); !strings.Contains(text, "Crow query fixture ready") {
+		t.Fatalf("readiness output was not rendered: %q", text)
+	}
+	if text := terminal.Render(); !strings.Contains(text, "GOT_RESPONSE") {
+		t.Fatalf("the emulator reply was not relayed back to the process: %q", text)
+	}
+
+	if ok, err := terminal.Paste("query joined"); err != nil || !ok {
+		t.Fatalf("paste = %v, %v", ok, err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if text := terminal.Render(); strings.Contains(text, "ECHO:query joined") {
+		t.Fatalf("paste submitted the joined prompt before Return: %q", text)
+	}
+	if ok, err := terminal.Submit(); err != nil || !ok {
+		t.Fatalf("submit = %v, %v", ok, err)
+	}
+	eventually(t, 3*time.Second, func() bool {
+		return strings.Contains(terminal.Render(), "ECHO:query joined")
+	}, "the joined prompt was not echoed after Return")
 }
