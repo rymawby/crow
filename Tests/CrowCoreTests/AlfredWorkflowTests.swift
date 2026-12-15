@@ -44,4 +44,35 @@ final class AlfredWorkflowTests: XCTestCase {
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: workflow.appendingPathComponent("icon.png").path))
     }
+
+    func testTrackedWorkflowArchiveMatchesSource() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let archive = repoRoot.appendingPathComponent("alfred/Crow Capture.alfredworkflow")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archive.path), "Tracked .alfredworkflow archive is missing")
+        let expected = ["info.plist", "README.md", "icon.png", "scripts/run.js", "scripts/filter.js"]
+        let listing = String(data: try unzip(["-Z1", archive.path]), encoding: .utf8) ?? ""
+        let entries = Set(listing.split(separator: "\n").map(String.init).filter { !$0.hasSuffix("/") })
+        XCTAssertEqual(entries, Set(expected), "Tracked workflow archive does not contain the expected source files")
+        for file in expected {
+            let archived = try unzip(["-p", archive.path, file])
+            let source = try Data(contentsOf: workflow.appendingPathComponent(file))
+            XCTAssertEqual(archived, source, "Tracked workflow archive is stale for \(file); rerun scripts/build-alfred-workflow.sh")
+        }
+    }
+
+    private func unzip(_ arguments: [String]) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "unzip failed: \(arguments)")
+        return data
+    }
 }

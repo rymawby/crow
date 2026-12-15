@@ -229,8 +229,9 @@ Successful captures are silent and leave the current selection and draft alone. 
 
 - **Capture origin** (default `Alfred`) is stored with each card.
 - **Staging folder** must match Crow's staging folder. Leave it empty for the default `~/Library/Application Support/Crow/Capture Staging`. If Crow is launched with `CROW_CAPTURE_STAGING_PATH`, set the same absolute path here.
+- **Crow terminal executable** sets the optional `CROW_CAPTURE_CLI` variable. When set to Crow's portable binary, the workflow runs `crow capture-url` directly instead of `open crow://…`.
 
-The workflow never installs into Alfred by itself. Open the built `.alfredworkflow` file to import it.
+The workflow never installs into Alfred by itself. Open the checked-in `alfred/Crow Capture.alfredworkflow` archive from the Crow repository to import it.
 </string>
 	<key>uidata</key>
 	<dict>
@@ -314,16 +315,30 @@ The workflow never installs into Alfred by itself. Open the built `.alfredworkfl
 				<true/>
 			</dict>
 		</dict>
+		<dict>
+			<key>type</key>
+			<string>textfield</string>
+			<key>variable</key>
+			<string>CROW_CAPTURE_CLI</string>
+			<key>label</key>
+			<string>Crow terminal executable</string>
+			<key>description</key>
+			<string>Enter the absolute path to the Crow terminal executable to send captures directly to the terminal Inbox. Leave blank to use the registered crow:// handler.</string>
+			<key>config</key>
+			<dict>
+				<key>default</key>
+				<string></string>
+				<key>placeholder</key>
+				<string>/usr/local/bin/crow</string>
+				<key>required</key>
+				<false/>
+				<key>trim</key>
+				<true/>
+			</dict>
+		</dict>
 	</array>
-	<key>variables</key>
-	<dict>
-		<key>CROW_CAPTURE_ORIGIN</key>
-		<string>Alfred</string>
-		<key>CROW_CAPTURE_STAGING</key>
-		<string></string>
-	</dict>
 	<key>version</key>
-	<string>1.0</string>
+	<string>1.1</string>
 	<key>webaddress</key>
 	<string>https://github.com/rymawby/crow</string>
 </dict>

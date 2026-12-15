@@ -4,13 +4,15 @@
 
 ## Build and install
 
-From the repository root:
+The built importable archive is checked into the repository at `alfred/Crow Capture.alfredworkflow`. Open that file in Alfred to import it. Requires macOS 13+, Alfred 5 with the Powerpack, and either the Crow terminal executable or a registered `crow://` handler.
+
+After editing the workflow source, rebuild the tracked archive from the repository root:
 
 ```sh
 scripts/build-alfred-workflow.sh
 ```
 
-This validates `info.plist`, executes the two JavaScript entry points as syntax/runtime smoke checks, and writes `build/Crow Capture.alfredworkflow` with `info.plist` at the archive root. Open that file in Alfred to import it. Requires macOS 13+, Alfred 5 with the Powerpack, and a Crow build that registers `crow://`.
+This validates `info.plist`, executes the two JavaScript entry points as syntax/runtime smoke checks, and rewrites `alfred/Crow Capture.alfredworkflow` with `info.plist` at the archive root. Commit the refreshed `.alfredworkflow` with the source changes.
 
 ## Entry points
 
@@ -26,7 +28,7 @@ Defaults: origin `Alfred`, request ID a fresh UUID, no new Markdown note, no boa
 
 - **Capture origin** is stored with each card.
 - **Staging folder** must match Crow's `CROW_CAPTURE_STAGING`. Leave it empty for `~/Library/Application Support/Crow/Capture Staging`.
-- **CROW_CAPTURE_CLI** is optional. When set to Crow's portable binary (for example `/usr/local/bin/crow`), the workflow runs `crow capture-url` directly instead of `open crow://…`. This is the TUI-only path and needs no URL registration. When unset, the existing `crow://` contract is unchanged.
+- **Crow terminal executable** in **Configure Workflow…** sets the optional `CROW_CAPTURE_CLI` variable. When set to Crow's portable binary (for example `/usr/local/bin/crow`), the workflow runs `crow capture-url` directly instead of `open crow://…`. This is the TUI-only path and needs no URL registration. When unset, the existing `crow://` contract is unchanged.
 
 The workflow never runs remote downloads, uploads, or arbitrary path reads. It copies selected files into the staging folder; Crow validates and copies them again into its durable attachment store. Selected text and files are written to `capture.json`, not embedded in the URL. The original selected file is never modified or deleted.
 
