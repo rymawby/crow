@@ -130,7 +130,7 @@ func (m *Model) openLeader() {
 		leaf("c", "Add column…", "add-column"),
 		leaf("x", "Remove card…", "remove-card"),
 		leaf("x", "Remove membership…", "remove-membership"),
-		leaf("b", "Back to workspace", "back"),
+		leaf("b", m.boardBackTitle(), "back"),
 		leaf("?", "Keyboard help", "help"),
 	}
 	// Apps rows are context-filtered: only the applications that can receive

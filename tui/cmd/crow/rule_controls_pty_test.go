@@ -139,7 +139,7 @@ func TestRuleControlsInARealPTY(t *testing.T) {
 		return decoded
 	}
 
-	expect("Alpha note")
+	expect("Crow · Inbox · Active")
 	send(" ")
 	expect("Automations")
 	send("ur")
@@ -202,7 +202,7 @@ func TestRuleControlsInARealPTY(t *testing.T) {
 
 	send("\x1b")
 	time.Sleep(100 * time.Millisecond)
-	send("q")
+	send("\x03")
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
 	select {

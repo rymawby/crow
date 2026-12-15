@@ -40,7 +40,7 @@ func TestSavedFilterViewFiltersMatchingCardsAndSurvivesReload(t *testing.T) {
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "# Alpha\nplan launch\n")
 	beta := writeNote(t, dir, "beta.md", "# Beta\nother work\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, beta}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta}})
 	planned, err := m.ws.Filters.Add(filters.Filter{Name: "Planning", Text: "alpha", ParentView: "All work"})
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestSavedFilterViewFiltersMatchingCardsAndSurvivesReload(t *testing.T) {
 	if !strings.Contains(content, "Planning") {
 		t.Errorf("the active saved filter name is not visible:\n%s", content)
 	}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{})
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{})
 	if len(reloaded.ws.Filters) != 2 {
 		t.Fatalf("filters after reload = %#v, want two duplicate-named filters", reloaded.ws.Filters)
 	}
@@ -78,7 +78,7 @@ func TestSaveFilterBuilderStoresEveryGroupAndCanClearToParent(t *testing.T) {
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "---\nproject: Studio\nsource: obsidian\nstatus: work\ntags: [plan]\n---\n# Alpha\nlaunch plan\n")
 	beta := writeNote(t, dir, "beta.md", "---\nproject: Other\nstatus: backlog\ntags: [misc]\n---\n# Beta\nlaunch other\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, beta}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta}})
 	m.dispatchPalette("cmd:save-filter")
 	expectPromptKind(t, m, "filter-name")
 	answerPrompt(t, m, "Studio launch")
@@ -132,7 +132,7 @@ func TestWorkspaceQuickCreateUsesActiveColumnTopAndAuthoredText(t *testing.T) {
 	}
 	existing := writeNote(t, folder, "Plan.md", "original\n")
 	backlogCard := writeNote(t, dir, "backlog.md", "---\nstatus: backlog\n---\n# Backlog card\n")
-	m := newTestModel(t, Options{Paths: []string{backlogCard}})
+	m := newLegacyTestModel(t, Options{Paths: []string{backlogCard}})
 	if err := m.setNewCardFolder(folder); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestWorkspaceMarkdownCreateProposesCollisionFreeName(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeNote(t, folder, "Plan.md", "existing\n")
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	if err := m.setNewCardFolder(folder); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestWorkspaceMarkdownCreateProposesCollisionFreeName(t *testing.T) {
 func TestBoardCreateUsesExactColumnAndReportsHiddenCard(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n## Archive\n- [ ] Old\n## Archive\n- [ ] Later\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	press(m, tea.KeyPressMsg{Code: tea.KeyRight})
 	press(m, tea.KeyPressMsg{Code: tea.KeyRight})
 	if m.board.selection.Col != 2 {
@@ -221,7 +221,7 @@ func TestBoardCreateUsesExactColumnAndReportsHiddenCard(t *testing.T) {
 func TestBoardZeroColumnCreateContinuesAfterAddColumn(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Empty.md", markdown.NewBoardTemplate)
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	if m.screen != ScreenBoard || len(m.board.board.Columns) != 0 {
 		t.Fatalf("screen=%v columns=%d, want an open zero-column board", m.screen, len(m.board.board.Columns))
 	}
@@ -243,7 +243,7 @@ func TestBoardLinkedNoteCreateResolvesImmediatelyAndUsesVaultRoot(t *testing.T) 
 		t.Fatal(err)
 	}
 	boardPath := writeNote(t, vault, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	typeText(m, "nm")
 	expectPromptKind(t, m, "new-markdown")
@@ -271,7 +271,7 @@ func TestBoardLinkedNoteCollisionProposalDoesNotCreateBeforeAcceptance(t *testin
 	}
 	writeNote(t, vault, "Plan.md", "existing\n")
 	boardPath := writeNote(t, vault, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	m.dispatchPalette("cmd:new-markdown")
 	expectPromptKind(t, m, "new-markdown")
 	answerPrompt(t, m, "Plan")
@@ -298,7 +298,7 @@ func TestMissingWikiTargetCreatesOnlyOnExplicitActivation(t *testing.T) {
 	}
 	writeNote(t, vault, "Source.md", "# Source\nSee [[New note]].\n")
 	source := filepath.Join(vault, "Source.md")
-	m := newTestModel(t, Options{Paths: []string{source}})
+	m := newLegacyTestModel(t, Options{Paths: []string{source}})
 	target := filepath.Join(vault, "New note.md")
 	if _, err := os.Stat(target); err == nil {
 		t.Fatal("a missing link target exists before activation")
@@ -330,7 +330,7 @@ func TestMissingWikiTargetCreatesOnlyOnExplicitActivation(t *testing.T) {
 func TestPaletteCreateNewBoardAndReplaceConfirmation(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := filepath.Join(dir, "New board.md")
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	m.dispatchPalette("cmd:create-board")
 	expectPromptKind(t, m, "new-board")
 	answerPrompt(t, m, boardPath)
@@ -373,7 +373,7 @@ func TestPaletteCreateNewBoardAndReplaceConfirmation(t *testing.T) {
 func TestPaletteAddColumnAndJumpToColumn(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n\n%% kanban:settings\n```\n```\n%%\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	m.dispatchPalette("cmd:add-column")
 	expectPromptKind(t, m, "add-column")
 	answerPrompt(t, m, "Done")
@@ -401,7 +401,7 @@ func TestPaletteBackRetracesBoardsAndViews(t *testing.T) {
 	dir := t.TempDir()
 	first := writeNote(t, dir, "First.md", "---\nkanban-plugin: board\n---\n## A\n- [ ] One\n")
 	second := writeNote(t, dir, "Second.md", "---\nkanban-plugin: board\n---\n## B\n- [ ] Two\n")
-	m := newTestModel(t, Options{Paths: []string{first}})
+	m := newLegacyTestModel(t, Options{Paths: []string{first}})
 	press(m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.screen != ScreenWorkspace {
 		t.Fatalf("screen = %v, want workspace", m.screen)
@@ -430,14 +430,17 @@ func TestPaletteBackRetracesBoardsAndViews(t *testing.T) {
 func TestRecentBoardsPersistAndCanBeRemoved(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Recent.md", "---\nkanban-plugin: board\n---\n## A\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
-	reloaded := newTestModelAt(t, m.workspacePath, Options{})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{})
 	if len(reloaded.ws.RecentBoards) != 1 || canonical(t, reloaded.ws.RecentBoards[0].Path) != canonical(t, boardPath) {
 		t.Fatalf("recent boards = %#v, want the opened board", reloaded.ws.RecentBoards)
 	}
 	press(reloaded, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
-	if !hasPaletteItem(reloaded, "view:"+allWork) {
-		t.Error("palette did not list built-in views")
+	if hasPaletteItem(reloaded, "view:"+allWork) {
+		t.Error("public board palette exposed the retired aggregate view")
+	}
+	if !hasPaletteItem(reloaded, "board:"+canonical(t, boardPath)) {
+		t.Error("palette did not list the recent board")
 	}
 	reloaded.dispatchPalette("recent-remove:" + boardPath)
 	if len(reloaded.ws.RecentBoards) != 0 {
@@ -451,7 +454,7 @@ func TestRecentBoardsPersistAndCanBeRemoved(t *testing.T) {
 func TestPaletteClearFilterIsDisabledWithAReason(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "note.md", "# Note\n")
-	m := newTestModel(t, Options{Paths: []string{note}})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}})
 	m.filter = "note"
 	m.openPalette()
 	item := paletteItemByID(m, "cmd:clear-filter")
@@ -479,7 +482,7 @@ func TestPaletteClearFilterIsDisabledWithAReason(t *testing.T) {
 func TestStandaloneSavedViewAppliesTransientText(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## A\n- [ ] Alpha\n- [ ] Beta\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	m.board.filter = "Alpha"
 	m.dispatchPalette("cmd:save-board-view")
 	expectPromptKind(t, m, "board-view-name")
@@ -491,7 +494,7 @@ func TestStandaloneSavedViewAppliesTransientText(t *testing.T) {
 	if view.Text != "Alpha" || canonical(t, view.BoardPath) != canonical(t, boardPath) {
 		t.Fatalf("view = %#v", view)
 	}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{})
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{})
 	if len(reloaded.ws.StandaloneViews) != 1 {
 		t.Fatalf("standalone views after reload = %#v", reloaded.ws.StandaloneViews)
 	}
@@ -508,7 +511,7 @@ func TestLeaderRevealSourceAndReloadBinding(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "note.md", "# Note\n")
 	var revealed string
-	m := newTestModel(t, Options{Paths: []string{note}, Reveal: func(path string) error {
+	m := newLegacyTestModel(t, Options{Paths: []string{note}, Reveal: func(path string) error {
 		revealed = path
 		return nil
 	}})
@@ -532,7 +535,7 @@ func TestLeaderRevealSourceAndReloadBinding(t *testing.T) {
 func TestLeaderNewGroupOffersMarkdownOnZeroColumnBoard(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Empty.md", markdown.NewBoardTemplate)
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	typeText(m, "n")
 	content := m.View().Content
@@ -544,7 +547,7 @@ func TestLeaderNewGroupOffersMarkdownOnZeroColumnBoard(t *testing.T) {
 func TestFirstWorkspaceCaptureAsksForFolderAndThenCreates(t *testing.T) {
 	dir := t.TempDir()
 	folder := filepath.Join(dir, "capture")
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	press(m, tea.KeyPressMsg{Code: 'n', Text: "n"})
 	expectPromptKind(t, m, "new-folder")
 	answerPrompt(t, m, folder)
@@ -568,7 +571,7 @@ func TestBoardMarkdownPartialSaveRetriesWithoutDuplicateNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	boardPath := writeNote(t, vault, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	external := "---\nkanban-plugin: board\n---\n## To do\n- [ ] External\n"
 	if err := os.WriteFile(boardPath, []byte(external), 0o600); err != nil {
 		t.Fatal(err)
@@ -602,7 +605,7 @@ func TestBoardMarkdownPartialSaveRetriesWithoutDuplicateNote(t *testing.T) {
 func TestFocusFilterSelectsAllTextForReplacement(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "note.md", "# Note\n")
-	m := newTestModel(t, Options{Paths: []string{note}})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}})
 	m.filter = "old"
 	m.dispatchPalette("cmd:focus-filter")
 	if m.mode != ModeFilter || !m.filterSelectAll {
@@ -623,7 +626,7 @@ func TestLeaderRevealUsesOwningBoardForBoardTask(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## A\n- [ ] Task\n")
 	var revealed string
-	m := newTestModel(t, Options{Paths: []string{boardPath}, Reveal: func(path string) error {
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}, Reveal: func(path string) error {
 		revealed = path
 		return nil
 	}})
@@ -638,7 +641,7 @@ func TestBoardLockBlocksCreationAndColumnChanges(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## A\n- [ ] Task\n")
 	lockPath := writeNote(t, dir, "locks.json", `[{"path":"`+boardPath+`","owner":"Fixture agent","updated":"now"}]`)
-	m := newTestModel(t, Options{Paths: []string{boardPath}, LockPath: lockPath})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}, LockPath: lockPath})
 	press(m, tea.KeyPressMsg{Code: 'n', Text: "n"})
 	if m.mode == ModePrompt {
 		t.Fatal("a locked board opened the new-card composer")
@@ -656,7 +659,7 @@ func TestCycleViewIncludesSavedFiltersAndDuplicateDetails(t *testing.T) {
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "# Alpha\n")
 	beta := writeNote(t, dir, "beta.md", "# Beta\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, beta}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta}})
 	first, _ := m.ws.Filters.Add(filters.Filter{Name: "Same", Text: "Alpha"})
 	if _, err := m.ws.Filters.Add(filters.Filter{Name: "Same", Text: "Beta"}); err != nil {
 		t.Fatal(err)
@@ -683,7 +686,7 @@ func TestCloseOpenBoardKeepsFileAndSwitches(t *testing.T) {
 	dir := t.TempDir()
 	first := writeNote(t, dir, "First.md", "---\nkanban-plugin: board\n---\n## A\n- [ ] One\n")
 	second := writeNote(t, dir, "Second.md", "---\nkanban-plugin: board\n---\n## B\n- [ ] Two\n")
-	m := newTestModel(t, Options{Paths: []string{first}})
+	m := newLegacyTestModel(t, Options{Paths: []string{first}})
 	m.dispatchPalette("board:" + second)
 	if m.board == nil || canonical(t, m.board.path) != canonical(t, second) {
 		t.Fatalf("board = %#v, want Second", m.board)

@@ -244,12 +244,29 @@ func (m *Model) refreshObservedPaths(paths []string) {
 			}
 		}
 	}
+	detailKind, detailPath, detailScroll := "", "", 0
+	if m.detail != nil && (m.detail.kind == "note" || m.detail.kind == "vault") {
+		detailKind, detailPath, detailScroll = m.detail.kind, m.detail.path, m.detail.scroll
+	}
 	m.refresh()
 	if focused != "" {
 		m.selectCardByMembership(focused)
 	}
 	if boardChanged {
 		m.refreshObservedBoard()
+	}
+	if detailKind != "" {
+		for _, path := range paths {
+			if !samePathish(detailPath, path) {
+				continue
+			}
+			if m.openVaultNote(detailPath) && m.detail != nil {
+				m.detail.scroll = detailScroll
+				m.clampDetailScroll()
+				m.mode = ModeDetail
+			}
+			break
+		}
 	}
 }
 

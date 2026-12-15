@@ -48,7 +48,7 @@ func TestPaletteDiscoversMarkedBoardsAcrossAuthorizedSourcesInBackground(t *test
 	plain := writeNote(t, vault, "Plain note.md", "# Plain\n\nA survey with tasks.\n\n## Todo\n- [ ] not a board\n")
 	// A workspace membership that gains the marker after the card was added.
 	card := writeNote(t, dir, "Member.md", "# Member\n\nJust a card.\n")
-	m := newTestModel(t, Options{Paths: []string{vault, card}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault, card}})
 	writeNote(t, dir, "Member.md", "---\nkanban-plugin: board\n---\n## A\n- [ ] Card board\n")
 	m.refresh()
 
@@ -100,7 +100,7 @@ func TestPaletteDiscoveryPreservesHighlightAndKeepsSearchResponsive(t *testing.T
 		writeNote(t, vault, fmt.Sprintf("Note %03d.md", index), "# Note\n")
 	}
 	board := writeNote(t, vault, "Board.md", "---\nkanban-plugin: board\n---\n## A\n- [ ] One\n")
-	m := newTestModel(t, Options{Paths: []string{vault}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault}})
 
 	cmd := m.openPalette()
 	if cmd == nil {
@@ -159,7 +159,7 @@ func TestPaletteIgnoresDiscoveryResultsFromAnEarlierPalette(t *testing.T) {
 	dir := t.TempDir()
 	vault := filepath.Join(dir, "vault")
 	board := writeNote(t, vault, "Board.md", "---\nkanban-plugin: board\n---\n## A\n")
-	m := newTestModel(t, Options{Paths: []string{vault}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault}})
 
 	stale := m.openPalette()
 	if stale == nil {
@@ -194,7 +194,7 @@ func TestPaletteIgnoresDiscoveryResultsFromAnEarlierPalette(t *testing.T) {
 
 func TestPaletteDiscoveryStopsWhenThePaletteCloses(t *testing.T) {
 	dir := t.TempDir()
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	var reads atomic.Int64
 	m.paletteProbe = func(string) bool {
 		reads.Add(1)
@@ -251,7 +251,7 @@ func TestPaletteDiscoveryStopsWhenThePaletteCloses(t *testing.T) {
 
 func TestPaletteEmptyQueryCapsRecentsAndKeepsThemSearchable(t *testing.T) {
 	dir := t.TempDir()
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	paths := make([]string, 0, 8)
 	for index := 1; index <= 8; index++ {
 		path := writeNote(t, dir, fmt.Sprintf("Board %02d.md", index), "---\nkanban-plugin: board\n---\n## A\n")
@@ -297,7 +297,7 @@ func TestPaletteEmptyQueryCapsRecentsAndKeepsThemSearchable(t *testing.T) {
 func TestPaletteRequiresAFreshSelectionWhenABoardChangesBeforeActivation(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## A\n- [ ] One\n")
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	m.ws.RecordRecentBoard(boardPath, "")
 	m.openPalette()
 	typeText(m, "board")
@@ -330,7 +330,7 @@ func TestPaletteRequiresAFreshSelectionWhenABoardChangesBeforeActivation(t *test
 func TestPaletteDiscoveryOmitsBoardsAboveTheSupportedFileLimit(t *testing.T) {
 	vault := t.TempDir()
 	writeNote(t, vault, "Huge board.md", "---\nkanban-plugin: board\n---\n## Lane\n"+strings.Repeat("x", 6<<20))
-	m := newTestModel(t, Options{Paths: []string{vault}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault}})
 	drivePaletteDiscovery(t, m, m.openPaletteWithQuery("Huge board"))
 	for _, item := range m.rankedPaletteItems() {
 		if item.Kind == "Board" {

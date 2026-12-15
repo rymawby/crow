@@ -38,7 +38,7 @@ func scriptSplitModel(t *testing.T, dir string, scripts automation.ScriptExecuto
 		t.Fatal(err)
 	}
 	model.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
-	return model
+	return enterLegacyTestWorkspace(t, model)
 }
 
 func openScriptSplit(t *testing.T, model *Model) {

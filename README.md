@@ -6,7 +6,7 @@ For contributors and new sessions, start with [AGENTS.md](AGENTS.md), [architect
 
 ## Terminal app
 
-The terminal app lives in the Go module under `tui/`. It uses Bubble Tea v2 for input and rendering, and Lip Gloss for Prism styling. It uses the same Markdown files and the same product rules for cards, workflow placement, Obsidian Kanban boards, vault-authorized wiki links and guarded saves, without depending on the macOS app. The shared contract is [the terminal feature spec](docs/specs/2026-12-14-terminal-crow.md); the workspace and coordination decision is [ADR 013](docs/adr/013-terminal-workspace-and-coordination.md).
+The terminal app lives in the Go module under `tui/`. It uses Bubble Tea v2 for input and rendering, and Lip Gloss for Prism styling. It uses the same Markdown files and the same product rules for cards, workflow placement, Obsidian Kanban boards, vault-authorized wiki links and guarded saves, without depending on the macOS app. The shared contract is [the terminal feature spec](docs/specs/2026-12-14-terminal-crow.md); the workspace and coordination decision is [ADR 013](docs/adr/013-terminal-workspace-and-coordination.md). The [Inbox-default amendment](docs/specs/2026-12-15-terminal-inbox-default-and-board-layout.md) and [ADR 022](docs/adr/022-terminal-inbox-default-and-aggregate-board-retirement.md) retire the fixed aggregate board from normal terminal navigation: the terminal opens in Inbox and uses standalone marked Kanban boards. Legacy workspace records, saved filters and headless filing remain compatible but the fixed workflow board is no longer a public destination.
 
 Requires Go 1.26 or newer. Build and run from the repository root:
 
@@ -17,7 +17,7 @@ go build -o ../build/crow-terminal ./cmd/crow
 ../build/crow-terminal /path/to/note.md /path/to/vault-folder /path/to/board.md
 ```
 
-A Markdown file argument becomes a workspace card. A folder argument authorizes an Obsidian vault for link discovery; it does not add every note as a card. A Markdown file carrying the `kanban-plugin: board` or `basic` front matter marker opens explicitly as an Obsidian Kanban board. With no arguments the last terminal workspace is restored at `~/Library/Application Support/CrowTerminal/workspace.json` on macOS, or `$XDG_STATE_HOME/crow/workspace.json` (`~/.local/state/crow/workspace.json` by default) on Linux. `CROW_WORKSPACE_PATH` overrides that path, which is useful for disposable fixtures. The terminal schema is deliberately separate; pointing it at the macOS app's workspace JSON is refused visibly and the file is left untouched.
+A Markdown file argument joins the terminal workspace as a note membership and remains reachable through `Ctrl+P` discovery and note detail; the terminal does not show the retired fixed aggregate board. A folder argument authorizes an Obsidian vault for link discovery; it does not add every note as a card. A Markdown file carrying the `kanban-plugin: board` or `basic` front matter marker opens explicitly as an Obsidian Kanban board. With no arguments the last terminal workspace is restored at `~/Library/Application Support/CrowTerminal/workspace.json` on macOS, or `$XDG_STATE_HOME/crow/workspace.json` (`~/.local/state/crow/workspace.json` by default) on Linux. The terminal starts in Inbox unless an explicit marked board or a resumable `currentBoardPath` applies. `CROW_WORKSPACE_PATH` overrides that path, which is useful for disposable fixtures. The terminal schema is deliberately separate; pointing it at the macOS app's workspace JSON is refused visibly and the file is left untouched.
 
 ### Installing and starting
 
@@ -76,7 +76,7 @@ Use a disposable copy first. The native workspace is a migration source, not a l
 
 5. Keep the legacy app installed read-only until the remaining items in the [parity audit](docs/TERMINAL-PARITY.md) are closed. Installed Crow handlers forward to the portable CLI and do not launch the SwiftUI app.
 
-The destination defaults to Crow Terminal's workspace. Migration refuses to replace an existing workspace unless you explicitly use `--force`, which only permits an existing terminal workspace. The original remains readable as a migration source. Migration also restores saved filters, standalone board views and recent boards. Use `Ctrl+P` to find them, edit an existing saved filter or board view in place, or create a new board, add a column or save the current filter as a view. `Space n m` creates a linked Markdown card, and `Space r` reveals the source.
+The destination defaults to Crow Terminal's workspace. Migration refuses to replace an existing workspace unless you explicitly use `--force`, which only permits an existing terminal workspace. The original remains readable as a migration source. Migration preserves legacy saved-filter records for compatibility and restores standalone board views and recent boards. Use `Ctrl+P` to find recent boards, notes, and standalone board views, edit a standalone board view in place, or create a new board or add a column. On an Inbox or standalone board, `Space f o` explicitly opens a marked board and `Space f a` adds a Markdown file. `Space u r` opens rules from the Inbox leader; `Space r` reveals the source on a board task.
 
 ### Terminal keys
 
@@ -88,27 +88,27 @@ The destination defaults to Crow Terminal's workspace. Migration refuses to repl
 | `e` | Edit the focused note in `$VISUAL` or `$EDITOR` (default `vi`) |
 | `Shift+H` `Shift+J` `Shift+K` `Shift+L` or `Shift`+arrows | Move the selected card left/down/up/right |
 | `Command`+arrows | Move the selected card when the terminal sends Command as Super or Meta |
-| `Space` | Bottom-right leader popup with command keys and groups |
+| `Space` | Bottom-right leader popup with command keys and groups (Inbox and board aware) |
 | `m` | Full contextual action list |
-| `i` | Inbox, including pending captures and filed history |
+| `i` | Inbox, including pending captures and filed history (default home screen) |
 | `Ctrl+L` | Linkage history |
-| `n` | New card; on the workspace this creates a backing Markdown note |
-| `a` / `o` | Add a Markdown file / open an Obsidian Kanban board |
-| `/` | Filter the current workspace or board |
-| `Ctrl+P` or `P` | Searchable command palette, including authorized vault notes and retained drafts |
-| `v` / `V` | Cycle All work and single-column views |
-| `r` | Reload notes or the board from disk |
+| `n` | New card on a standalone board; creates a backing-note card |
+| `a` | Inbox: add a Markdown membership, discoverable in `Ctrl+P`; `Space f o` opens a marked board |
+| `o` | Inbox: open the selected Linkage reference; on a standalone board, see `Space m` and `Space o` |
+| `/` | Filter the focused standalone board |
+| `Ctrl+P` or `P` | Searchable command palette: open/recent boards, notes and details, board views, rules, retained drafts |
+| `r` | Reload the focused board or notes from disk |
 | `?` | Keyboard and installation help |
-| `Esc` | Go back, close an overlay, or clear the filter |
+| `Esc` | Go back, close an overlay, clear a board filter, or return to Inbox from a board |
 | `q` / `Ctrl+C` | Quit |
 
 If your terminal handles Command+arrow itself, use Shift+arrow or uppercase H/J/K/L. Plain arrows only change focus.
 
-On the board, press `Space m b` to move a card to Backlog when it is an eligible destination, `Space n t` to create a card, or `Space f o` to open a board from the workspace. Use `Backspace` to go back a group, `Esc` to close, or arrows and `Enter` to choose a visible row. Crow lists duplicate column names with their original numbers.
+On a standalone board, press `Space m b` to move a card to an eligible board column, `Space n t` to create a card, or `Space f o` to open another marked board. Use `Backspace` to go back a group, `Esc` to close, or arrows and `Enter` to choose a visible row. Crow lists duplicate column names with their original numbers. Board columns are sized from the actual terminal width with a readable minimum and gaps, show as many columns as fit up to the board’s own column count, and preserve the focused column across resizes and horizontal navigation.
 
-`Space k` opens the focused card's Kanban target read-only: its own marked Kanban board when it has level-two columns, otherwise a linked board resolved from the note or task. Several targets open a numbered shortlist and the current board is never offered for a task. `Space a` shows the eligible apps for the selection — T3 Code, Obsidian only inside a vault when an installed app can handle `obsidian://`, and Open in default editor. `Space o` is the terminal equivalent of Saved views → Open boards: numbered rows switch boards, `x` closes the current board, `c` closes a chosen board, and `b` retraces the board/workspace history. Closing a row never deletes the board file. The default Obsidian check only inspects installed application paths; `CROW_OBSIDIAN_APP` can point at a disposable bundle for isolated checks.
+`Space k` opens the focused card's Kanban target read-only: its own marked Kanban board when it has level-two columns, otherwise a linked board resolved from the note or task. Several targets open a numbered shortlist and the current board is never offered for a task. `Space a` shows the eligible apps for the selection — T3 Code, Obsidian only inside a vault when an installed app can handle `obsidian://`, and Open in default editor. `Space o` is the terminal equivalent of Saved views → Open boards: numbered rows switch boards, `x` closes the current board, `c` closes a chosen board, and `b` retraces board history. Closing the last board returns to Inbox (or the screen it was opened from) and never deletes the board file. The Inbox leader exposes the same Open boards group when boards are recorded, plus Files and Automations. The default Obsidian check only inspects installed application paths; `CROW_OBSIDIAN_APP` can point at a disposable bundle for isolated checks.
 
-Inside a focused card, `j`/`k` scroll and `l` opens the resolved wiki-link list. `a` adds a read-only linked note to the workspace and `o` opens a marked note as a board. A conflict view keeps both the current disk text and the retained draft; `e` reopens the draft against the current revision, `r` reloads the disk version after confirmation, and `x` discards the draft.
+Inside a focused note detail, `j`/`k` scroll and `l` opens the resolved wiki-link list. `a` adds a vault note as an editable workspace membership, discoverable via `Ctrl+P`, and `o` opens a marked note as a board. A conflict view keeps both the current disk text and the retained draft; `e` reopens the draft against the current revision, `r` reloads the disk version after confirmation, and `x` discards the draft.
 
 ### Capture and Linkage
 
@@ -124,7 +124,7 @@ Use the portable CLI with or without the TUI running:
 ./build/crow-terminal link relink <uuid> --path /moved/file.pdf
 ```
 
-Press `i` to review or file captures and `Ctrl+L` for Linkage history. Captures that arrive while the TUI is active appear automatically with a quiet Inbox notice; `r` remains available as an explicit reload. Linkage history supports fuzzy search, open, `1`–`5` copy/loop actions, a chooser, Send to Inbox and explicit relinking. The macOS Linkage importer and Linux importer both accept binary and XML preference copies, including history UUIDs, loops and hotkey preferences.
+The terminal starts in Inbox: press `i` to return to it and `Ctrl+L` for Linkage history. Captures that arrive while the TUI is active appear automatically in Inbox with a quiet notice; `r` remains available as an explicit reload. Inbox cards Copy or Move to an open/recent standalone board column through the shared leader; the original capture, note and attachment files stay intact. Linkage history supports fuzzy search, open, `1`–`5` copy/loop actions, a chooser, Send to Inbox and explicit relinking. The macOS Linkage importer and Linux importer both accept binary and XML preference copies, including history UUIDs, loops and hotkey preferences.
 
 For Alfred, build and import the [Crow Capture workflow](alfred/CrowCapture/README.md) and set its `CROW_CAPTURE_CLI` variable to the absolute path of `build/crow-terminal`. That sends captures directly to the terminal Inbox. For OS-level `crow://` and `linkage://` links, [build the macOS URL handler](scripts/install-macos-url-handler.sh) or [preview the Linux desktop entry](scripts/install-linux-desktop.sh). [Build the macOS menu-bar/hotkey agent](scripts/install-macos-linkage-agent.sh) for global capture with a native chooser; it reads the imported hotkey pairs and opens Linkage history in the TUI. All adapters use the portable CLI. Registration, login items and hotkeys are separate explicit installation steps. See [ADR 014](docs/adr/014-terminal-ingress-and-migration.md), [ADR 015](docs/adr/015-portable-linkage-actions-and-adapters.md) and the [Linkage evidence](docs/handoffs/2026-12-14-terminal-linkage-platform-evidence.md).
 
@@ -136,7 +136,7 @@ Use `settings show` on the Crow CLI to see the scripts folder, project catalog, 
 
 ### Editing, locks and limits
 
-Editing writes the card to an isolated draft under `drafts/` beside the terminal workspace JSON, then runs the editor with the note path as one argv argument (never through a shell). Leaving the editor attempts a guarded save. The terminal compares a SHA-256 content revision while holding an advisory `flock` in the system temporary directory, preserves the existing file permissions and line-ending convention, and atomically replaces the target. If the disk changed, both the disk file and the draft are kept; the draft is recorded in workspace JSON so it survives restart and appears in the palette. Workspace moves change placement only. Board moves, edits, captures and removals rewrite only the owning board file and preserve its other lines, duplicate headings, nested detail lines and `%% kanban:settings` block. Removing a membership or a board card never deletes a linked note.
+Editing writes the card to an isolated draft under `drafts/` beside the terminal workspace JSON, then runs the editor with the note path as one argv argument (never through a shell). Leaving the editor attempts a guarded save. The terminal compares a SHA-256 content revision while holding an advisory `flock` in the system temporary directory, preserves the existing file permissions and line-ending convention, and atomically replaces the target. If the disk changed, both the disk file and the draft are kept; the draft is recorded in workspace JSON so it survives restart and appears in the palette. Legacy workspace moves change placement only and remain compatible with headless filing. Board moves, edits, captures and removals rewrite only the owning board file and preserve its other lines, duplicate headings, nested detail lines and `%% kanban:settings` block. Removing a membership or a board card never deletes a linked note.
 
 `CROW_LOCK_FIXTURE` points at the same development-only JSON lock array used by the macOS app. Locked cards remain readable but cannot be edited or moved; this is not a production lease integration. External editors and other programs that ignore Crow's advisory lock cannot be excluded from writing. Crow still refuses to overwrite a file whose revision changed before the guarded save, but a writer that changes the file between that check and the atomic rename can win; keep the draft and reconcile if that happens. Source saves and workspace saves both coordinate with other terminal instances. A stale workspace save is rejected. Restart to load the latest workspace before retrying the change. The terminal stores plain paths rather than macOS security-scoped bookmarks and relies on filesystem permissions. Files over 5 MB are not loaded for editing. A background poll (1 s, or 3 s above 100 sources) baselines at launch, debounces bursts and refreshes authorized notes and opened/member boards without `r`; external changes become unambiguous Added/Removed/Edited automation events, while duplicate titles, renamed/replacement tasks and unsafe shifted column identities are suppressed with a visible notice. A board rule whose stored selector no longer resolves to its recorded heading pauses as **Skipped** and is reviewed and explicitly rebound with `Space u b` after exact rules and board revision checks; the rebind writes only that rule's selector and heading, runs nothing and does not enable an unacknowledged workspace. A same-title duplicate shift and the duplicate-title/rename chooser remain open, and there is no filesystem event subscription. See [the observation handoff](docs/handoffs/2026-12-14-terminal-observation-evidence.md) and [the binding rebind handoff](docs/handoffs/2026-12-14-terminal-binding-rebind-evidence.md) for the exact limits.
 

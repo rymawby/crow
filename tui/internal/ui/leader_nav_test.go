@@ -77,7 +77,7 @@ func TestLeaderOpensLinkedBoardFromWorkspaceNote(t *testing.T) {
 	child := boardFixture(t, dir, "Child Board.md", "- [ ] Child task\n")
 	source := "# Parent\n\nSee [[Child Board]].\n"
 	parent := writeNote(t, dir, "Parent.md", source)
-	m := newTestModel(t, Options{Paths: []string{parent, dir}})
+	m := newLegacyTestModel(t, Options{Paths: []string{parent, dir}})
 
 	openLeaderFor(t, m)
 	if view := m.View().Content; !strings.Contains(view, "Open as Kanban board") {
@@ -103,7 +103,7 @@ func TestLeaderLinkedBoardShortlistExcludesTheCurrentBoard(t *testing.T) {
 	boardFixture(t, dir, "Child A.md", "- [ ] A task\n")
 	childB := boardFixture(t, dir, "Child B.md", "- [ ] B task\n")
 	parent := boardFixture(t, dir, "Parent.md", "- [ ] Pick [[Child A]] or [[Child B]] and [[Parent]]\n")
-	m := newTestModel(t, Options{Paths: []string{parent, dir}})
+	m := newLegacyTestModel(t, Options{Paths: []string{parent, dir}})
 	if m.screen != ScreenBoard {
 		t.Fatalf("the marked parent board did not open: screen=%v", m.screen)
 	}
@@ -132,7 +132,7 @@ func TestLeaderLinkedBoardSelectionRevalidatesTheTarget(t *testing.T) {
 	child := boardFixture(t, dir, "Child.md", "- [ ] Child task\n")
 	source := "# Parent\n\nSee [[Child]].\n"
 	parent := writeNote(t, dir, "Parent.md", source)
-	m := newTestModel(t, Options{Paths: []string{parent, dir}})
+	m := newLegacyTestModel(t, Options{Paths: []string{parent, dir}})
 
 	openLeaderFor(t, m)
 	if err := os.Remove(child); err != nil {
@@ -157,7 +157,7 @@ func TestLeaderBoardShortlistRejectsAChangedCardRevision(t *testing.T) {
 	}
 	boardFixture(t, dir, "Child.md", "- [ ] Child task\n")
 	parent := writeNote(t, dir, "Parent.md", "# Parent\n\nSee [[Child]].\n")
-	m := newTestModel(t, Options{Paths: []string{parent, dir}})
+	m := newLegacyTestModel(t, Options{Paths: []string{parent, dir}})
 
 	openLeaderFor(t, m)
 	writeNote(t, dir, "Parent.md", "# Parent\n\nSee [[Child]] with an external edit.\n")
@@ -179,7 +179,7 @@ func TestLeaderAppsOffersVaultObsidianAndDefaultEditor(t *testing.T) {
 	source := "# Alpha card\n"
 	note := writeNote(t, dir, filepath.Join("Notes", "Alpha.md"), source)
 	opener := &recordingOpener{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths:             []string{note, dir},
 		Opener:            opener,
 		ObsidianAvailable: func() bool { return true },
@@ -222,7 +222,7 @@ func TestLeaderAppsOmitsObsidianOutsideAVaultOrWhenUnavailable(t *testing.T) {
 	t.Run("outside a vault", func(t *testing.T) {
 		note := writeNote(t, t.TempDir(), "Alpha.md", "# Alpha\n")
 		opener := &recordingOpener{}
-		m := newTestModel(t, Options{Paths: []string{note}, Opener: opener, ObsidianAvailable: func() bool { return true }})
+		m := newLegacyTestModel(t, Options{Paths: []string{note}, Opener: opener, ObsidianAvailable: func() bool { return true }})
 		openLeaderFor(t, m)
 		typeText(m, "a")
 		if m.mode != ModeLeader {
@@ -246,7 +246,7 @@ func TestLeaderAppsOmitsObsidianOutsideAVaultOrWhenUnavailable(t *testing.T) {
 			t.Fatal(err)
 		}
 		note := writeNote(t, dir, "Alpha.md", "# Alpha\n")
-		m := newTestModel(t, Options{Paths: []string{note, dir}, Opener: &recordingOpener{}, ObsidianAvailable: func() bool { return false }})
+		m := newLegacyTestModel(t, Options{Paths: []string{note, dir}, Opener: &recordingOpener{}, ObsidianAvailable: func() bool { return false }})
 		openLeaderFor(t, m)
 		typeText(m, "a")
 		if m.mode != ModeLeader {
@@ -265,7 +265,7 @@ func TestLeaderAppsOnABoardTaskTargetsTheOwningBoard(t *testing.T) {
 	}
 	board := boardFixture(t, dir, "Board.md", "- [ ] Plain task\n")
 	opener := &recordingOpener{}
-	m := newTestModel(t, Options{Paths: []string{board, dir}, Opener: opener, ObsidianAvailable: func() bool { return true }})
+	m := newLegacyTestModel(t, Options{Paths: []string{board, dir}, Opener: opener, ObsidianAvailable: func() bool { return true }})
 	if m.screen != ScreenBoard {
 		t.Fatalf("the board did not open: screen=%v", m.screen)
 	}
@@ -288,7 +288,7 @@ func TestLeaderAppsRejectsAVanishedSource(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "Alpha.md", "# Alpha\n")
 	opener := &recordingOpener{}
-	m := newTestModel(t, Options{Paths: []string{note}, Opener: opener})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}, Opener: opener})
 
 	openLeaderFor(t, m)
 	typeText(m, "a")
@@ -321,7 +321,7 @@ func TestLeaderOpensAWorkspaceCardThatIsItselfABoard(t *testing.T) {
 	if err := ws.Save(workspacePath); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModelAt(t, workspacePath, Options{})
+	m := newLegacyTestModelAt(t, workspacePath, Options{})
 	if m.screen != ScreenWorkspace {
 		t.Fatalf("the board membership did not load as a workspace card: screen=%v", m.screen)
 	}
@@ -347,7 +347,7 @@ func TestLeaderOmitsTheBoardRowForAZeroColumnCardWithoutLinks(t *testing.T) {
 	if err := ws.Save(workspacePath); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModelAt(t, workspacePath, Options{})
+	m := newLegacyTestModelAt(t, workspacePath, Options{})
 	if m.screen != ScreenWorkspace {
 		t.Fatalf("the board membership did not load as a workspace card: screen=%v", m.screen)
 	}
@@ -365,7 +365,7 @@ func TestLeaderOpenBoardsClosesANonCurrentBoard(t *testing.T) {
 	dir := t.TempDir()
 	first := boardFixture(t, dir, "First.md", "- [ ] First task\n")
 	second := boardFixture(t, dir, "Second.md", "- [ ] Second task\n")
-	m := newTestModel(t, Options{Paths: []string{first}})
+	m := newLegacyTestModel(t, Options{Paths: []string{first}})
 	if err := m.openBoard(second, true); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +396,7 @@ func TestObsidianAppURLEscapesTheVaultNameAndKeepsNoteSeparators(t *testing.T) {
 		t.Fatal(err)
 	}
 	note := writeNote(t, root, filepath.Join("Notes", "Alpha card.md"), "# Alpha\n")
-	m := newTestModel(t, Options{Paths: []string{note, root}, ObsidianAvailable: func() bool { return true }})
+	m := newLegacyTestModel(t, Options{Paths: []string{note, root}, ObsidianAvailable: func() bool { return true }})
 	got, ok := m.obsidianAppURL(note)
 	if !ok {
 		t.Fatal("a vault note did not resolve an Obsidian URL")
@@ -430,7 +430,7 @@ func TestLeaderOpenBoardsSwitchesClosesAndGoesBack(t *testing.T) {
 	dir := t.TempDir()
 	first := boardFixture(t, dir, "First.md", "- [ ] First task\n")
 	second := boardFixture(t, dir, "Second.md", "- [ ] Second task\n")
-	m := newTestModel(t, Options{Paths: []string{first}})
+	m := newLegacyTestModel(t, Options{Paths: []string{first}})
 	if err := m.openBoard(second, true); err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +490,7 @@ func TestLeaderBoardTargetsTreatsUnmarkedHeadingsAsOrdinaryMarkdown(t *testing.T
 	dir := t.TempDir()
 	child := boardFixture(t, dir, "Child.md", "- [ ] Child task\n")
 	note := writeNote(t, dir, "Source.md", "# Source\n## Ordinary heading\n[[Child]]\n")
-	m := newTestModel(t, Options{Paths: []string{dir, note}})
+	m := newLegacyTestModel(t, Options{Paths: []string{dir, note}})
 	targets := m.leaderBoardTargets()
 	if len(targets) != 1 || canonical(t, targets[0].path) != canonical(t, child) {
 		t.Fatalf("targets = %+v, want linked marked board only", targets)

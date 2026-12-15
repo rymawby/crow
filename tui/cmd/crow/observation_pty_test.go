@@ -105,8 +105,8 @@ func TestObservationRefreshesARealPTYWithoutReloadKey(t *testing.T) {
 		return false
 	}
 
-	if !waitFor("Alpha", 10*time.Second) {
-		t.Fatalf("the PTY never rendered the fixture note: %q", screen())
+	if !waitFor("Crow · Inbox · Active", 10*time.Second) {
+		t.Fatalf("the PTY never rendered the Inbox root screen: %q", screen())
 	}
 
 	// This is a separate process from the PTY child and uses the same durable
@@ -117,29 +117,31 @@ func TestObservationRefreshesARealPTYWithoutReloadKey(t *testing.T) {
 	if !waitFor("new capture", 8*time.Second) {
 		t.Fatalf("the live capture did not appear without r: %q", screen())
 	}
-	if _, err := terminal.Write([]byte("i")); err != nil {
-		t.Fatal(err)
-	}
 	if !waitFor("Live capture", 5*time.Second) {
 		t.Fatalf("the Inbox row was not rendered: %q", screen())
 	}
 
-	if _, err := terminal.Write([]byte("\x1b")); err != nil {
-		t.Fatal(err)
+	// Notes stay reachable through ordinary palette discovery and detail.
+	_, _ = terminal.Write([]byte("\x10")) // Ctrl+P
+	if !waitFor("Command palette", 3*time.Second) {
+		t.Fatalf("the palette did not open: %q", screen())
 	}
-	if !waitFor("All work", 3*time.Second) {
-		t.Fatalf("the PTY did not return to the workspace: %q", screen())
+	_, _ = terminal.Write([]byte("Alpha"))
+	if !waitFor("Alpha ·", 3*time.Second) {
+		t.Fatalf("the member note was not discoverable: %q", screen())
+	}
+	_, _ = terminal.Write([]byte("\r"))
+	if !waitFor("Original body", 5*time.Second) {
+		t.Fatalf("the note detail did not open: %q", screen())
 	}
 	if err := os.WriteFile(note, []byte("# Alpha edited\n\nExternal body\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if !waitFor("Alpha edited", 8*time.Second) {
-		t.Fatalf("the external note edit did not refresh without r: %q", screen())
+		t.Fatalf("the external note edit did not refresh the open detail without r: %q", screen())
 	}
 
-	_, _ = terminal.Write([]byte("q"))
-	time.Sleep(100 * time.Millisecond)
-	_, _ = terminal.Write([]byte("q"))
+	_, _ = terminal.Write([]byte{0x03})
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
 	select {

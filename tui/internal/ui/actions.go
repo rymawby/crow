@@ -362,7 +362,7 @@ func (m *Model) contextActions() []actionItem {
 			actionItem{ID: "reveal", Title: "Reveal source", Detail: "Show the owning board file", Enabled: true},
 			actionItem{ID: "remove-card", Title: "Remove card…", Detail: "Linked notes are kept", Enabled: item != nil && m.boardLock() == nil},
 			actionItem{ID: "refresh", Title: "Reload board from disk", Enabled: true},
-			actionItem{ID: "back", Title: "Back to workspace", Enabled: true},
+			actionItem{ID: "back", Title: m.boardBackTitle(), Enabled: true},
 			actionItem{ID: "help", Title: "Keyboard help", Enabled: true},
 		)
 	} else {
@@ -576,7 +576,7 @@ func (m *Model) runAction(id string) tea.Cmd {
 		}
 	case "back":
 		if m.screen == ScreenBoard {
-			m.backToWorkspace()
+			m.returnFromBoard()
 		}
 	case "help":
 		m.mode = ModeHelp
@@ -874,20 +874,25 @@ func (m *Model) helpLines() []string {
 		"  space u b            review stale board-column automation bindings",
 		"  space u r            inspect rules and edit rules/script sources",
 		"  m                    full contextual action list",
-		"  n                    new card / backing note",
+		"  n                    new card / backing note (standalone boards)",
 		"  i                    Inbox: active, filed and incomplete captures",
 		"  ctrl+l               Linkage history; import or open references",
-		"  a                    add a Markdown file",
-		"  o                    open an Obsidian board",
-		"  /                    filter the current board or workspace",
+		"  a                    add a Markdown file (file is discoverable in Ctrl+P)",
+		"  o                    Inbox: open the selected Linkage reference",
+		"  /                    filter the focused standalone board",
 		"  r                    reload from disk",
-		"  v                    cycle views, including saved filters",
-		"  ctrl+p or P          command palette (create board, add/jump column, save view)",
+		"  ctrl+p or P          command palette: open boards, discover notes, rules",
+		"",
+		"Notes and boards",
+		"  • Crow starts in Inbox; the fixed aggregate workflow board is retired from normal navigation.",
+		"  • Ctrl+P discovers member/vault notes and marked standalone boards; Enter opens detail or a board.",
+		"  • Space o on a board switches, closes and retraces open boards; Esc or b returns to Inbox.",
+		"  • Standalone board columns use the actual terminal width; arrows follow focus horizontally.",
 		"",
 		"Editing and safety",
 		"  • edits go to an isolated draft; exiting the editor attempts a guarded save",
 		"  • an external change keeps the draft and never overwrites the disk file",
-		"  • workspace moves change placement only; board moves rewrite only that board",
+		"  • board moves rewrite only that board; legacy workspace placement records stay compatible",
 		"  • locked cards are readable but cannot be edited or moved",
 		"  • CROW_LOCK_FIXTURE provides development-only advisory locks",
 		"",

@@ -75,7 +75,7 @@ func TestWorkspaceDefaultProviderSelectsTheNextSession(t *testing.T) {
 		AgentExecutable:   func(string) bool { return true },
 		AgentIsolationEnv: testAgentIsolationEnv(),
 	}
-	newTestModelAt(t, workspacePath, Options{
+	newLegacyTestModelAt(t, workspacePath, Options{
 		Paths:             []string{note},
 		AgentStarter:      starter,
 		AgentExecutable:   func(string) bool { return true },
@@ -83,7 +83,7 @@ func TestWorkspaceDefaultProviderSelectsTheNextSession(t *testing.T) {
 	})
 	setWorkspaceProviderSettings(t, workspacePath, "opencode")
 
-	m := newTestModelAt(t, workspacePath, options)
+	m := newLegacyTestModelAt(t, workspacePath, options)
 	openAgentKey(t, m)
 	if starter.StartCount() != 1 {
 		t.Fatalf("provider starts = %d, want one", starter.StartCount())
@@ -98,7 +98,7 @@ func TestUnavailableDefaultProviderRequiresExplicitSelection(t *testing.T) {
 	note := writeNote(t, dir, "Alpha.md", "# Alpha\n")
 	workspacePath := filepath.Join(dir, "workspace.json")
 	starter := &fakeAgentStarter{}
-	newTestModelAt(t, workspacePath, Options{
+	newLegacyTestModelAt(t, workspacePath, Options{
 		Paths:             []string{note},
 		AgentStarter:      starter,
 		AgentExecutable:   func(string) bool { return true },
@@ -106,7 +106,7 @@ func TestUnavailableDefaultProviderRequiresExplicitSelection(t *testing.T) {
 	})
 	setWorkspaceProviderSettings(t, workspacePath, "claude")
 
-	m := newTestModelAt(t, workspacePath, Options{
+	m := newLegacyTestModelAt(t, workspacePath, Options{
 		AgentStarter:      starter,
 		AgentExecutable:   providerExecutables{"codex": true, "opencode": true}.exists,
 		AgentIsolationEnv: testAgentIsolationEnv(),
@@ -236,7 +236,7 @@ func TestUnavailableHistoricalProviderKeepsItsRowAndIsNotSubstituted(t *testing.
 	dir := t.TempDir()
 	note := writeNote(t, dir, "Alpha.md", "# Alpha\n")
 	starter := &fakeAgentStarter{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths:             []string{note},
 		AgentStarter:      starter,
 		AgentExecutable:   providerExecutables{"codex": true, "opencode": true}.exists,
@@ -316,7 +316,7 @@ func TestDefaultProviderPaletteCommandPersistsWithoutLaunching(t *testing.T) {
 	if starter.StartCount() != 0 {
 		t.Fatal("choosing the default provider launched it")
 	}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{
 		AgentExecutable:   func(string) bool { return true },
 		AgentIsolationEnv: testAgentIsolationEnv(),
 	})
@@ -326,7 +326,7 @@ func TestDefaultProviderPaletteCommandPersistsWithoutLaunching(t *testing.T) {
 }
 
 func TestFailedDefaultProviderSaveKeepsExistingPreference(t *testing.T) {
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	previous := m.agentDefaultProvider
 	previousStored := m.ws.AgentDefaultProvider
 	m.workspacePath = t.TempDir()

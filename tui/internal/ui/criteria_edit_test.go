@@ -27,7 +27,7 @@ func TestEditSavedFilterSeedsEveryCriterionAndKeepsStableIdentity(t *testing.T) 
 	alpha := writeNote(t, dir, "alpha.md", "---\nproject: Studio\nsource: obsidian\nstatus: work\ntags: [keep]\n---\n# Alpha\nlaunch plan\n")
 	beta := writeNote(t, dir, "beta.md", "---\nproject: Studio\nsource: obsidian\nstatus: work\ntags: [keep]\n---\n# Beta\nlaunch plan\n")
 	gamma := writeNote(t, dir, "gamma.md", "---\nproject: Other\nsource: markdown\nstatus: backlog\ntags: [misc]\n---\n# Gamma\nother\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, beta, gamma}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta, gamma}})
 	locked := false
 	available := true
 	original := mustAddFilter(t, m, filters.Filter{
@@ -135,7 +135,7 @@ func TestEditSavedFilterSeedsEveryCriterionAndKeepsStableIdentity(t *testing.T) 
 	if focus := m.focusedCard(); focus == nil || focus.Projection.Title != "Beta" {
 		t.Fatalf("focus = %#v, want Beta preserved by identity", focus)
 	}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{})
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{})
 	if len(reloaded.ws.Filters) != 1 || reloaded.ws.Filters[0].ID != original.ID ||
 		reloaded.ws.Filters[0].Name != "Studio launch edited" {
 		t.Fatalf("persisted filters = %#v", reloaded.ws.Filters)
@@ -147,7 +147,7 @@ func TestEditSavedFilterPreservesSelectionIdentityWhenEarlierCardsAppear(t *test
 	alpha := writeNote(t, dir, "alpha.md", "---\nstatus: work\ntags: [misc]\n---\n# Alpha\n")
 	beta := writeNote(t, dir, "beta.md", "---\nstatus: work\ntags: [keep]\n---\n# Beta\n")
 	gamma := writeNote(t, dir, "gamma.md", "---\nstatus: work\ntags: [keep]\n---\n# Gamma\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, beta, gamma}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta, gamma}})
 	original := mustAddFilter(t, m, filters.Filter{Name: "Keep", Tags: []string{"keep"}})
 	m.dispatchPalette("filter:" + original.ID)
 	for col, workflow := range m.visibleWorkflows() {
@@ -188,7 +188,7 @@ func TestEditInactiveSavedFilterLeavesTheActiveViewAndSelectionAlone(t *testing.
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "---\nstatus: work\n---\n# Alpha\n")
 	beta := writeNote(t, dir, "beta.md", "---\nstatus: work\n---\n# Beta\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, beta}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta}})
 	active := mustAddFilter(t, m, filters.Filter{Name: "Active", Text: "alpha"})
 	inactive := mustAddFilter(t, m, filters.Filter{Name: "Inactive", Text: "beta"})
 	m.dispatchPalette("filter:" + active.ID)
@@ -217,7 +217,7 @@ func TestEditInactiveSavedFilterLeavesTheActiveViewAndSelectionAlone(t *testing.
 func TestEditSavedFilterCancelAndValidationLeaveDefinitionUnchanged(t *testing.T) {
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "# Alpha\nlaunch\n")
-	m := newTestModel(t, Options{Paths: []string{alpha}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha}})
 	original := mustAddFilter(t, m, filters.Filter{Name: "Original", Text: "alpha", Statuses: []markdown.Workflow{markdown.Work}})
 	m.dispatchPalette("filter:" + original.ID)
 	selection := m.selection
@@ -267,7 +267,7 @@ func TestEditSavedFilterMovesFocusWhenTheSelectedCardNoLongerMatches(t *testing.
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "---\nstatus: work\ntags: [misc]\n---\n# Alpha\n")
 	beta := writeNote(t, dir, "beta.md", "---\nstatus: work\ntags: [keep]\n---\n# Beta\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, beta}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta}})
 	original := mustAddFilter(t, m, filters.Filter{Name: "Keep", Tags: []string{"keep"}})
 	m.dispatchPalette("filter:" + original.ID)
 	if focus := m.focusedCard(); focus == nil || focus.Projection.Title != "Beta" {
@@ -294,7 +294,7 @@ func TestEditSavedFilterMovesToAnotherColumnWhenTheSelectedColumnBecomesEmpty(t 
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "---\nstatus: backlog\n---\n# Alpha\n")
 	beta := writeNote(t, dir, "beta.md", "---\nstatus: work\n---\n# Beta\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, beta}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta}})
 	original := mustAddFilter(t, m, filters.Filter{Name: "All", ParentView: "All work"})
 	m.dispatchPalette("filter:" + original.ID)
 	for col, workflow := range m.visibleWorkflows() {
@@ -322,7 +322,7 @@ func TestEditSavedFilterMovesToAnotherColumnWhenTheSelectedColumnBecomesEmpty(t 
 func TestEditStandaloneViewClearsAHiddenBoardSelection(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n- [ ] Beta\n## Done\n- [ ] Gamma\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	view := m.ws.AddStandaloneView(workspaceView(boardPath, "Beta view", "beta"))
 	if !m.saveWorkspace() {
 		t.Fatal("saving the workspace failed")
@@ -350,7 +350,7 @@ func TestEditStandaloneViewClearsAHiddenBoardSelection(t *testing.T) {
 func TestEditStandaloneViewSeedsAndUpdatesTheAppliedBoardWithoutWritingIt(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n- [ ] Beta\n## Done\n- [ ] Gamma\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	view := m.ws.AddStandaloneView(workspaceView(boardPath, "Beta view", "beta"))
 	if !m.saveWorkspace() {
 		t.Fatal("saving the workspace failed")
@@ -392,7 +392,7 @@ func TestEditStandaloneViewSeedsAndUpdatesTheAppliedBoardWithoutWritingIt(t *tes
 	if readFile(t, boardPath) != before {
 		t.Fatal("editing a standalone view wrote to the board file")
 	}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{})
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{})
 	stored, ok = reloaded.ws.StandaloneView(view.ID)
 	if !ok || stored.Name != "Renamed view" || stored.Text != "a" {
 		t.Fatalf("persisted standalone view = %#v", stored)
@@ -402,7 +402,7 @@ func TestEditStandaloneViewSeedsAndUpdatesTheAppliedBoardWithoutWritingIt(t *tes
 func TestEditStandaloneViewLeavesAnUnappliedLiveFilterAlone(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n- [ ] Beta\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	view := m.ws.AddStandaloneView(workspaceView(boardPath, "Beta view", "beta"))
 	if !m.saveWorkspace() {
 		t.Fatal("saving the workspace failed")
@@ -425,7 +425,7 @@ func TestEditStandaloneViewLeavesAnUnappliedLiveFilterAlone(t *testing.T) {
 func TestEditStandaloneViewCancelAndValidationPreserveTheDefinition(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	view := m.ws.AddStandaloneView(workspaceView(boardPath, "Alpha view", "alpha"))
 	if !m.saveWorkspace() {
 		t.Fatal("saving the workspace failed")
@@ -470,7 +470,11 @@ func TestEditStandaloneViewCancelAndValidationPreserveTheDefinition(t *testing.T
 func TestPaletteOffersEditActionsForSavedFiltersAndStandaloneViews(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
+	// This domain test exercises legacy aggregate saved-filter palette rows;
+	// force the retained internal workspace surface rather than a public board.
+	m.screen = ScreenWorkspace
+	m.board = nil
 	filter := mustAddFilter(t, m, filters.Filter{Name: "Duplicate", Text: "alpha", ParentView: "All work"})
 	mustAddFilter(t, m, filters.Filter{Name: "Duplicate", Text: "beta", ParentView: "Work"})
 	view := m.ws.AddStandaloneView(workspaceView(boardPath, "Duplicate", "alpha"))
@@ -502,7 +506,7 @@ func TestPaletteOffersEditActionsForSavedFiltersAndStandaloneViews(t *testing.T)
 func TestEditingAnotherStandaloneViewWithTheSameTextKeepsTheAppliedView(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n- [ ] Beta\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	active := m.ws.AddStandaloneView(workspaceView(boardPath, "Active", "alpha"))
 	inactive := m.ws.AddStandaloneView(workspaceView(boardPath, "Inactive", "alpha"))
 	m.dispatchPalette("sview:" + active.ID)
@@ -515,7 +519,7 @@ func TestEditingAnotherStandaloneViewWithTheSameTextKeepsTheAppliedView(t *testi
 }
 
 func TestFailedFilterEditDoesNotChangeTheLiveDefinition(t *testing.T) {
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	original := mustAddFilter(t, m, filters.Filter{Name: "Original", Text: "alpha"})
 	m.workspacePath = t.TempDir()
 	m.filterDraft = &filterDraft{id: original.ID, name: "Changed", text: "beta"}

@@ -38,7 +38,7 @@ func chooserBoard(t *testing.T, dir string) string {
 func TestAllHiddenBoardTextCreateChoosesDuplicateColumnFromKeyboard(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := chooserBoard(t, dir)
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	applyHiddenFilter(t, m, "zzz")
 
 	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
@@ -78,7 +78,7 @@ func TestAllHiddenBoardMarkdownCreateViaPaletteKeepsDuplicateIdentity(t *testing
 		t.Fatal(err)
 	}
 	boardPath := writeNote(t, vault, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n## Archive\n- [ ] Old\n## Archive\n- [ ] Later\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	applyHiddenFilter(t, m, "zzz")
 
 	press(m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
@@ -112,7 +112,7 @@ func TestAllHiddenColumnChooserCancelWritesNothing(t *testing.T) {
 	}
 	boardPath := writeNote(t, vault, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n## Done\n- [ ] Beta\n")
 	before := readFile(t, boardPath)
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	applyHiddenFilter(t, m, "zzz")
 
 	press(m, tea.KeyPressMsg{Code: 'n', Text: "n"})
@@ -147,7 +147,7 @@ func TestZeroColumnMarkdownCreateContinuesAfterAddColumn(t *testing.T) {
 		t.Fatal(err)
 	}
 	boardPath := writeNote(t, vault, "Empty.md", markdown.NewBoardTemplate)
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 
 	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	typeText(m, "nm")
@@ -168,7 +168,7 @@ func TestZeroColumnAddColumnCancelCancelsCreation(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Empty.md", markdown.NewBoardTemplate)
 	before := readFile(t, boardPath)
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	press(m, tea.KeyPressMsg{Code: 'n', Text: "n"})
 	expectPromptKind(t, m, "add-column")
 	press(m, tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -183,7 +183,7 @@ func TestZeroColumnAddColumnCancelCancelsCreation(t *testing.T) {
 func TestExplicitEmptyActiveColumnSkipsTheAllHiddenChooser(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Empty\n## Full\n- [ ] Alpha\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	press(m, tea.KeyPressMsg{Code: tea.KeyLeft})
 	if m.board.selection.Col != 0 {
 		t.Fatalf("selection = %d, want the empty first column", m.board.selection.Col)
@@ -201,7 +201,7 @@ func TestExplicitEmptyActiveColumnSkipsTheAllHiddenChooser(t *testing.T) {
 func TestAllHiddenChooserRebuildsAfterBoardRevisionChanges(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n## Done\n- [ ] Beta\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	applyHiddenFilter(t, m, "zzz")
 	press(m, tea.KeyPressMsg{Code: 'n', Text: "n"})
 	expectPromptKind(t, m, "choose-column")
@@ -235,7 +235,7 @@ func TestAllHiddenChooserRebuildsAfterBoardRevisionChanges(t *testing.T) {
 func TestBoardCreateKeepsDraftWhenBoardChangesWhileComposerIsOpen(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Alpha\n- [ ] One\n## Beta\n- [ ] Two\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	press(m, tea.KeyPressMsg{Code: tea.KeyRight})
 	if m.board.selection.Col != 1 {
 		t.Fatalf("selection = %d, want Beta", m.board.selection.Col)
@@ -267,7 +267,7 @@ func TestBoardCreateKeepsDraftWhenBoardChangesWhileComposerIsOpen(t *testing.T) 
 func TestPartialNoteRetryAsksWhenOriginalColumnDisappears(t *testing.T) {
 	dir := t.TempDir()
 	board := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Remaining\n- [ ] Existing\n")
-	m := newTestModel(t, Options{Paths: []string{board}})
+	m := newLegacyTestModel(t, Options{Paths: []string{board}})
 	m.creation = &creationRequest{kind: "board-markdown", boardPath: m.board.path, columnTitle: "Removed", noteName: "Saved", notePath: writeNote(t, dir, "Saved.md", "")}
 	before := readFile(t, board)
 	if err := m.finishBoardMarkdownRetry(); err != errKeepPrompt {

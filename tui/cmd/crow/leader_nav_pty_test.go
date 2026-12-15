@@ -45,7 +45,7 @@ func TestLeaderNavigationInARealPTY(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := filepath.Join(vault, "Parent.md")
-	if err := os.WriteFile(parent, []byte("# Parent\n\nSee [[Child A]] and [[Child B]].\n"), 0o600); err != nil {
+	if err := os.WriteFile(parent, []byte("---\nkanban-plugin: board\n---\n## To do\n- [ ] Pick [[Child A]] or [[Child B]]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	obsidian := filepath.Join(dir, "Obsidian.app")
@@ -55,6 +55,8 @@ func TestLeaderNavigationInARealPTY(t *testing.T) {
 	ws := workspace.New()
 	ws.AddFile("parent-1", parent, "")
 	ws.AddVault("vault-1", vault)
+	ws.RecordOpenBoard(parent, "Parent")
+	ws.CurrentBoardPath = parent
 	workspacePath := filepath.Join(dir, "workspace.json")
 	if err := ws.Save(workspacePath); err != nil {
 		t.Fatal(err)
@@ -140,8 +142,11 @@ func TestLeaderNavigationInARealPTY(t *testing.T) {
 		}
 	}
 
-	if !waitFor("Parent", 10*time.Second) {
-		t.Fatalf("the PTY never rendered the fixture note: %q", screen())
+	if !waitFor("Crow · Board · Parent", 10*time.Second) {
+		t.Fatalf("the PTY never rendered the marked parent board: %q", screen())
+	}
+	if !waitFor("Pick [[Child A]]", 5*time.Second) {
+		t.Fatalf("the parent board task did not render: %q", screen())
 	}
 	send(" ")
 	if !waitFor("Open as Kanban board", 3*time.Second) {
@@ -169,13 +174,14 @@ func TestLeaderNavigationInARealPTY(t *testing.T) {
 		t.Fatalf("Open boards rows did not appear: %q", screen())
 	}
 	send("b")
-	if !waitFor("Went back to the previous destination", 5*time.Second) || !strings.Contains(screen(), "▶ Parent") {
-		t.Fatalf("Go back did not restore the workspace note: %q", screen())
+	if !waitFor("Went back to the previous destination", 5*time.Second) ||
+		!strings.Contains(screen(), "▶ [ ] Pick [[Child A]]") {
+		t.Fatalf("Go back did not restore the parent board task: %q", screen())
 	}
 
 	send(" ")
 	if !waitFor("Open as Kanban board", 3*time.Second) {
-		t.Fatalf("the leader did not reopen on the workspace: %q", screen())
+		t.Fatalf("the leader did not reopen on the parent board: %q", screen())
 	}
 	send("a")
 	if !waitFor("Open in default editor", 3*time.Second) {

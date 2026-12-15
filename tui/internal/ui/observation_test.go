@@ -81,7 +81,7 @@ func TestExternalCaptureAppearsWithoutPressingReload(t *testing.T) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	if err := m.setCaptureFolder(folder); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestExternalNoteEditRefreshesAProjectionAndKeepsRetainedDraftAndFocus(t *te
 	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
 	draftPath := writeNote(t, dir, "draft-retained.md", "# Beta draft\n")
 	now := time.Unix(200, 0)
-	m := newTestModel(t, Options{Paths: []string{alpha, beta}, Now: func() time.Time { return now }, ObservationDebounce: time.Second})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta}, Now: func() time.Time { return now }, ObservationDebounce: time.Second})
 	m.ws.AddDraft(workspace.Draft{
 		ID: "draft-1", TargetPath: beta, DraftPath: draftPath, TargetKind: "note",
 		TargetText: "# Beta draft\n", CreatedAt: time.Unix(1, 0).Format(time.RFC3339),
@@ -175,7 +175,7 @@ func TestExternalBoardEditRefreshesTheOpenBoardAndDispatchesOnce(t *testing.T) {
 	t.Setenv("CROW_AUTOMATION_FOLDER", folder)
 	now := time.Unix(100, 0)
 	scripts := &observationScripts{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths: []string{boardPath}, Now: func() time.Time { return now },
 		AutomationScripts: scripts, ObservationDebounce: time.Second,
 	})
@@ -226,7 +226,7 @@ func TestOwnBoardMoveIsNotReportedAsAnExternalChange(t *testing.T) {
 	}
 	t.Setenv("CROW_AUTOMATION_FOLDER", folder)
 	scripts := &observationScripts{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths: []string{boardPath}, AutomationScripts: scripts,
 		Now: func() time.Time { return time.Unix(500, 0) }, ObservationDebounce: time.Millisecond,
 	})
@@ -264,7 +264,7 @@ func TestAmbiguousExternalBoardEditIsReportedWithoutDispatch(t *testing.T) {
 	t.Setenv("CROW_AUTOMATION_FOLDER", folder)
 	now := time.Unix(900, 0)
 	scripts := &observationScripts{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths: []string{boardPath}, Now: func() time.Time { return now },
 		AutomationScripts: scripts, ObservationDebounce: time.Second,
 	})
@@ -289,7 +289,7 @@ func TestAmbiguousExternalBoardEditIsReportedWithoutDispatch(t *testing.T) {
 func TestT3StatusPollIsAppliedWithoutBlockingAndPreservesTheScreen(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "Note.md", "# Note\n")
-	m := newTestModel(t, Options{Paths: []string{note}})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}})
 	manual := true
 	m.ws.Automation.AppendRuns(automation.Run{
 		ID: "manual-1", RuleID: automation.ManualRuleID, RuleName: automation.ManualRuleName,
@@ -358,7 +358,7 @@ func TestManualReloadDoesNotEraseAFollowingObservedBoardDispatch(t *testing.T) {
 	t.Setenv("CROW_AUTOMATION_FOLDER", folder)
 	now := time.Unix(600, 0)
 	scripts := &observationScripts{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths: []string{boardPath}, Now: func() time.Time { return now },
 		AutomationScripts: scripts, ObservationDebounce: time.Second,
 	})
@@ -397,7 +397,7 @@ func TestAgentOwnedRevisionIsNotReportedAsExternal(t *testing.T) {
 	t.Setenv("CROW_AUTOMATION_FOLDER", folder)
 	now := time.Unix(700, 0)
 	scripts := &observationScripts{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths: []string{note}, Now: func() time.Time { return now },
 		AutomationScripts: scripts, ObservationDebounce: time.Second,
 	})
@@ -423,7 +423,7 @@ func TestExternalBoardRefreshKeepsTheSameDuplicateColumnSelection(t *testing.T) 
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Done\n- [ ] Same\n## Done\n- [ ] Same\n")
 	now := time.Unix(800, 0)
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths: []string{boardPath}, Now: func() time.Time { return now }, ObservationDebounce: time.Second,
 	})
 	if m.board == nil {
@@ -454,7 +454,7 @@ func TestExternalBoardEditRefreshesAnOpenBoardWhileReviewingInbox(t *testing.T) 
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n")
 	now := time.Unix(850, 0)
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths: []string{boardPath}, Now: func() time.Time { return now }, ObservationDebounce: time.Second,
 	})
 	press(m, tea.KeyPressMsg{Code: 'i', Text: "i"})

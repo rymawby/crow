@@ -50,7 +50,7 @@ func TestLinkageSearchFiltersAndCopyPreservesUUID(t *testing.T) {
 	report := writeNote(t, dir, "Quarterly report.pdf", "pdf")
 	other := writeNote(t, dir, "notes.md", "# notes")
 	clipboard := &fakeClipboard{}
-	m := newTestModel(t, Options{Clipboard: clipboard})
+	m := newLegacyTestModel(t, Options{Clipboard: clipboard})
 	m.ws.LinkageEntries = []linkage.Entry{
 		linkageTestEntry(t, "53BAE4F1-3F1A-446A-85B3-865CB83DA928", linkage.Reference{PluginID: "finder", Payload: map[string]string{"path": report}}),
 		linkageTestEntry(t, "B3B2C1D0-0000-0000-0000-000000000001", linkage.Reference{PluginID: "finder", Payload: map[string]string{"path": other}}),
@@ -88,7 +88,7 @@ func TestLinkageChooserDisablesFinderOnlyActionsAndCopiesMarkdown(t *testing.T) 
 	dir := t.TempDir()
 	file := writeNote(t, dir, "Report [final].pdf", "pdf")
 	clipboard := &fakeClipboard{}
-	m := newTestModel(t, Options{Clipboard: clipboard})
+	m := newLegacyTestModel(t, Options{Clipboard: clipboard})
 	m.ws.LinkageEntries = []linkage.Entry{
 		linkageTestEntry(t, "53BAE4F1-3F1A-446A-85B3-865CB83DA928", linkage.Reference{PluginID: "finder", Payload: map[string]string{"path": file}}),
 		linkageTestEntry(t, "B3B2C1D0-0000-0000-0000-000000000001", linkage.Reference{PluginID: "url", Payload: map[string]string{"url": "https://example.test", "title": "Example"}}),
@@ -122,7 +122,7 @@ func TestLinkageChooserDisablesFinderOnlyActionsAndCopiesMarkdown(t *testing.T) 
 
 func TestLinkageLoopUsesClipboardAndUnionsBothEntries(t *testing.T) {
 	clipboard := &fakeClipboard{text: "see [other](linkage://open?id=B3B2C1D0-0000-0000-0000-000000000001)"}
-	m := newTestModel(t, Options{Clipboard: clipboard})
+	m := newLegacyTestModel(t, Options{Clipboard: clipboard})
 	m.ws.LinkageEntries = []linkage.Entry{
 		linkageTestEntry(t, "53BAE4F1-3F1A-446A-85B3-865CB83DA928", linkage.Reference{PluginID: "url", Payload: map[string]string{"url": "https://a.test"}}),
 		linkageTestEntry(t, "B3B2C1D0-0000-0000-0000-000000000001", linkage.Reference{PluginID: "url", Payload: map[string]string{"url": "https://b.test"}}),
@@ -140,7 +140,7 @@ func TestLinkageLoopUsesClipboardAndUnionsBothEntries(t *testing.T) {
 
 func TestLinkageSendToInboxIsAStableCapture(t *testing.T) {
 	clipboard := &fakeClipboard{}
-	m := newTestModel(t, Options{Clipboard: clipboard, StagingRoot: t.TempDir()})
+	m := newLegacyTestModel(t, Options{Clipboard: clipboard, StagingRoot: t.TempDir()})
 	m.ws.LinkageEntries = []linkage.Entry{
 		linkageTestEntry(t, "53BAE4F1-3F1A-446A-85B3-865CB83DA928", linkage.Reference{PluginID: "url", Payload: map[string]string{"url": "https://example.test/a", "title": "Example Article"}}),
 	}
@@ -167,7 +167,7 @@ func TestLinkageSendToInboxIsAStableCapture(t *testing.T) {
 func TestLinkageRelinkKeepsUUIDAndClearsStaleBookmark(t *testing.T) {
 	dir := t.TempDir()
 	current := writeNote(t, dir, "current.md", "# current")
-	m := newTestModel(t, Options{Clipboard: &fakeClipboard{}})
+	m := newLegacyTestModel(t, Options{Clipboard: &fakeClipboard{}})
 	m.ws.LinkageEntries = []linkage.Entry{
 		linkageTestEntry(t, "53BAE4F1-3F1A-446A-85B3-865CB83DA928", linkage.Reference{PluginID: "finder", Payload: map[string]string{
 			"path":     filepath.Join(dir, "gone.md"),
@@ -206,7 +206,7 @@ func TestLinkageOpenUsesBookmarkResolverAndReportsMissingReasons(t *testing.T) {
 	moved := writeNote(t, dir, "moved.pdf", "pdf")
 	opener := &uiFakeOpener{}
 	resolver := &fakeBookmarkResolver{path: moved}
-	m := newTestModel(t, Options{Opener: opener, Bookmarks: resolver, Clipboard: &fakeClipboard{}})
+	m := newLegacyTestModel(t, Options{Opener: opener, Bookmarks: resolver, Clipboard: &fakeClipboard{}})
 	m.ws.LinkageEntries = []linkage.Entry{
 		linkageTestEntry(t, "53BAE4F1-3F1A-446A-85B3-865CB83DA928", linkage.Reference{PluginID: "finder", Payload: map[string]string{
 			"path":     filepath.Join(dir, "old.pdf"),
@@ -222,7 +222,7 @@ func TestLinkageOpenUsesBookmarkResolverAndReportsMissingReasons(t *testing.T) {
 		t.Errorf("resolver calls = %v", resolver.seen)
 	}
 
-	missing := newTestModel(t, Options{Opener: &uiFakeOpener{}, Clipboard: &fakeClipboard{}})
+	missing := newLegacyTestModel(t, Options{Opener: &uiFakeOpener{}, Clipboard: &fakeClipboard{}})
 	missing.ws.LinkageEntries = []linkage.Entry{
 		linkageTestEntry(t, "B3B2C1D0-0000-0000-0000-000000000002", linkage.Reference{PluginID: "finder", Payload: map[string]string{"path": filepath.Join(dir, "gone.pdf")}}),
 	}
@@ -235,7 +235,7 @@ func TestLinkageOpenUsesBookmarkResolverAndReportsMissingReasons(t *testing.T) {
 
 func TestLinkageCanStartDirectlyAndEscapeClearsSearch(t *testing.T) {
 	t.Setenv("CROW_START_SCREEN", "linkage")
-	m := newTestModel(t, Options{Clipboard: &fakeClipboard{}})
+	m := newLegacyTestModel(t, Options{Clipboard: &fakeClipboard{}})
 	if m.screen != ScreenLinkage {
 		t.Fatalf("start screen = %v, want Linkage", m.screen)
 	}
@@ -255,7 +255,7 @@ func TestLinkageCanStartDirectlyAndEscapeClearsSearch(t *testing.T) {
 }
 
 func TestLinkageHistoryShowsPreservedHotkeyPreferences(t *testing.T) {
-	m := newTestModel(t, Options{Clipboard: &fakeClipboard{}})
+	m := newLegacyTestModel(t, Options{Clipboard: &fakeClipboard{}})
 	launch := true
 	m.ws.LinkageActionHotkey = &linkage.Hotkey{KeyCode: 8, ModifierFlagsRaw: 1<<17 | 1<<20}
 	m.ws.LinkageHistoryHotkey = &linkage.Hotkey{KeyCode: 0x25, ModifierFlagsRaw: 1<<17 | 1<<20}

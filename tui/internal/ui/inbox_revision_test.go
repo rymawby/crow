@@ -11,7 +11,7 @@ import (
 
 func TestInboxFilingRejectsStaleBoardColumnIdentity(t *testing.T) {
 	board := writeNote(t, t.TempDir(), "Board.md", "---\nkanban-plugin: board\n---\n## First\n## Second\n")
-	m := newTestModel(t, Options{Paths: []string{board}})
+	m := newLegacyTestModel(t, Options{Paths: []string{board}})
 	request := capture.Request{Title: "Inbox fixture"}
 	item := m.ws.CommitCapture(request, request.Title, "", nil, nil, time.Unix(1, 0))
 	if err := m.ws.Save(m.workspacePath); err != nil {

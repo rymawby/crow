@@ -59,6 +59,9 @@ func (m *Model) openBoard(path string, record bool) error {
 	} else {
 		_ = m.ws.Save(m.workspacePath)
 	}
+	if m.screen != ScreenBoard {
+		m.boardReturn = m.screen
+	}
 	m.board = &boardState{
 		path:         path,
 		title:        titleFor(path),
@@ -72,7 +75,7 @@ func (m *Model) openBoard(path string, record bool) error {
 	m.board.selection = firstBoardPosition(m.board.board)
 	m.board.colStart = 0
 	m.board.scroll = nil
-	m.setMessage("Opened board "+display.SanitizeLine(filepath.Base(path))+". Esc returns to the workspace.", false)
+	m.setMessage("Opened board "+display.SanitizeLine(filepath.Base(path))+". Esc returns to "+m.boardReturnLabel()+".", false)
 	if authorizedVault {
 		m.setMessage("Opened board "+display.SanitizeLine(filepath.Base(path))+" and connected its enclosing vault.", false)
 		m.refresh()
@@ -100,8 +103,8 @@ func (m *Model) closeOpenBoard(path string) {
 				return
 			}
 		}
-		m.backToWorkspace()
-		m.setMessage("Closed the board. Returned to the workspace; its file was kept.", false)
+		m.returnFromBoard()
+		m.setMessage("Closed the board. Returned to "+m.boardReturnLabel()+"; its file was kept.", false)
 		return
 	}
 	m.setMessage("Closed the board entry. Its file was kept.", false)
@@ -142,17 +145,58 @@ func firstBoardPosition(board markdown.Board) position {
 	return position{}
 }
 
-func (m *Model) backToWorkspace() {
+// boardReturnLabel names the real screen a board returns to when it is closed
+// or left. Normal public boards return to Inbox (or the screen they came from);
+// the aggregate workspace label is retained only for the internal legacy route.
+func (m *Model) boardBackTitle() string {
+	switch m.boardReturn {
+	case ScreenLinkage:
+		return "Back to Linkage"
+	case ScreenWorkspace:
+		return "Back to workspace"
+	default:
+		return "Back to Inbox"
+	}
+}
+
+func (m *Model) boardReturnLabel() string {
+	switch m.boardReturn {
+	case ScreenLinkage:
+		return "Linkage"
+	case ScreenWorkspace:
+		return "the workspace"
+	default:
+		return "Inbox"
+	}
+}
+
+// returnFromBoard leaves the current standalone board without exposing the
+// retired aggregate status board. It returns to the originating real screen.
+func (m *Model) returnFromBoard() {
+	target := m.boardReturn
+	if target == ScreenBoard || target > ScreenLinkage {
+		target = ScreenInbox
+	}
 	m.rememberDestination()
-	m.screen = ScreenWorkspace
 	m.board = nil
 	m.mode = ModeNormal
 	m.detail = nil
 	m.ws.CurrentBoardPath = ""
 	_ = m.ws.Save(m.workspacePath)
-	m.clampSelection()
-	m.adjustColumns()
-	m.setMessage("Workspace board. Opened Obsidian boards are listed in the palette (ctrl+p).", false)
+	switch target {
+	case ScreenWorkspace:
+		m.screen = ScreenWorkspace
+		m.clampSelection()
+		m.adjustColumns()
+		m.setMessage("Workspace board. Opened Obsidian boards are listed in the palette (ctrl+p).", false)
+	case ScreenLinkage:
+		m.screen = ScreenLinkage
+		m.setMessage("Linkage history · Enter opens. 1-5 copy or loop, m opens all actions, s sends to Inbox.", false)
+	default:
+		m.screen = ScreenInbox
+		m.inboxReturn = ScreenInbox
+		m.setMessage("Inbox · active and filed captures. Enter opens, Space leader, m actions, tab switches.", false)
+	}
 }
 
 func (m *Model) rebuildBoard(path string) error {
@@ -238,7 +282,53 @@ func (m *Model) boardLock() *locks.Lock {
 	return locks.Match(m.locks, m.board.path)
 }
 
+const (
+	boardColumnMinWidth = 22
+	boardColumnGap      = 2
+)
+
+// boardColumnWidths computes visible column count and per-lane display widths
+// from the actual terminal width, a readable minimum lane width and 2-cell
+// gaps. It is capped only by the board's own column count, never by the legacy
+// five-workflow lanes, and distributes remainder cells when columns fit.
+func boardColumnWidths(width, total int) (int, []int) {
+	if width <= 0 {
+		width = 100
+	}
+	if total <= 0 {
+		return 0, nil
+	}
+	if width < 1 {
+		width = 1
+	}
+	count := (width + boardColumnGap) / (boardColumnMinWidth + boardColumnGap)
+	if count < 1 {
+		count = 1
+	}
+	if count > total {
+		count = total
+	}
+	available := width - boardColumnGap*(count-1)
+	if available < count {
+		available = count
+	}
+	base := available / count
+	remainder := available % count
+	widths := make([]int, count)
+	for index := range widths {
+		widths[index] = base
+		if index < remainder {
+			widths[index]++
+		}
+	}
+	return count, widths
+}
+
 func (m *Model) visibleColumnCount() int {
+	if m.screen == ScreenBoard && m.board != nil {
+		count, _ := boardColumnWidths(m.width, len(m.board.board.Columns))
+		return count
+	}
 	width := m.width
 	if width <= 0 {
 		width = 100
@@ -256,6 +346,13 @@ func (m *Model) visibleColumnCount() int {
 }
 
 func (m *Model) columnWidth() int {
+	if m.screen == ScreenBoard && m.board != nil {
+		_, widths := boardColumnWidths(m.width, len(m.board.board.Columns))
+		if len(widths) == 0 {
+			return 0
+		}
+		return widths[0]
+	}
 	width := m.width
 	if width <= 0 {
 		width = 100
@@ -303,10 +400,7 @@ func (m *Model) adjustBoardColumns() {
 		m.board.activeColumn = -1
 		return
 	}
-	count := m.visibleColumnCount()
-	if count > len(columns) {
-		count = len(columns)
-	}
+	count, _ := boardColumnWidths(m.width, len(columns))
 	m.board.selection.Col = clamp(m.board.selection.Col, 0, len(columns)-1)
 	m.board.activeColumn = clamp(m.board.activeColumn, -1, len(columns)-1)
 	if m.board.selection.Col < m.board.colStart {

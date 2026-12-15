@@ -142,47 +142,20 @@ func TestSavedFilterAndBoardViewCriteriaEditingInARealPTY(t *testing.T) {
 		}
 	}
 
-	// The saved filter is active at launch and hides Beta.
-	expect("Planning")
-	expect("Alpha")
-	if strings.Contains(screen(), "Beta") {
-		t.Fatalf("the saved filter did not hide Beta at launch: %q", screen())
+	// Public startup is Inbox; the legacy aggregate saved filter is retained
+	// in workspace state but is not a normal runtime view or palette route.
+	expect("Crow · Inbox · Active")
+	if strings.Contains(screen(), "All work") || strings.Contains(screen(), "Planning") {
+		t.Fatalf("startup exposed the retired aggregate board: %q", screen())
 	}
 
-	// Edit the aggregate filter's text in place. Every other criterion is
-	// empty, so the seeded steps advance with Return.
-	send("\x10") // Ctrl+P
-	expect("Command palette")
-	send("edit saved view")
-	expect("Edit saved view: Planning")
-	send("\r")
-	expect("Edit saved view · name")
-	expect("> Planning")
-	send("\r")
-	expect("Edit saved view · text")
-	expect("> alpha")
-	send("\x15") // Ctrl+U clears the seeded text
-	send("beta")
-	send("\r")
-	expect("Edit saved view · projects")
-	send("\r")
-	expect("Edit saved view · sources")
-	send("\r")
-	expect("Edit saved view · tags")
-	send("\r")
-	expect("Edit saved view · statuses")
-	send("\r")
-	expect("Edit saved view · availability")
-	send("\r")
-	expect("Updated saved view Planning.")
-	expect("Beta")
-	if strings.Contains(screen(), "Alpha") {
-		t.Fatalf("the edited filter did not hide Alpha: %q", screen())
-	}
-
-	// Open the recent board and apply the standalone view.
+	// Open the recent standalone board through the palette and apply its
+	// standalone view.
 	send("\x10")
 	expect("Command palette")
+	if strings.Contains(screen(), "view:") {
+		t.Fatalf("palette exposed aggregate view rows: %q", screen())
+	}
 	send("board")
 	expect("Recent ·")
 	send("\r")
@@ -235,8 +208,8 @@ func TestSavedFilterAndBoardViewCriteriaEditingInARealPTY(t *testing.T) {
 		t.Fatalf("filters after edit = %#v", persisted.Filters)
 	}
 	stored := persisted.Filters[0]
-	if stored.ID != filter.ID || stored.Name != "Planning" || stored.Text != "beta" {
-		t.Fatalf("edited filter = %#v, want the same ID with beta text", stored)
+	if stored.ID != filter.ID || stored.Name != "Planning" || stored.Text != "alpha" {
+		t.Fatalf("legacy filter = %#v, want it retained unchanged", stored)
 	}
 	if len(persisted.StandaloneViews) != 1 {
 		t.Fatalf("standalone views after edit = %#v", persisted.StandaloneViews)

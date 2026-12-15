@@ -139,8 +139,11 @@ func TestPaletteDiscoveryAndRecentsCapInARealPTY(t *testing.T) {
 		}
 	}
 
-	if !waitFor("All work", 15*time.Second) {
-		t.Fatalf("the PTY never rendered the workspace: %q", screen())
+	if !waitFor("Crow · Inbox · Active", 15*time.Second) {
+		t.Fatalf("the PTY never rendered the Inbox default screen: %q", screen())
+	}
+	if strings.Contains(screen(), "All work") {
+		t.Fatalf("startup exposed the retired aggregate board: %q", screen())
 	}
 
 	opened := time.Now()

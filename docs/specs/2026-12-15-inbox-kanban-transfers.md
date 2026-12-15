@@ -13,7 +13,7 @@ Inbox is a holding area for captures. From its card wall, choose Copy, select an
 ## Scope and constraints
 
 - Terminal Inbox Active and Filed views each use a responsive card wall without workflow columns. Keep newest-first order, pending capture recovery, detail, origin, Linkage and attachment access.
-- Reuse the terminal leader popup. The aggregate workspace's fixed workflow and persisted placement remain compatibility surfaces for existing views and CLI filing.
+- Reuse the terminal leader popup. The aggregate workspace's fixed workflow and persisted placement remain compatibility surfaces for legacy state, domain tests and CLI filing only; the [Inbox-default and board-layout amendment](2026-12-15-terminal-inbox-default-and-board-layout.md) and [ADR 022](../adr/022-terminal-inbox-default-and-aggregate-board-retirement.md) retire that fixed board from normal terminal startup, keyboard, palette and menu navigation.
 - Transfer destinations come exclusively from the workspace's current/open and recent standalone Kanban boards. Vault discovery belongs to the ordinary Open Board command.
 - Keep original Markdown, selected files, and durable attachments intact. Use existing authorization, revision and lock checks for every destination write.
 

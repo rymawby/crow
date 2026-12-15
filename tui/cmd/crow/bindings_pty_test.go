@@ -74,6 +74,7 @@ func TestColumnBindingRebindInARealPTY(t *testing.T) {
 	ws := workspace.New()
 	ws.AddFile("note-1", note, "")
 	ws.RecordOpenBoard(board, "Board")
+	ws.CurrentBoardPath = board
 	ws.Automation.Acknowledgment = automation.Acknowledge(rulesText, map[string]string{})
 	workspacePath := filepath.Join(dir, "workspace.json")
 	if err := ws.Save(workspacePath); err != nil {
@@ -159,7 +160,8 @@ func TestColumnBindingRebindInARealPTY(t *testing.T) {
 		}
 	}
 
-	expect("Alpha note")
+	expect("Crow · Board · Board")
+	expect("Alpha")
 	send(" ")
 	expect("Automations")
 	send("u")

@@ -68,7 +68,7 @@ func TestUIAgentPTYDraftSurvivesRelaunchWithoutProviderStart(t *testing.T) {
 	if !probe.Enforced {
 		t.Skipf("this host cannot enforce agent process isolation: %s", probe.Reason)
 	}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths:           []string{note},
 		AgentStarter:    agents.PTYStarter{},
 		AgentExecutable: func(string) bool { return true },
@@ -119,7 +119,7 @@ func TestUIAgentPTYDraftSurvivesRelaunchWithoutProviderStart(t *testing.T) {
 	m.stopAllAgentRuntimes()
 
 	relaunchStarter := &fakeAgentStarter{}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{
 		Paths:             []string{note},
 		AgentStarter:      relaunchStarter,
 		AgentExecutable:   func(string) bool { return true },
@@ -164,7 +164,7 @@ func TestUIAgentProviderSwitchUsesOneRealPTYPerTarget(t *testing.T) {
 	if !probe.Enforced {
 		t.Skipf("this host cannot enforce agent process isolation: %s", probe.Reason)
 	}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths:           []string{note},
 		AgentStarter:    agents.PTYStarter{},
 		AgentExecutable: func(string) bool { return true },
@@ -271,7 +271,7 @@ func TestUIAgentPanelRunsARealPTYFixtureAndAppliesAnEdit(t *testing.T) {
 	if !probe.Enforced {
 		t.Skipf("this host cannot enforce agent process isolation: %s", probe.Reason)
 	}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths:           []string{note},
 		AgentStarter:    agents.PTYStarter{},
 		AgentExecutable: func(string) bool { return true },

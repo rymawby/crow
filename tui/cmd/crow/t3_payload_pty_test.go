@@ -33,9 +33,17 @@ func TestT3PayloadSelectionInARealPTY(t *testing.T) {
 		t.Skip("helper process")
 	}
 	dir := t.TempDir()
-	note := filepath.Join(dir, "Fixture.md")
+	vault := filepath.Join(dir, "vault")
+	if err := os.MkdirAll(filepath.Join(vault, ".obsidian"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	note := filepath.Join(vault, "Fixture.md")
 	noteText := "---\ntitle: Fixture\n---\n# Fixture\n\nBody line.\n"
 	if err := os.WriteFile(note, []byte(noteText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	board := filepath.Join(vault, "Board.md")
+	if err := os.WriteFile(board, []byte("---\nkanban-plugin: board\n---\n## To do\n- [ ] [[Fixture]]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	capture := filepath.Join(dir, "captured-prompt.txt")
@@ -60,6 +68,9 @@ esac
 	}
 	ws := workspace.New()
 	ws.AddFile("card-1", note, "")
+	ws.AddVault("vault-1", vault)
+	ws.RecordOpenBoard(board, "Board")
+	ws.CurrentBoardPath = board
 	ws.AgentState.AddJoinPrompt(agents.Target{CardID: "card-1"}, "Spec", "Prompt for {title}.")
 	workspacePath := filepath.Join(dir, "workspace.json")
 	if err := ws.Save(workspacePath); err != nil {
@@ -146,8 +157,8 @@ esac
 		}
 	}
 
-	if !waitFor("Fixture", 10*time.Second) {
-		t.Fatalf("the PTY never rendered the fixture note: %q", screen())
+	if !waitFor("Crow · Board · Board", 10*time.Second) || !waitFor("Fixture", 5*time.Second) {
+		t.Fatalf("the PTY never rendered the board task linked to the fixture note: %q", screen())
 	}
 	send(" ")
 	if !waitFor("Apps", 3*time.Second) {
@@ -316,7 +327,11 @@ esac
 	if err != nil {
 		t.Fatalf("the stub launcher did not receive the link prompt: %v", err)
 	}
-	if got, want := string(captured), agents.FileURL(note); got != want {
+	resolvedNote := note
+	if resolved, resolveErr := filepath.EvalSymlinks(note); resolveErr == nil {
+		resolvedNote = resolved
+	}
+	if got, want := string(captured), agents.FileURL(resolvedNote); got != want {
 		t.Fatalf("captured link prompt = %q, want %q", got, want)
 	}
 

@@ -24,3 +24,4 @@ These records document current decisions and their consequences; they do not est
 - [019 — Explicit provider selection and provider-scoped session history](019-provider-selection-and-session-history.md)
 - [020 — Duplicate-heading automation bindings](020-duplicate-heading-automation-bindings.md)
 - [021 — Open and recent Kanban board destinations for Inbox transfers](021-inbox-kanban-transfer-destinations.md)
+- [022 — Inbox default, aggregate board retirement and standalone board width](022-terminal-inbox-default-and-aggregate-board-retirement.md)

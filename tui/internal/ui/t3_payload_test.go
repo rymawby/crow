@@ -77,7 +77,7 @@ func t3PayloadFixture(t *testing.T, dir string) (*Model, string, *uiOpener, *uiL
 	if err != nil {
 		t.Fatal(err)
 	}
-	return model, note, opener, launcher
+	return enterLegacyTestWorkspace(t, model), note, opener, launcher
 }
 
 func t3MenuIDs(model *Model) []string {
