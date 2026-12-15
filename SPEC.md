@@ -78,7 +78,9 @@ Record a workspace-generated UUID for each imported file. Use resolved file iden
 
 Restore the workspace on relaunch and resolve bookmarks. Missing or inaccessible files remain visible with a readable recovery state and Locate / Retry / Remove from board actions. Removing from the board never deletes the source file. Do not retain full source content as a long-term duplicate without a separate product decision.
 
-### Fixed workflow
+### Fixed workflow for the aggregate workspace
+
+The five columns below classify imported workspace files. The terminal Inbox is a column-free card wall. Its Copy and Move actions choose a real column from a current, open or recent standalone Kanban board, as defined in the [Inbox transfer amendment](docs/specs/2026-12-15-inbox-kanban-transfers.md).
 
 | Column | Meaning |
 | --- | --- |

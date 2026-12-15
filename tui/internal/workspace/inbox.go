@@ -186,6 +186,38 @@ func (w *Workspace) RemoveInboxItem(itemID string) {
 	}
 }
 
+// SetInboxPendingTransfer stores or clears the durable transfer journal for
+// one Inbox item without changing its active/filed state.
+func (w *Workspace) SetInboxPendingTransfer(itemID string, pending *capture.PendingTransfer) bool {
+	for index := range w.InboxItems {
+		if w.InboxItems[index].ID != itemID {
+			continue
+		}
+		w.InboxItems[index].PendingTransfer = pending
+		return true
+	}
+	return false
+}
+
+// AddInboxCopy records one committed Copy destination on an active Inbox
+// capture. It never marks the capture filed.
+func (w *Workspace) AddInboxCopy(itemID string, record capture.TransferRecord) bool {
+	for index := range w.InboxItems {
+		if w.InboxItems[index].ID != itemID {
+			continue
+		}
+		for _, existing := range w.InboxItems[index].Copies {
+			if existing.ID == record.ID {
+				return true
+			}
+		}
+		w.InboxItems[index].Copies = append(w.InboxItems[index].Copies, record)
+		w.InboxItems[index].PendingTransfer = nil
+		return true
+	}
+	return false
+}
+
 func (w *Workspace) ActiveInbox() []capture.Item {
 	var result []capture.Item
 	for _, item := range w.InboxItems {

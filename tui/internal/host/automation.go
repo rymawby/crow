@@ -420,6 +420,14 @@ func CaptureEvent(item capture.Item) automation.Event {
 	return event
 }
 
+// InboxRemovedEvent builds the committed removal event for an Inbox capture
+// that left Active through a move. Copy never emits this event.
+func InboxRemovedEvent(item capture.Item) automation.Event {
+	event := CaptureEvent(item)
+	event.Kind = automation.EventRemoved
+	return event
+}
+
 // FilingEvent builds the committed destination event for a workflow or board
 // filing. The board column identity includes the canonical path and numeric id.
 func FilingEvent(result filing.Result, workflow markdown.Workflow) automation.Event {
@@ -465,15 +473,26 @@ func (h *Host) CaptureCommitted(committed ingress.Committed) error {
 }
 
 func (h *Host) FilingCommitted(committed filing.Committed) error {
-	event := FilingEvent(committed.Result, committed.Workflow)
-	outcome, err := h.DispatchCommitted(event, committed.Result.Item.ID)
-	if err != nil {
-		return err
+	events := []automation.Event{}
+	if committed.Kind != "copy" {
+		events = append(events, InboxRemovedEvent(committed.Result.Item))
 	}
-	if outcome.Warning != "" {
-		return errors.New(outcome.Warning)
+	events = append(events, FilingEvent(committed.Result, committed.Workflow))
+	revision := committed.EventRevision()
+	var firstErr error
+	for _, event := range events {
+		outcome, err := h.DispatchCommitted(event, revision)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if outcome.Warning != "" && firstErr == nil {
+			firstErr = errors.New(outcome.Warning)
+		}
 	}
-	return nil
+	return firstErr
 }
 
 func frontMatterFor(path string) map[string]string {

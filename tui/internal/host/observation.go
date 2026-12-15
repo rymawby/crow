@@ -196,8 +196,15 @@ func committedFiling(ws *workspace.Workspace, change observation.Change) bool {
 	if change.ItemID == 0 || change.Revision == "" {
 		return false
 	}
-	for _, item := range ws.FiledInbox() {
-		if !item.DestinationIsBoard || item.DestinationItemID == nil {
+	for _, item := range ws.InboxItems {
+		for _, copied := range item.Copies {
+			if copied.BoardItemID != nil && *copied.BoardItemID == change.ItemID &&
+				copied.DestinationRevision == change.Revision &&
+				automation.CanonicalPath(copied.BoardPath) == automation.CanonicalPath(change.Path) {
+				return true
+			}
+		}
+		if !item.IsFiled() || !item.DestinationIsBoard || item.DestinationItemID == nil {
 			continue
 		}
 		if filepath.Clean(item.DestinationPath) != filepath.Clean(change.Path) {

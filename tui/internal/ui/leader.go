@@ -35,6 +35,10 @@ type leaderTarget struct {
 	boardPath     string
 	task          int
 	revision      safeio.Revision
+	inboxItem     string
+	inboxPending  string
+	inboxReserved bool
+	inboxTab      int
 }
 
 type leaderMenu struct {
@@ -43,6 +47,21 @@ type leaderMenu struct {
 }
 
 func (m *Model) leaderTarget() leaderTarget {
+	if m.screen == ScreenInbox {
+		target := leaderTarget{inboxTab: m.inboxTab}
+		if m.inboxTransfer != nil {
+			target.inboxItem = m.inboxTransfer.itemID
+			return target
+		}
+		row := m.selectedInboxRow()
+		if row.item != nil {
+			target.inboxItem = row.item.ID
+		} else if row.pending != nil {
+			target.inboxPending = row.pending.ID
+			target.inboxReserved = row.pending.Reserved
+		}
+		return target
+	}
 	if m.screen == ScreenBoard && m.board != nil {
 		target := leaderTarget{boardPath: m.board.path, revision: m.board.snapshot.Revision, task: -1}
 		if item := m.selectedBoardItem(); item != nil {
@@ -57,6 +76,10 @@ func (m *Model) leaderTarget() leaderTarget {
 }
 
 func (m *Model) openLeader() {
+	if m.screen == ScreenInbox {
+		m.openInboxLeader()
+		return
+	}
 	available := make(map[string]bool)
 	for _, item := range m.contextActions() {
 		available[item.ID] = item.Enabled
@@ -209,6 +232,7 @@ func paginateNumberedLeader(items []leaderItem, moreLabel string) []leaderItem {
 
 func (m *Model) closeLeader() {
 	m.leader = nil
+	m.inboxTransfer = nil
 	m.mode = ModeNormal
 }
 
@@ -295,6 +319,18 @@ func (m *Model) selectLeaderItem(item leaderItem, path string) tea.Cmd {
 		return nil
 	}
 	switch {
+	case strings.HasPrefix(item.action, "inbox-transfer-board:"):
+		index, err := strconv.Atoi(strings.TrimPrefix(item.action, "inbox-transfer-board:"))
+		if err != nil {
+			return nil
+		}
+		return m.selectInboxTransferBoard(index, path, item.key)
+	case strings.HasPrefix(item.action, "inbox-transfer-column:"):
+		index, err := strconv.Atoi(strings.TrimPrefix(item.action, "inbox-transfer-column:"))
+		if err != nil {
+			return nil
+		}
+		return m.selectInboxTransferColumn(index)
 	case item.action == "leader-boards":
 		targets := m.leaderBoardTargets()
 		if len(targets) == 0 {
@@ -328,9 +364,14 @@ func (m *Model) selectLeaderItem(item leaderItem, path string) tea.Cmd {
 
 func (m *Model) renderLeader() string {
 	var base string
-	if m.screen == ScreenBoard {
+	switch m.screen {
+	case ScreenBoard:
 		base = m.renderBoardScreen()
-	} else {
+	case ScreenInbox:
+		base = m.renderInbox()
+	case ScreenLinkage:
+		base = m.renderLinkage()
+	default:
 		base = m.renderWorkspaceScreen()
 	}
 	if m.leader == nil || m.width < 9 || m.height < 6 {
