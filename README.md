@@ -219,7 +219,8 @@ With a card highlighted, `Space Shift+A` opens or resumes its in-Crow agent sess
 a wiki link to a note opens that note's session, while a plain card opens a task-scoped session whose
 draft is only that card and whose Save writes it back into the board. Close the session panel to keep
 a run working in the background. Press `n` for a new conversation and `h` (from the draft focus) to reopen
-an earlier one. The split panel pairs Crow's Markdown draft with the provider's real embedded terminal. Direct
+an earlier one. A board task that links a vault note opens a session on that note even when the note is not
+a workspace card; Save writes only the linked note and never the board task. The split panel pairs Crow's Markdown draft with the provider's real embedded terminal. Direct
 apply is the default; **Review changes** waits for Apply. Only explicit `⌘S` writes the selected
 Markdown file. Only that draft is editable; added references are read-only. Unsaved draft changes,
 Undo, a pending Review and kept conflicts survive relaunch in a Crow-owned `agent-drafts/` sidecar
