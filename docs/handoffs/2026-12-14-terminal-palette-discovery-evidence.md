@@ -129,9 +129,12 @@ discard persisted history.
   target whose content changes while the list is open.
 - **Pointer input and per-window persistence** after focus changes are still
   unimplemented, as recorded in the audit.
-- **Discovered boards keep the pre-existing `Close board:` command rows** even
-  when the board is not in the open list; that command reports it is no longer
-  open. This slice preserved the catalog rather than redefining it.
+- **Update 2026-12-15:** discovered and recent-only boards no longer get
+  `Close board:` rows. Close board is now emitted only for boards in the
+  workspace's `OpenBoards` list; see
+  [the palette Close board spec](../specs/2026-12-15-palette-close-open-boards.md).
+  This supersedes this slice's earlier note that discovered boards kept those
+  command rows.
 - Linux/native accessibility passes do not apply the same way to the terminal;
   the PTY run covered 120×30 only for this slice.
 
