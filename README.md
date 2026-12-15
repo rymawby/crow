@@ -104,7 +104,7 @@ The destination defaults to Crow Terminal's workspace. Migration refuses to repl
 | `Esc` | Go back, close an overlay, clear a board filter, or return to Inbox from a board |
 | `q` / `Ctrl+C` | Quit |
 
-Shift+arrows (or Shift+H/J/K/L) move the selected card; plain arrows only change focus. Command chords are left to the terminal and OS so they do not clash. Shift+Backspace deletes the focused board card using the same guarded board write and lock checks as Remove card.
+Shift+arrows (or Shift+H/J/K/L) move the selected card; plain arrows only change focus. Command chords are left to the terminal and OS so they do not clash. Shift+Backspace deletes the focused board card using the same guarded board write and lock checks as Remove card. Terminal bracketed paste works in prompt fields, palette and filter search boxes, the split script editor, and hosted terminals.
 
 On a standalone board, press `Space m b` to move a card to an eligible board column, `Space n t` to create a card, or `Space f o` to open another marked board. Use `Backspace` to go back a group, `Esc` to close, or arrows and `Enter` to choose a visible row. Crow lists duplicate column names with their original numbers. Board columns are sized from the actual terminal width with a readable minimum and gaps, show as many columns as fit up to the board’s own column count, and preserve the focused column across resizes and horizontal navigation.
 
