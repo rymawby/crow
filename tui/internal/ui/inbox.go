@@ -93,6 +93,9 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	switch msg.Text {
 	case "q":
+		if m.inboxReturn == ScreenInbox || (m.inboxReturn == ScreenBoard && m.board == nil) {
+			return m.quitModel()
+		}
 		m.returnFromInbox()
 	case "h":
 		m.moveInboxFocus(-1, 0)
@@ -119,6 +122,8 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.openInboxRowSource()
 	case "x":
 		m.removeInboxRow()
+	case "a":
+		m.openPrompt("add-file", "Add Markdown file", "", "Enter adds a workspace membership; the note stays discoverable in Ctrl+P.")
 	case "p":
 		m.resumeFirstPending()
 	case "r":
@@ -139,13 +144,21 @@ func (m *Model) switchInboxTab(delta int) {
 func (m *Model) returnFromInbox() {
 	m.mode = ModeNormal
 	m.detail = nil
-	if m.inboxReturn == ScreenBoard && m.board != nil {
+	switch {
+	case m.inboxReturn == ScreenBoard && m.board != nil:
 		m.screen = ScreenBoard
-		return
+	case m.inboxReturn == ScreenLinkage:
+		m.screen = ScreenLinkage
+	case m.inboxReturn == ScreenWorkspace:
+		m.screen = ScreenWorkspace
+		m.clampSelection()
+		m.adjustColumns()
+	default:
+		// Inbox is a root public screen: Escape must not expose the retired
+		// aggregate status board.
+		m.screen = ScreenInbox
+		m.inboxReturn = ScreenInbox
 	}
-	m.screen = ScreenWorkspace
-	m.clampSelection()
-	m.adjustColumns()
 }
 
 const inboxTileHeight = 5

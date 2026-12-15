@@ -97,7 +97,30 @@ func (m *Model) openInboxLeader() {
 			root = append(root, leaderItem{key: "p", label: "Open filed note", action: "inbox-open-destination"})
 		}
 	}
+	filesKey := "f"
+	if hasOpenBoards := len(m.openBoardsLeaderItems()) > 0; hasOpenBoards {
+		boardsKey := "o"
+		for _, item := range root {
+			if item.key == boardsKey {
+				boardsKey = "b"
+				break
+			}
+		}
+		root = append(root, leaderItem{key: boardsKey, label: "Open boards", children: m.openBoardsLeaderItems()})
+	}
 	root = append(root,
+		leaderItem{key: filesKey, label: "Files", children: leaderItems(
+			leaderItem{key: "a", label: "Add Markdown file", action: "add-file"},
+			leaderItem{key: "v", label: "Add vault folder", action: "add-vault"},
+			leaderItem{key: "o", label: "Open Kanban board", action: "open-board-prompt"},
+			leaderItem{key: "r", label: "Reload from disk", action: "refresh"},
+		)},
+		leaderItem{key: "u", label: "Automations", children: leaderItems(
+			leaderItem{key: "s", label: "Automation status", action: "automation-status"},
+			leaderItem{key: "r", label: "Rules and scripts…", action: "automation-rules"},
+			leaderItem{key: "a", label: "Acknowledge changes…", action: "automation-acknowledge"},
+			leaderItem{key: "b", label: "Review column bindings…", action: "automation-bindings"},
+		)},
 		leaderItem{key: "i", label: "Import Linkage history", action: "inbox-import-linkage"},
 		leaderItem{key: "l", label: "Linkage history", action: "inbox-linkage"},
 		leaderItem{key: "?", label: "Keyboard help", action: "help"},

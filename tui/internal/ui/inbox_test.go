@@ -23,7 +23,7 @@ func TestInboxShowsActiveAndFiledAndMovesToBoard(t *testing.T) {
 	if err := os.WriteFile(boardPath, []byte("---\nkanban-plugin: board\n---\n## To do\n## Work\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	m.ws.RecordOpenBoard(boardPath, "Board")
 	m.ws.CurrentBoardPath = boardPath
 	m.ws.RecordRecentBoard(boardPath, "Board")
@@ -71,7 +71,7 @@ func TestInboxShowsActiveAndFiledAndMovesToBoard(t *testing.T) {
 func TestInboxPendingCaptureIsRecoverableFromTheRow(t *testing.T) {
 	dir := t.TempDir()
 	folder := filepath.Join(dir, "inbox")
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	m.ws.CaptureFolder = folder
 	m.ws.AddPending(workspace.PendingCapture{
 		ID:        "pending-1",
@@ -116,7 +116,7 @@ func TestInboxPendingCaptureIsRecoverableFromTheRow(t *testing.T) {
 }
 
 func TestInboxCancellingPendingRequiresExplicitConfirmation(t *testing.T) {
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	m.ws.AddPending(workspace.PendingCapture{ID: "pending-1", Request: capture.Request{Body: "Selected"}, CreatedAt: linkage.Time{Time: time.Unix(1, 0)}})
 	if err := m.ws.Save(m.workspacePath); err != nil {
 		t.Fatal(err)
@@ -140,7 +140,7 @@ func TestInboxCancellingPendingRequiresExplicitConfirmation(t *testing.T) {
 func TestInboxPendingNewMarkdownAsksForFolderThenCompletes(t *testing.T) {
 	dir := t.TempDir()
 	folder := filepath.Join(dir, "inbox")
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	m.ws.AddPending(workspace.PendingCapture{
 		ID:             "pending-note",
 		Request:        capture.Request{NewMarkdown: true},
@@ -177,7 +177,7 @@ func TestInboxPendingNewMarkdownAsksForFolderThenCompletes(t *testing.T) {
 }
 
 func TestInboxShowsInterruptedRequestReceiptsAndCanReleaseThem(t *testing.T) {
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	m.ws.InboxRequests["interrupted"] = capture.RequestRecord{Payload: "x", State: capture.StateReserved}
 	if err := m.ws.Save(m.workspacePath); err != nil {
 		t.Fatal(err)
@@ -208,7 +208,7 @@ func TestInboxBoardFilingRejectsAChangedRevision(t *testing.T) {
 	if err := os.WriteFile(boardPath, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	if err := m.openBoard(boardPath, false); err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +240,7 @@ func TestInboxBoardFilingIsBlockedByAnAdvisoryLock(t *testing.T) {
 	if err := os.WriteFile(boardPath, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	if err := m.openBoard(boardPath, false); err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestLinkageHistoryImportsAndOpensThroughInjectedAdapter(t *testing.T) {
 	}
 	t.Setenv("CROW_LINKAGE_PLIST", plistPath)
 	opener := &uiFakeOpener{}
-	m := newTestModel(t, Options{Opener: opener})
+	m := newLegacyTestModel(t, Options{Opener: opener})
 	press(m, tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})
 	if m.screen != ScreenLinkage {
 		t.Fatalf("screen = %v, want Linkage", m.screen)
@@ -307,7 +307,7 @@ func TestInboxAttachmentOpenIsOnlyAnExplicitAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	opener := &uiFakeOpener{}
-	m := newTestModel(t, Options{Opener: opener})
+	m := newLegacyTestModel(t, Options{Opener: opener})
 	item := m.ws.CommitCapture(capture.Request{Title: "With file"}, "With file", "", nil, []capture.Attachment{{ID: "a", Name: "a.png", Path: attachment, ByteCount: 3, IsImage: true}}, time.Unix(1, 0))
 	if err := m.ws.Save(m.workspacePath); err != nil {
 		t.Fatal(err)

@@ -52,7 +52,7 @@ func TestUnsavedAgentDraftSurvivesRelaunchWithoutStartingAProvider(t *testing.T)
 	m.stopAllAgentRuntimes()
 
 	relaunchStarter := &fakeAgentStarter{}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{
 		Paths:             []string{note},
 		AgentStarter:      relaunchStarter,
 		AgentExecutable:   func(string) bool { return true },
@@ -114,7 +114,7 @@ func TestRecoveredAgentUndoAndReviewStateSurviveRelaunch(t *testing.T) {
 	}
 	m.stopAllAgentRuntimes()
 
-	reloaded := newTestModelAt(t, m.workspacePath, Options{
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{
 		Paths:             []string{note},
 		AgentStarter:      &fakeAgentStarter{},
 		AgentExecutable:   func(string) bool { return true },
@@ -149,7 +149,7 @@ func TestRecoveredAgentUndoAndReviewStateSurviveRelaunch(t *testing.T) {
 	reviewTarget := reviewModel.agent.spec.Target
 	reviewModel.stopAllAgentRuntimes()
 
-	reviewReloaded := newTestModelAt(t, reviewModel.workspacePath, Options{
+	reviewReloaded := newLegacyTestModelAt(t, reviewModel.workspacePath, Options{
 		Paths:             []string{note},
 		AgentStarter:      &fakeAgentStarter{},
 		AgentExecutable:   func(string) bool { return true },
@@ -191,7 +191,7 @@ func TestRecoveredAgentDraftKeepsConflictsAndBlocksAStaleSave(t *testing.T) {
 	if err := os.WriteFile(note, []byte(external), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{
 		Paths:             []string{note},
 		AgentStarter:      &fakeAgentStarter{},
 		AgentExecutable:   func(string) bool { return true },
@@ -227,7 +227,7 @@ func TestDiscardingARecoveredAgentDraftCleansUpWithoutTouchingTheSource(t *testi
 	}
 	m.stopAllAgentRuntimes()
 
-	reloaded := newTestModelAt(t, m.workspacePath, Options{
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{
 		Paths:             []string{note},
 		AgentStarter:      &fakeAgentStarter{},
 		AgentExecutable:   func(string) bool { return true },

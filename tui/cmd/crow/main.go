@@ -71,9 +71,11 @@ Usage:
   crow settings show|set       automation rules, T3 project locations and default agent provider
   crow t3 draft|start|status|complete|poll   manual T3 Code handoff
 
-A Markdown file path is added as a workspace card. A folder path is authorized
-as a vault (notes are indexed for links, not added as cards). A Markdown file
-with the Obsidian Kanban marker opens as a board.
+The terminal starts in Inbox unless an explicit marked Kanban board or a
+resumable standalone board applies. A Markdown file path joins the workspace as
+a note membership discoverable through Ctrl+P and note detail. A folder path is
+authorized as a vault (notes are indexed for links, not added as cards). A
+Markdown file with the Obsidian Kanban marker opens as a standalone board.
 
 Environment:
   CROW_WORKSPACE_PATH          override the terminal workspace JSON
@@ -91,13 +93,15 @@ Keys in the TUI:
   shift+h j k l                move a card left/down/up/right
   space                        leader popup
   m                            full contextual action list
-  i                            Inbox (active and filed)
+  i                            Inbox (default home; active and filed)
   ctrl+l                       Linkage history
-  n                            new card / backing note
-  a                            add a Markdown file
-  o                            open an Obsidian board
-  /                            filter
-  ctrl+p                       command palette
+  n                            new card on a standalone board
+  a                            Inbox: add a Markdown file membership
+  space f o                    open an Obsidian Kanban board
+  space o                      open boards: switch, close, go back
+  space u r                    automation rules and scripts
+  /                            filter the focused standalone board
+  ctrl+p                       command palette: boards, notes, views, rules
   ?                            help
   q                            quit (ctrl+c always quits)
 

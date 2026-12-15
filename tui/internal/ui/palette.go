@@ -238,21 +238,32 @@ func (m *Model) buildPaletteItems() []paletteItem {
 		add(paletteItem{ID: id, Title: title, Detail: detail, Kind: "Command", Enabled: enabled, Reason: reason})
 	}
 
+	// Aggregate workflow views, filters and startup home are retired from
+	// public runtime navigation. They remain reachable only through the
+	// internal legacy ScreenWorkspace compatibility surface.
+	legacyWorkspace := m.screen == ScreenWorkspace
 	command("cmd:create-board", "Create New Board…", "Zero-column Obsidian Kanban file", true, "")
 	command("cmd:add-file", "Add Markdown Files…", "Workspace membership", true, "")
-	command("cmd:focus-filter", "Focus Filter", "Select all text for replacement", true, "")
-	clearEnabled := strings.TrimSpace(m.activeFilter()) != ""
-	clearReason := ""
-	if !clearEnabled {
-		clearReason = "Filter is already empty"
+	if m.screen == ScreenBoard || legacyWorkspace {
+		command("cmd:focus-filter", "Focus Filter", "Select all text for replacement", true, "")
+		clearEnabled := strings.TrimSpace(m.activeFilter()) != ""
+		clearReason := ""
+		if !clearEnabled {
+			clearReason = "Filter is already empty"
+		}
+		command("cmd:clear-filter", "Clear Filter Text", "Keep the current board", clearEnabled, clearReason)
+	} else {
+		command("cmd:focus-filter", "Focus Filter", "Filter the focused card wall or board", true, "")
+		command("cmd:clear-filter", "Clear Filter Text", "Keep the active view", false, "Inbox has no board filter")
 	}
-	command("cmd:clear-filter", "Clear Filter Text", "Keep the active view", clearEnabled, clearReason)
-	savedEnabled := m.activeSavedFilter() != nil
-	savedReason := ""
-	if !savedEnabled {
-		savedReason = "No saved view is active"
+	if legacyWorkspace {
+		savedEnabled := m.activeSavedFilter() != nil
+		savedReason := ""
+		if !savedEnabled {
+			savedReason = "No saved view is active"
+		}
+		command("cmd:clear-saved-filter", "Clear Saved View", "Return to the parent view", savedEnabled, savedReason)
 	}
-	command("cmd:clear-saved-filter", "Clear Saved View", "Return to the parent view", savedEnabled, savedReason)
 	if m.screen == ScreenBoard && m.board != nil {
 		saveEnabled := strings.TrimSpace(m.board.filter) != ""
 		reason := ""
@@ -260,7 +271,7 @@ func (m *Model) buildPaletteItems() []paletteItem {
 			reason = "Filter is already empty"
 		}
 		command("cmd:save-board-view", "Save Current Filter as a View…", "Reusable board text view", saveEnabled, reason)
-	} else {
+	} else if legacyWorkspace {
 		command("cmd:save-filter", "Save Current Filter as a View…", "Named aggregate filter", true, "")
 	}
 	columnReason := "Open a standalone board to add a column"
@@ -329,24 +340,26 @@ func (m *Model) buildPaletteItems() []paletteItem {
 		command("cmd:relocate", "Relocate membership", card.Filename, true, "")
 	}
 
-	for _, name := range viewNames {
-		add(paletteItem{ID: "view:" + name, Title: name, Kind: "View", Enabled: true})
-	}
-
-	names := make([]string, 0, len(m.ws.Filters))
-	for _, filter := range m.ws.Filters {
-		names = append(names, filter.Name)
-	}
-	counts := duplicateCounts(names)
-	for _, filter := range m.ws.Filters {
-		detail := ""
-		if counts[filter.Name] > 1 {
-			detail = filter.ParentOr("All work")
+	if legacyWorkspace {
+		for _, name := range viewNames {
+			add(paletteItem{ID: "view:" + name, Title: name, Kind: "View", Enabled: true})
 		}
-		add(paletteItem{ID: "filter:" + filter.ID, Title: filter.Name, Detail: detail, Kind: "Filter", Enabled: true})
-		command("filter-edit:"+filter.ID, "Edit saved view: "+filter.Name+"…", detail, true, "")
-		command("filter-rename:"+filter.ID, "Rename saved view: "+filter.Name+"…", filter.ID, true, "")
-		command("filter-remove:"+filter.ID, "Remove saved view: "+filter.Name, "Keeps notes and board files", true, "")
+
+		names := make([]string, 0, len(m.ws.Filters))
+		for _, filter := range m.ws.Filters {
+			names = append(names, filter.Name)
+		}
+		counts := duplicateCounts(names)
+		for _, filter := range m.ws.Filters {
+			detail := ""
+			if counts[filter.Name] > 1 {
+				detail = filter.ParentOr("All work")
+			}
+			add(paletteItem{ID: "filter:" + filter.ID, Title: filter.Name, Detail: detail, Kind: "Filter", Enabled: true})
+			command("filter-edit:"+filter.ID, "Edit saved view: "+filter.Name+"…", detail, true, "")
+			command("filter-rename:"+filter.ID, "Rename saved view: "+filter.Name+"…", filter.ID, true, "")
+			command("filter-remove:"+filter.ID, "Remove saved view: "+filter.Name, "Keeps notes and board files", true, "")
+		}
 	}
 
 	viewNamesByLabel := make([]string, 0, len(m.ws.StandaloneViews))
@@ -456,12 +469,11 @@ func (m *Model) buildPaletteItems() []paletteItem {
 		add(paletteItem{ID: "agent-draft:" + draft.Key(), Title: "Recover agent draft: " + title, Detail: detail, Kind: "Draft", Enabled: true})
 	}
 	for _, path := range m.authorized {
-		if _, member := m.workspaceContains(path); member {
-			continue
-		}
 		if !strings.EqualFold(filepath.Ext(path), ".md") {
 			continue
 		}
+		// Workspace members are discoverable notes too; the aggregate board is
+		// retired, so ordinary palette discovery/detail is how they stay reachable.
 		add(paletteItem{ID: "note:" + path, Title: titleFor(path), Detail: path, Kind: "Note", Enabled: true})
 	}
 	return items
@@ -656,14 +668,24 @@ func (m *Model) movePaletteCursor(items []paletteItem, direction int) {
 }
 
 func (m *Model) dispatchPalette(id string) tea.Cmd {
+	legacyWorkspace := m.screen == ScreenWorkspace
 	switch {
 	case strings.HasPrefix(id, "view:"):
-		m.setView(strings.TrimPrefix(id, "view:"))
+		if legacyWorkspace {
+			m.setView(strings.TrimPrefix(id, "view:"))
+		}
 	case strings.HasPrefix(id, "filter:"):
-		m.setView(strings.TrimPrefix(id, "filter:"))
+		if legacyWorkspace {
+			m.setView(strings.TrimPrefix(id, "filter:"))
+		}
 	case strings.HasPrefix(id, "filter-edit:"):
-		m.beginEditFilter(strings.TrimPrefix(id, "filter-edit:"))
+		if legacyWorkspace {
+			m.beginEditFilter(strings.TrimPrefix(id, "filter-edit:"))
+		}
 	case strings.HasPrefix(id, "filter-rename:"):
+		if !legacyWorkspace {
+			return nil
+		}
 		filterID := strings.TrimPrefix(id, "filter-rename:")
 		name := filterID
 		if filter, ok := m.ws.Filters.ByID(filterID); ok {
@@ -672,6 +694,9 @@ func (m *Model) dispatchPalette(id string) tea.Cmd {
 		m.openPrompt("rename-filter", "Rename saved view", name, "Duplicate names are allowed; identity is the stable ID.")
 		m.prompt.pendingID = filterID
 	case strings.HasPrefix(id, "filter-remove:"):
+		if !legacyWorkspace {
+			return nil
+		}
 		filterID := strings.TrimPrefix(id, "filter-remove:")
 		m.confirm = &confirmState{
 			title:  "Remove saved view",
@@ -759,7 +784,9 @@ func (m *Model) dispatchPalette(id string) tea.Cmd {
 				m.clearFilters()
 			}
 		case "cmd:save-filter":
-			m.beginSaveFilter()
+			if m.screen == ScreenWorkspace {
+				m.beginSaveFilter()
+			}
 		case "cmd:save-board-view":
 			m.beginSaveBoardView()
 		case "cmd:add-column":
@@ -767,7 +794,9 @@ func (m *Model) dispatchPalette(id string) tea.Cmd {
 		case "cmd:jump-column":
 			m.beginJumpColumn()
 		case "cmd:back":
-			return m.goBack()
+			if m.screen == ScreenWorkspace || m.screen == ScreenBoard {
+				return m.goBack()
+			}
 		case "cmd:add-vault":
 			m.openPrompt("add-vault", "Add vault folder", "", "Authorized notes are indexed for links, not added as cards.")
 		case "cmd:open-board-prompt":

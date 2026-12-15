@@ -9,7 +9,7 @@ import (
 
 func TestSpaceLeaderKeepsBoardVisibleAndMovesByKey(t *testing.T) {
 	note := writeNote(t, t.TempDir(), "note.md", "# Leader fixture\n")
-	m := newTestModel(t, Options{Paths: []string{note}, NoColor: true})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}, NoColor: true})
 	before := m.View().Content
 	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	after := m.View().Content
@@ -28,7 +28,7 @@ func TestSpaceLeaderKeepsBoardVisibleAndMovesByKey(t *testing.T) {
 
 func TestLeaderFitsNarrowTerminalAndBackspaceReturnsToParent(t *testing.T) {
 	note := writeNote(t, t.TempDir(), "note.md", "# Leader fixture\n")
-	m := newTestModel(t, Options{Paths: []string{note}, NoColor: true})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}, NoColor: true})
 	m.Update(tea.WindowSizeMsg{Width: 32, Height: 14})
 	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	typeText(m, "m")
@@ -53,7 +53,7 @@ func TestLeaderSharedInitialFindsColumnsOnLaterPages(t *testing.T) {
 	}
 	source += "## Queue\n"
 	board := writeNote(t, t.TempDir(), "board.md", source)
-	m := newTestModel(t, Options{Paths: []string{board}, NoColor: true})
+	m := newLegacyTestModel(t, Options{Paths: []string{board}, NoColor: true})
 	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	typeText(m, "mq")
 	if view := m.View().Content; !strings.Contains(view, "Choose column") || !strings.Contains(view, "10  Queue") {

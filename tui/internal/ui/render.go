@@ -231,13 +231,31 @@ func (m *Model) cardSurface(lines []string, selected bool, width int) []string {
 }
 
 func joinLanes(columns [][]string, width int) string {
+	widths := make([]int, len(columns))
+	for index := range widths {
+		widths[index] = width
+	}
+	return joinLanesWidths(columns, widths)
+}
+
+// joinLanesWidths renders lanes at exact per-lane cell widths, preserving the
+// 2-cell gap between lanes and keeping wide characters inside their lane.
+func joinLanesWidths(columns [][]string, widths []int) string {
 	var lanes []string
-	gutter := strings.Repeat(" ", 2)
+	gutter := strings.Repeat(" ", boardColumnGap)
 	for index, column := range columns {
 		if index > 0 {
 			lanes = append(lanes, gutter)
 		}
-		block := lipgloss.NewStyle().Width(width).Render(strings.Join(column, "\n"))
+		width := 0
+		if index < len(widths) {
+			width = widths[index]
+		}
+		if width < 1 {
+			width = 1
+		}
+		style := lipgloss.NewStyle().Width(width).MaxWidth(width)
+		block := style.Render(strings.Join(column, "\n"))
 		lanes = append(lanes, block)
 	}
 	return lipgloss.JoinHorizontal(lipgloss.Top, lanes...)
@@ -436,12 +454,15 @@ func (m *Model) statusLine() string {
 
 func (m *Model) renderBoardScreen() string {
 	if m.board == nil {
-		return m.frame("Crow · Board", "No board is open.", "", "esc back to workspace")
+		return m.frame("Crow · Board", "No board is open.", "", "esc back")
 	}
 	columns := m.boardColumns()
-	count := min(m.visibleColumnCount(), len(columns))
+	count, widths := boardColumnWidths(m.width, len(columns))
+	count = min(count, len(columns))
+	if len(widths) > count {
+		widths = widths[:count]
+	}
 	start := clamp(m.board.colStart, 0, max(0, len(columns)-count))
-	width := m.columnWidth()
 	bodyHeight := m.bodyHeight()
 	rows := max(1, (bodyHeight-2)/4)
 	duplicateCount := map[string]int{}
@@ -453,7 +474,10 @@ func (m *Model) renderBoardScreen() string {
 		ordinals[index] = running[column.Title]
 	}
 	var rendered [][]string
+	var renderedWidths []int
 	for index := start; index < start+count && index < len(columns); index++ {
+		laneWidth := widths[index-start]
+		renderedWidths = append(renderedWidths, laneWidth)
 		cards := columns[index]
 		active := index == m.board.selection.Col
 		marker := "  "
@@ -472,27 +496,27 @@ func (m *Model) renderBoardScreen() string {
 		if len(cards) > rows {
 			header += fmt.Sprintf("  %d-%d", offset+1, min(offset+rows, len(cards)))
 		}
-		lines := []string{m.laneHeader(header, active, width), ""}
+		lines := []string{m.laneHeader(header, active, laneWidth), ""}
 		if len(cards) == 0 {
 			empty := "— empty —"
 			if strings.TrimSpace(m.board.filter) != "" {
 				empty = "no matches"
 			}
-			lines = append(lines, truncatePlain("  "+empty, width))
+			lines = append(lines, truncatePlain("  "+empty, laneWidth))
 		} else {
 			for row := offset; row < min(offset+rows, len(cards)); row++ {
 				selected := active && row == m.board.selection.Row
-				lines = append(lines, m.boardCardLines(cards[row], selected, width)...)
+				lines = append(lines, m.boardCardLines(cards[row], selected, laneWidth)...)
 			}
 		}
 		rendered = append(rendered, lines)
 	}
-	body := joinLanes(rendered, width)
+	body := joinLanesWidths(rendered, renderedWidths)
 	title := "Crow · Board · " + m.board.title
 	if lock := m.boardLock(); lock != nil {
 		title += " · LOCKED by " + lock.Owner
 	}
-	footer := "? help   Shift+←↑↓→ move   Enter open   Esc workspace   Ctrl+P palette"
+	footer := "? help   Shift+←↑↓→ move   Enter open   Esc back   Ctrl+P palette"
 	return m.frame(title, m.boardStatusLine(), body, footer)
 }
 

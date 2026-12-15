@@ -43,7 +43,7 @@ func uiRulesModel(t *testing.T, dir string, scripts automation.ScriptExecutor) *
 	if err != nil {
 		t.Fatal(err)
 	}
-	return model
+	return enterLegacyTestWorkspace(t, model)
 }
 
 func writeUIScript(t *testing.T, folder, name, text string) string {

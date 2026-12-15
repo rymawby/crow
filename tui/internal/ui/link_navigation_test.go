@@ -29,7 +29,7 @@ func TestAmbiguousLinkChooserOffersStableAuthorizedChoices(t *testing.T) {
 	writeNote(t, filepath.Join(dir, "outside"), "Note.md", "# Outside note\n")
 	source := writeNote(t, vault, "Source.md", "# Source\nSee [[Note]].\n")
 	sourceBefore := readFile(t, source)
-	m := newTestModel(t, Options{Paths: []string{vault, source}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault, source}})
 
 	openSourceLinks(t, m, source)
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -81,7 +81,7 @@ func TestAmbiguousLinkChooserCancelsWithoutOpening(t *testing.T) {
 	writeNote(t, vault, "b/Note.md", "# B\n")
 	source := writeNote(t, vault, "Source.md", "# Source\nSee [[Note]].\n")
 	sourceBefore := readFile(t, source)
-	m := newTestModel(t, Options{Paths: []string{vault, source}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault, source}})
 
 	openSourceLinks(t, m, source)
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -110,7 +110,7 @@ func TestHeadingAndBlockFragmentsScrollTheFocusedNote(t *testing.T) {
 	source := writeNote(t, dir, "Source.md", "# Source\n[[Target#Details]] and [[Target#^anchor]]\n")
 	sourceBefore := readFile(t, source)
 	targetBefore := readFile(t, target)
-	m := newTestModel(t, Options{Paths: []string{source, target}})
+	m := newLegacyTestModel(t, Options{Paths: []string{source, target}})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 14})
 
 	openSourceLinks(t, m, source)
@@ -158,7 +158,7 @@ func TestLinkedBoardFragmentsFocusTheHeadingAndBlock(t *testing.T) {
 	source := writeNote(t, vault, "Source.md", "# Source\n[[Child#Target]] and [[Child#^card2]]\n")
 	childBefore := readFile(t, child)
 	sourceBefore := readFile(t, source)
-	m := newTestModel(t, Options{Paths: []string{vault, source}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault, source}})
 
 	openSourceLinks(t, m, source)
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -195,7 +195,7 @@ func TestBackRestoresTheFocusedNoteAfterLinkNavigation(t *testing.T) {
 	vault := filepath.Join(dir, "vault")
 	writeNote(t, vault, "Child.md", "---\nkanban-plugin: board\n---\n## Target\n- [ ] Wanted\n")
 	source := writeNote(t, vault, "Source.md", "---\nstatus: backlog\n---\n# Source\n[[Child#Target]]\n")
-	m := newTestModel(t, Options{Paths: []string{vault, source}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault, source}})
 	m.selection = position{Col: 1, Row: 0}
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	press(m, tea.KeyPressMsg{Code: 'j', Text: "j"})
@@ -233,7 +233,7 @@ func TestBackRestoresBoardFocusAfterLinkedBoardNavigation(t *testing.T) {
 	vault := filepath.Join(dir, "vault")
 	child := writeNote(t, vault, "Child.md", "---\nkanban-plugin: board\n---\n## Target\n- [ ] Wanted\n")
 	source := writeNote(t, vault, "Source.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n- [ ] Linked [[Child#Target]]\n")
-	m := newTestModel(t, Options{Paths: []string{vault, source}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault, source}})
 	if m.screen != ScreenBoard || canonical(t, m.board.path) != canonical(t, source) {
 		t.Fatalf("screen=%v board=%#v, want the source board", m.screen, m.board)
 	}
@@ -263,7 +263,7 @@ func TestLocalNoteFragmentUsesTheFocusedNote(t *testing.T) {
 		"intro 01\nintro 02\nintro 03\nintro 04\nintro 05\nintro 06\n"+
 		"## Local section\nLocal body\n")
 	before := readFile(t, target)
-	m := newTestModel(t, Options{Paths: []string{target}})
+	m := newLegacyTestModel(t, Options{Paths: []string{target}})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 14})
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	press(m, tea.KeyPressMsg{Code: 'l', Text: "l"})
@@ -286,7 +286,7 @@ func TestBackRestoresBoardTaskAfterFollowingNoteLink(t *testing.T) {
 	vault := t.TempDir()
 	note := writeNote(t, vault, "Target.md", "# Linked note\n")
 	board := writeNote(t, vault, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Other card\n- [ ] Related [[Target]]\n")
-	m := newTestModel(t, Options{Paths: []string{vault, board}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault, board}})
 	m.board.selection = position{Row: 1}
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	press(m, tea.KeyPressMsg{Code: 'l', Text: "l"})

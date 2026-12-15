@@ -173,7 +173,7 @@ func (s *fakeAgentStarter) Last() *fakeAgentProcess {
 func newAgentTestModel(t *testing.T, notebook string) (*Model, *fakeAgentStarter) {
 	t.Helper()
 	starter := &fakeAgentStarter{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths:             []string{notebook},
 		AgentStarter:      starter,
 		AgentExecutable:   func(string) bool { return true },
@@ -550,7 +550,7 @@ func TestJoinsCanBeAddedFromTheLeaderMenuWithoutOpeningASession(t *testing.T) {
 	if len(joins) != 2 || joins[1].Kind != agents.JoinFile || canonical(t, joins[1].Path) != canonical(t, reference) {
 		t.Fatalf("joins = %+v, want a file reference", joins)
 	}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{})
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{})
 	if got := reloaded.ws.AgentState.Joins(target).Items; len(got) != 2 {
 		t.Fatalf("joins after relaunch = %+v", got)
 	}
@@ -710,7 +710,7 @@ func TestUnavailableProviderIsReportedWithoutStartingAProcess(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "alpha.md", "# Alpha\n")
 	starter := &fakeAgentStarter{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths:           []string{note},
 		AgentStarter:    starter,
 		AgentExecutable: func(string) bool { return false },
@@ -890,7 +890,7 @@ func TestAgentPromptFolderSettingPersists(t *testing.T) {
 	if canonical(t, m.promptFolder()) != canonical(t, prompts) {
 		t.Fatalf("prompt folder = %q", m.promptFolder())
 	}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{})
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{})
 	if canonical(t, reloaded.promptFolder()) != canonical(t, prompts) {
 		t.Fatalf("reloaded prompt folder = %q", reloaded.promptFolder())
 	}
@@ -954,7 +954,7 @@ func TestAgentOpenRefusesWhenThePlatformCannotEnforceIsolation(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "alpha.md", "# Alpha\n")
 	starter := &fakeAgentStarter{}
-	m := newTestModel(t, Options{
+	m := newLegacyTestModel(t, Options{
 		Paths:             []string{note},
 		AgentStarter:      starter,
 		AgentExecutable:   func(string) bool { return true },

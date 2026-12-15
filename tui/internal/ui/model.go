@@ -338,6 +338,7 @@ type Model struct {
 	inboxTab      int
 	inboxScroll   int
 	inboxReturn   Screen
+	boardReturn   Screen
 	inboxTarget   *capture.Item
 	inboxTransfer *inboxTransferState
 	linkageCursor int
@@ -416,8 +417,11 @@ func New(opts Options) (*Model, error) {
 		opts:          opts,
 		workspacePath: opts.WorkspacePath,
 		ws:            ws,
-		screen:        ScreenWorkspace,
+		screen:        ScreenInbox,
 		mode:          ModeNormal,
+		inboxReturn:   ScreenInbox,
+		boardReturn:   ScreenInbox,
+		linkageReturn: ScreenInbox,
 		view:          ws.LastView,
 		width:         100,
 		height:        30,
@@ -507,7 +511,7 @@ func New(opts Options) (*Model, error) {
 		m.locks = loaded
 		m.lockFixture = locks.Fixture{Path: lockPath}
 	}
-	changed := m.applyInitialPaths(opts.Paths)
+	changed, explicitBoard := m.applyInitialPaths(opts.Paths)
 	if changed {
 		if err := m.ws.Save(m.workspacePath); err != nil {
 			m.setMessage("Workspace could not be saved: "+err.Error(), true)
@@ -525,29 +529,26 @@ func New(opts Options) (*Model, error) {
 			_ = m.ws.Save(m.workspacePath)
 		}
 	}
-	if m.screen == ScreenWorkspace {
-		if m.focusedCard() == nil && len(m.cards) > 0 {
-			m.selectFirstCard()
-		}
-		if len(m.cards) == 0 {
-			m.setMessage("Empty workspace. Press a to add Markdown, o to open a board, ? for help.", false)
-		}
-	}
 	// Establish the observation baseline synchronously at launch so a capture
 	// that arrives while the first screen is rendering is not folded into an
 	// offline-edit baseline.
 	if scan, err := m.observationScanNow(); err == nil {
 		m.observationCoordinator().Observe(scan, m.now())
 	}
-	if os.Getenv("CROW_START_SCREEN") == "linkage" {
+	// An explicit board argument takes precedence. The Linkage launcher
+	// otherwise overrides ordinary restoration of a remembered board.
+	if os.Getenv("CROW_START_SCREEN") == "linkage" && !explicitBoard {
 		m.screen = ScreenLinkage
 		m.mode = ModeNormal
-		m.linkageReturn = ScreenWorkspace
+		m.linkageReturn = ScreenInbox
 		m.linkageCursor = 0
 		m.setMessage("Linkage history · Enter opens. 1-5 copy or loop, m opens all actions, s sends to Inbox.", false)
 	}
 	if pending := len(m.ws.AgentState.Drafts()); pending > 0 && m.message == "" {
 		m.setMessage(fmt.Sprintf("Recovered %d unsaved agent draft(s). Open the palette (Ctrl+P) and choose Recover agent draft; no provider was started.", pending), false)
+	}
+	if m.screen == ScreenInbox && m.message == "" {
+		m.setMessage("Inbox · active and filed captures. Enter opens, Space leader, m actions, tab switches.", false)
 	}
 	return m, nil
 }
@@ -592,8 +593,7 @@ func (m *Model) vaultPaths() []string {
 	return paths
 }
 
-func (m *Model) applyInitialPaths(paths []string) bool {
-	changed := false
+func (m *Model) applyInitialPaths(paths []string) (changed, explicitBoard bool) {
 	for _, raw := range paths {
 		path, err := canonicalPath(raw)
 		if err != nil {
@@ -623,6 +623,7 @@ func (m *Model) applyInitialPaths(paths []string) bool {
 		if markdown.IsKanbanBoard(string(data)) {
 			m.ws.RecordOpenBoard(path, titleFor(path))
 			m.ws.CurrentBoardPath = path
+			explicitBoard = true
 			changed = true
 			continue
 		}
@@ -633,7 +634,7 @@ func (m *Model) applyInitialPaths(paths []string) bool {
 			changed = true
 		}
 	}
-	return changed
+	return changed, explicitBoard
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -853,10 +854,14 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.mode = ModeFilter
 		return nil
 	case "v":
-		m.cycleView(1)
+		if m.screen == ScreenWorkspace {
+			m.cycleView(1)
+		}
 		return nil
 	case "V":
-		m.cycleView(-1)
+		if m.screen == ScreenWorkspace {
+			m.cycleView(-1)
+		}
 		return nil
 	case "r":
 		m.reloadCurrent()
@@ -878,7 +883,7 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "b":
 		if m.screen == ScreenBoard {
-			m.backToWorkspace()
+			m.returnFromBoard()
 			return nil
 		}
 	case "e":
@@ -910,7 +915,7 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		if m.screen == ScreenBoard {
-			m.backToWorkspace()
+			m.returnFromBoard()
 		}
 		return nil
 	}
@@ -1195,7 +1200,7 @@ func (m *Model) rebuildVaultIndex() {
 		}
 		if !seen[canonical] {
 			seen[canonical] = true
-			candidates = append(candidates, path)
+			candidates = append(candidates, canonical)
 		}
 	}
 	for _, card := range m.cards {
@@ -1250,6 +1255,20 @@ func (m *Model) clampSelection() {
 }
 
 func (m *Model) setView(name string) {
+	// Aggregate workflow views are retained only for the legacy internal
+	// workspace screen; public runtime navigation never enters that board.
+	// Go Back may restore a legacy workspace history entry from a board that
+	// was opened while that internal compatibility screen was active.
+	if m.screen != ScreenWorkspace {
+		if !(m.screen == ScreenBoard && m.navigatingBack && m.boardReturn == ScreenWorkspace) {
+			return
+		}
+		m.screen = ScreenWorkspace
+		m.board = nil
+		m.ws.CurrentBoardPath = ""
+		m.mode = ModeNormal
+		m.detail = nil
+	}
 	if !m.validView(name) {
 		return
 	}
@@ -1258,13 +1277,6 @@ func (m *Model) setView(name string) {
 	}
 	m.view = name
 	m.ws.LastView = name
-	if m.screen == ScreenBoard {
-		m.screen = ScreenWorkspace
-		m.board = nil
-		m.ws.CurrentBoardPath = ""
-		m.mode = ModeNormal
-		m.detail = nil
-	}
 	m.clampSelection()
 	m.adjustColumns()
 	_ = m.ws.Save(m.workspacePath)

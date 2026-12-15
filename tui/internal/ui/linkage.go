@@ -116,9 +116,13 @@ func (m *Model) returnFromLinkage() {
 		m.screen = ScreenInbox
 		return
 	}
-	m.screen = ScreenWorkspace
-	m.clampSelection()
-	m.adjustColumns()
+	if m.linkageReturn == ScreenWorkspace {
+		m.screen = ScreenWorkspace
+		m.clampSelection()
+		m.adjustColumns()
+		return
+	}
+	m.screen = ScreenInbox
 }
 
 func (m *Model) linkageEntries() []linkage.Entry {

@@ -16,7 +16,7 @@ func TestEnterOpensDetailAndEscapeReturnsToBoard(t *testing.T) {
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "# Alpha\n\nBody alpha\n")
 	work := writeNote(t, dir, "work.md", "---\nstatus: work\n---\n# Work item\nBody work\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, work}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, work}})
 	if m.screen != ScreenWorkspace {
 		t.Fatalf("screen = %v, want workspace", m.screen)
 	}
@@ -42,7 +42,7 @@ func TestEnterOpensDetailAndEscapeReturnsToBoard(t *testing.T) {
 func TestShiftMoveWritesWorkspacePlacementOnly(t *testing.T) {
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "# Alpha\n\nSource alpha\n")
-	m := newTestModel(t, Options{Paths: []string{alpha}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha}})
 	before, err := os.ReadFile(alpha)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestShiftMoveWritesWorkspacePlacementOnly(t *testing.T) {
 	if !ok || file.Override != markdown.Backlog {
 		t.Fatalf("override = %#v, want backlog", file)
 	}
-	reloaded := newTestModelAt(t, m.workspacePath, Options{})
+	reloaded := newLegacyTestModelAt(t, m.workspacePath, Options{})
 	if got := reloaded.cardByTitle("Alpha"); got == nil || got.Status != markdown.Backlog {
 		t.Fatalf("reloaded placement = %#v, want Backlog", got)
 	}
@@ -69,7 +69,7 @@ func TestBoardMoveRemoveAndSettingsPreservation(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n  alpha detail\n- [x] Finished\n## Done\n- [ ] Beta\n\n%% kanban:settings\n```\n{\"kanban-plugin\":\"board\"}\n```\n%%\n")
 	linked := writeNote(t, dir, "Linked.md", "# Linked\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	if m.screen != ScreenBoard || m.board == nil {
 		t.Fatalf("screen = %v, want board", m.screen)
 	}
@@ -121,7 +121,7 @@ func TestBoardMoveRemoveAndSettingsPreservation(t *testing.T) {
 func TestExternalBoardChangeBlocksMoveWithoutOverwriting(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## One\n- [ ] Alpha\n## Two\n")
-	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m := newLegacyTestModel(t, Options{Paths: []string{boardPath}})
 	external := readFile(t, boardPath) + "- [ ] External\n"
 	if err := os.WriteFile(boardPath, []byte(external), 0o600); err != nil {
 		t.Fatal(err)
@@ -146,7 +146,7 @@ func TestViewportFollowsFocusAtNarrowAndWideSizes(t *testing.T) {
 		paths = append(paths, writeNote(t, dir, strings.ReplaceAll(string(status), " ", "-")+".md", content))
 		_ = index
 	}
-	m := newTestModel(t, Options{Paths: paths})
+	m := newLegacyTestModel(t, Options{Paths: paths})
 	m.Update(tea.WindowSizeMsg{Width: 44, Height: 18})
 	for i := 0; i < 4; i++ {
 		press(m, tea.KeyPressMsg{Code: tea.KeyRight})
@@ -173,7 +173,7 @@ func TestVerticalScrollFollowsFocus(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		paths = append(paths, writeNote(t, dir, "card-"+string(rune('a'+i))+".md", "# Card "+string(rune('A'+i))+"\n"))
 	}
-	m := newTestModel(t, Options{Paths: paths})
+	m := newLegacyTestModel(t, Options{Paths: paths})
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
 	for i := 0; i < 15; i++ {
 		press(m, tea.KeyPressMsg{Code: tea.KeyDown})
@@ -190,7 +190,7 @@ func TestFilterNarrowsBoardAndEscapeRestores(t *testing.T) {
 	dir := t.TempDir()
 	alpha := writeNote(t, dir, "alpha.md", "# Alpha\n\nfirst\n")
 	beta := writeNote(t, dir, "beta.md", "# Beta\n\nsecond\n")
-	m := newTestModel(t, Options{Paths: []string{alpha, beta}})
+	m := newLegacyTestModel(t, Options{Paths: []string{alpha, beta}})
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
 	press(m, tea.KeyPressMsg{Code: '/', Text: "/"})
 	if m.mode != ModeFilter {
@@ -214,7 +214,7 @@ func TestFilterNarrowsBoardAndEscapeRestores(t *testing.T) {
 func TestEditorSaveRefreshesCardAndRemovesDraft(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "note.md", "---\nstatus: work\n---\n# Old title\nOld body\n")
-	m := newTestModel(t, Options{Paths: []string{note}})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}})
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.editor = func(path string) tea.Cmd {
 		return func() tea.Msg {
@@ -243,7 +243,7 @@ func TestEditorSaveRefreshesCardAndRemovesDraft(t *testing.T) {
 func TestConflictRetainsDraftAndNeverOverwritesDisk(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "note.md", "# Note\noriginal\n")
-	m := newTestModel(t, Options{Paths: []string{note}})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.editor = func(path string) tea.Cmd {
@@ -285,7 +285,7 @@ func TestFixtureLockBlocksEditingAndShowsOwner(t *testing.T) {
 	if err := os.WriteFile(lockPath, []byte(`[{"path":"`+note+`","owner":"Fixture agent","updated":"today"}]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModel(t, Options{Paths: []string{note}, LockPath: lockPath})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}, LockPath: lockPath})
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	content := m.View().Content
 	if !strings.Contains(content, "Locked") || !strings.Contains(content, "Fixture agent") {
@@ -305,7 +305,7 @@ func TestFixtureLockBlocksEditingAndShowsOwner(t *testing.T) {
 func TestPaletteFindsViewsAndOpenBoards(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "note.md", "# Note\n")
-	m := newTestModel(t, Options{Paths: []string{note}})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}})
 	press(m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
 	if m.mode != ModePalette {
 		t.Fatalf("mode = %v, want palette", m.mode)
@@ -332,7 +332,7 @@ func TestNewCardCreatesBackingNoteAndMembership(t *testing.T) {
 	if err := ws.Save(workspacePath); err != nil {
 		t.Fatal(err)
 	}
-	m := newTestModelAt(t, workspacePath, Options{})
+	m := newLegacyTestModelAt(t, workspacePath, Options{})
 	press(m, tea.KeyPressMsg{Code: 'n', Text: "n"})
 	if m.mode != ModePrompt {
 		t.Fatalf("mode = %v, want prompt", m.mode)
@@ -361,7 +361,7 @@ func TestNewCardCreatesBackingNoteAndMembership(t *testing.T) {
 func TestControlCharactersAreSanitizedInRenderedContent(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "evil.md", "---\ntitle: \"\\u001b[31mevil\\u0007 title\"\n---\n# Ignored\nBody\n")
-	m := newTestModel(t, Options{Paths: []string{note}})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	content := m.View().Content
 	if strings.Contains(content, "\x1b") || strings.Contains(content, "\x07") {
@@ -378,7 +378,7 @@ func TestAmbiguousWikiLinkIsReportedAndOpenableOnlyWhenResolved(t *testing.T) {
 	writeNote(t, filepath.Join(vault, "a"), "Note.md", "# A\n")
 	writeNote(t, filepath.Join(vault, "b"), "Note.md", "# B\n")
 	board := writeNote(t, vault, "Board.md", "# Board\nSee [[Note]].\n")
-	m := newTestModel(t, Options{Paths: []string{vault, board}})
+	m := newLegacyTestModel(t, Options{Paths: []string{vault, board}})
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !strings.Contains(m.View().Content, "ambiguous") {
 		t.Errorf("detail does not report ambiguity:\n%s", m.View().Content)
@@ -396,7 +396,7 @@ func TestAmbiguousWikiLinkIsReportedAndOpenableOnlyWhenResolved(t *testing.T) {
 func TestRemovingMembershipThroughMenuKeepsSourceFile(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "note.md", "# Note\n")
-	m := newTestModel(t, Options{Paths: []string{note}})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}})
 	press(m, tea.KeyPressMsg{Code: 'm', Text: "m"})
 	if !selectActionById(t, m, "remove-membership") {
 		t.Fatal("remove-membership action was not available")
@@ -430,6 +430,7 @@ func TestNativeWorkspaceIsRejectedVisibly(t *testing.T) {
 
 // Helpers.
 
+// newTestModel/newTestModelAt exercise public runtime startup behavior.
 func newTestModel(t *testing.T, opts Options) *Model {
 	t.Helper()
 	dir := t.TempDir()
@@ -447,6 +448,46 @@ func newTestModelAt(t *testing.T, workspacePath string, opts Options) *Model {
 		t.Fatal(err)
 	}
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	return m
+}
+
+// newLegacyTestModel/newLegacyTestModelAt target the retained internal
+// aggregate-workspace compatibility surface for legacy domain tests. Public
+// startup/route tests use newTestModel/newTestModelAt directly.
+func newLegacyTestModel(t *testing.T, opts Options) *Model {
+	t.Helper()
+	dir := t.TempDir()
+	opts.WorkspacePath = filepath.Join(dir, "workspace.json")
+	opts.NoColor = true
+	return newLegacyTestModelAt(t, opts.WorkspacePath, opts)
+}
+
+func newLegacyTestModelAt(t *testing.T, workspacePath string, opts Options) *Model {
+	t.Helper()
+	m := newTestModelAt(t, workspacePath, opts)
+	return enterLegacyTestWorkspace(t, m)
+}
+
+func enterLegacyTestWorkspace(t *testing.T, m *Model) *Model {
+	t.Helper()
+	switch m.screen {
+	case ScreenBoard:
+		// Old domain tests expect a board opened at startup to back out to the
+		// retained internal workspace screen rather than public Inbox.
+		m.boardReturn = ScreenWorkspace
+	case ScreenLinkage:
+		m.linkageReturn = ScreenWorkspace
+	case ScreenInbox:
+		m.screen = ScreenWorkspace
+		m.inboxReturn = ScreenInbox
+		m.mode = ModeNormal
+		if m.focusedCard() == nil && len(m.cards) > 0 {
+			m.selectFirstCard()
+		}
+		if len(m.cards) == 0 {
+			m.setMessage("Empty workspace. Press a to add Markdown, o to open a board, ? for help.", false)
+		}
+	}
 	return m
 }
 
@@ -500,7 +541,7 @@ func TestLockArrivingDuringEditKeepsDiskAndDraft(t *testing.T) {
 	dir := t.TempDir()
 	note := writeNote(t, dir, "note.md", "# Original\n")
 	fixture := writeNote(t, dir, "locks.json", "[]")
-	m := newTestModel(t, Options{Paths: []string{note}, LockPath: fixture})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}, LockPath: fixture})
 	m.editor = func(path string) tea.Cmd {
 		return func() tea.Msg {
 			if err := os.WriteFile(path, []byte("# Draft\n"), 0o600); err != nil {
@@ -541,7 +582,7 @@ func TestWorkspaceCannotRegisterSourceNoteAsDisposableDraft(t *testing.T) {
 
 func TestBackingNoteRetryDoesNotCreateDuplicateAfterWorkspaceConflict(t *testing.T) {
 	folder := t.TempDir()
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	if err := m.setNewCardFolder(folder); err != nil {
 		t.Fatal(err)
 	}

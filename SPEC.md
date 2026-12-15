@@ -80,7 +80,7 @@ Restore the workspace on relaunch and resolve bookmarks. Missing or inaccessible
 
 ### Fixed workflow for the aggregate workspace
 
-The five columns below classify imported workspace files. The terminal Inbox is a column-free card wall. Its Copy and Move actions choose a real column from a current, open or recent standalone Kanban board, as defined in the [Inbox transfer amendment](docs/specs/2026-12-15-inbox-kanban-transfers.md).
+The five columns below classify imported workspace files in the original aggregate board. The terminal app now starts in its column-free Inbox unless it opens or restores a standalone Kanban board. It keeps legacy workflow data for compatibility. Standalone boards fit as many readable columns as the terminal width allows. See the [terminal board amendment](docs/specs/2026-12-15-terminal-inbox-default-and-board-layout.md). Its Copy and Move actions choose a real column from a current, open or recent standalone Kanban board, as defined in the [Inbox transfer amendment](docs/specs/2026-12-15-inbox-kanban-transfers.md).
 
 | Column | Meaning |
 | --- | --- |

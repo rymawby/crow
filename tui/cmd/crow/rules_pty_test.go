@@ -150,7 +150,7 @@ func TestRuleAndScriptEditingInARealPTY(t *testing.T) {
 		}
 	}
 
-	expect("Alpha note")
+	expect("Crow · Inbox · Active")
 	send(" ")
 	expect("Automations")
 	send("ur")
@@ -227,14 +227,14 @@ func TestRuleAndScriptEditingInARealPTY(t *testing.T) {
 
 	send("\x1b")
 	time.Sleep(100 * time.Millisecond)
-	send("q")
+	send("\x03")
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		_ = command.Process.Kill()
-		t.Fatalf("the terminal did not exit after q: %q", screen())
+		t.Fatalf("the terminal did not exit after ctrl+c: %q", screen())
 	}
 
 	persisted, err := workspace.Load(workspacePath)
@@ -352,9 +352,9 @@ func TestRuleReviewFitsNarrowPTY(t *testing.T) {
 		}
 	}
 
-	expect("Alpha note")
+	expect("Crow · Inbox · Active")
 	send(" ")
-	expect("Leader")
+	expect("Automations")
 	send("ur")
 	expect("Automation rules")
 	expect("Inbox script")
@@ -375,13 +375,13 @@ func TestRuleReviewFitsNarrowPTY(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	send("\x1b")
 	time.Sleep(100 * time.Millisecond)
-	send("q")
+	send("\x03")
 	done := make(chan error, 1)
 	go func() { done <- command.Wait() }()
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		_ = command.Process.Kill()
-		t.Fatalf("the narrow terminal did not exit after q: %q", screen())
+		t.Fatalf("the narrow terminal did not exit after ctrl+c: %q", screen())
 	}
 }

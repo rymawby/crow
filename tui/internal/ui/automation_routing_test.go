@@ -18,7 +18,7 @@ import (
 func TestLeaderRoutesT3ModesAndShowsMissingConfiguration(t *testing.T) {
 	t.Setenv("CROW_T3_PROJECTS_PATH", t.TempDir()+"/no-projects.json")
 	note := writeNote(t, t.TempDir(), "note.md", "# Fixture\n")
-	m := newTestModel(t, Options{Paths: []string{note}, NoColor: true})
+	m := newLegacyTestModel(t, Options{Paths: []string{note}, NoColor: true})
 	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 	typeText(m, "at")
 	if got := m.View().Content; !strings.Contains(got, "Start and track") || !strings.Contains(got, "Prepare draft") {
@@ -32,7 +32,7 @@ func TestLeaderRoutesT3ModesAndShowsMissingConfiguration(t *testing.T) {
 
 func TestTerminalMovementGuardUsesCurrentBoardRevision(t *testing.T) {
 	board := writeNote(t, t.TempDir(), "Board.md", "---\nkanban-plugin: board\n---\n## First\n- [ ] Fixture\n## Second\n")
-	m := newTestModel(t, Options{Paths: []string{board}})
+	m := newLegacyTestModel(t, Options{Paths: []string{board}})
 	target, ok := m.t3SelectionTarget()
 	if !ok {
 		t.Fatal("fixture did not select a card")

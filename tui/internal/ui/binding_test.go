@@ -58,6 +58,7 @@ func uiBindingModel(t *testing.T, boardText string) (*Model, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	model = enterLegacyTestWorkspace(t, model)
 	if err := model.acknowledgeAutomation(); err != nil {
 		t.Fatal(err)
 	}
@@ -338,6 +339,7 @@ func TestUIBindingReviewDoesNotOfferARebindForANonBoardRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	model = enterLegacyTestWorkspace(t, model)
 	if !model.runAutomationAction("automation-bindings") {
 		t.Fatal("the binding review action was not routed")
 	}

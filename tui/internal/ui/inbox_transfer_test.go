@@ -56,7 +56,7 @@ func startInboxTransfer(t *testing.T, m *Model, kindKey string) {
 }
 
 func TestInboxCardWallIsSpatialResponsiveAndUsesSharedLeader(t *testing.T) {
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	addInboxCapture(t, m, "Alpha capture", time.Unix(1, 0))
 	addInboxCapture(t, m, "Bravo capture", time.Unix(2, 0))
 	addInboxCapture(t, m, "Charlie capture", time.Unix(3, 0))
@@ -204,7 +204,7 @@ func TestInboxTransferDestinationsAreCurrentOpenRecentDeduplicatedAndUnavailable
 	locked := writeNote(t, dir, "Locked.md", "---\nkanban-plugin: board\n---\n## To do\n")
 	lockFile := writeNote(t, dir, "locks.json", `[{"path":"`+locked+`","owner":"Fixture owner"}]`)
 
-	m := newTestModel(t, Options{LockPath: lockFile})
+	m := newLegacyTestModel(t, Options{LockPath: lockFile})
 	addInboxCapture(t, m, "Transfer me", time.Unix(1, 0))
 	m.ws.CurrentBoardPath = current
 	m.ws.OpenBoards = []workspace.OpenBoard{
@@ -278,7 +278,7 @@ func TestInboxTransferDestinationsAreCurrentOpenRecentDeduplicatedAndUnavailable
 	}
 
 	// Empty destination list explains the path to open a board.
-	empty := newTestModel(t, Options{})
+	empty := newLegacyTestModel(t, Options{})
 	addInboxCapture(t, empty, "No destinations", time.Unix(1, 0))
 	openInboxForTest(empty)
 	startInboxTransfer(t, empty, "m")
@@ -293,7 +293,7 @@ func TestInboxTransferDestinationsAreCurrentOpenRecentDeduplicatedAndUnavailable
 func TestInboxTransferChooserListsEmptyFilterHiddenAndDuplicateColumnsAndWritesExactColumn(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n## Empty\n## Archive\n- [ ] Old\n## Archive\n")
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	item := addInboxCapture(t, m, "Reading", time.Unix(1, 0))
 	if err := m.openBoard(boardPath, true); err != nil {
 		t.Fatal(err)
@@ -343,7 +343,7 @@ func TestInboxTransferCancelRevisionLockAndCopyMoveFlows(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [ ] Existing\n## Done\n")
 	original := readFile(t, boardPath)
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	item := addInboxCapture(t, m, "Reading", time.Unix(1, 0))
 	seedTransferBoard(t, m, boardPath, "Board", true, true)
 	openInboxForTest(m)
@@ -486,7 +486,7 @@ rules:
 	}
 	t.Setenv("CROW_AUTOMATION_FOLDER", folder)
 	t.Setenv("CROW_TEST_EVENTS", output)
-	m := newTestModel(t, Options{})
+	m := newLegacyTestModel(t, Options{})
 	addInboxCapture(t, m, "Reading", time.Unix(1, 0))
 	seedTransferBoard(t, m, boardPath, "Board", true, true)
 	if err := m.acknowledgeAutomation(); err != nil {

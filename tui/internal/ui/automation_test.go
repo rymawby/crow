@@ -40,7 +40,7 @@ func uiAutomationModel(t *testing.T, dir string) *Model {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return model
+	return enterLegacyTestWorkspace(t, model)
 }
 
 func writeUIRules(t *testing.T, folder, text string) {

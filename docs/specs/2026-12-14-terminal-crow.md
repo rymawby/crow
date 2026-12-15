@@ -1,10 +1,12 @@
 # Feature · Crow in the terminal
 
-Status: implemented and verified on macOS ARM64 and Linux ARM64/AMD64 for the scoped daily workflow
+Status: implemented and verified on macOS ARM64 and Linux ARM64/AMD64 for the scoped daily workflow; startup/home and board width interpretation amended 2026-12-15
 
 Date: 2026-12-14
 
-Related: [Product spec](../../SPEC.md), [safe writes](../adr/002-safe-markdown-writes.md), [card creation](2026-12-03-add-kanban-card.md), [palette](2026-12-02-command-palette.md), [leader key](2026-12-01-leader-key.md).
+Related: [Product spec](../../SPEC.md), [safe writes](../adr/002-safe-markdown-writes.md), [card creation](2026-12-03-add-kanban-card.md), [palette](2026-12-02-command-palette.md), [leader key](2026-12-01-leader-key.md), and the [Inbox-default and board-layout amendment](2026-12-15-terminal-inbox-default-and-board-layout.md).
+
+> Later amendment (2026-12-15): the terminal app now starts in Inbox unless an explicit/resumable standalone board applies, returns from the last standalone board to Inbox (or its originating screen), retires the fixed aggregate board from normal public keyboard/palette/menu routes while retaining workspace records and headless compatibility, and sizes standalone board columns from actual terminal width up to the board's column count. See [the amendment](2026-12-15-terminal-inbox-default-and-board-layout.md) and [ADR 022](../adr/022-terminal-inbox-default-and-aggregate-board-retirement.md); the earlier workspace-first presentation described below is retained as implementation history.
 
 ## Problem and outcome
 
