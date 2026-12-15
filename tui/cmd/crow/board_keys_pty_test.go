@@ -16,7 +16,7 @@ import (
 )
 
 // TestCrowBoardKeysPTYHelperProcess runs the real terminal UI inside a PTY for
-// TestCommandCardMovementAndDeletionInARealPTY.
+// TestShiftCardMovementAndDeletionInARealPTY.
 func TestCrowBoardKeysPTYHelperProcess(t *testing.T) {
 	if os.Getenv("CROW_BOARD_KEYS_PTY_HELPER") != "1" {
 		return
@@ -24,11 +24,11 @@ func TestCrowBoardKeysPTYHelperProcess(t *testing.T) {
 	os.Exit(run(nil, os.Stdout, os.Stderr))
 }
 
-// TestCommandCardMovementAndDeletionInARealPTY sends CSI-u Super sequences to
-// the compiled terminal binary: Command+Right moves the focused card to Done,
-// Command+Left moves it back, Command+l moves it again, and
-// Command+Backspace deletes the focused card while preserving its linked note.
-func TestCommandCardMovementAndDeletionInARealPTY(t *testing.T) {
+// TestShiftCardMovementAndDeletionInARealPTY drives the compiled terminal
+// binary: Shift+Right moves the focused card to Done, Shift+Left moves it back,
+// Shift+l moves it again, and Shift+Backspace deletes the focused card while
+// preserving its linked note.
+func TestShiftCardMovementAndDeletionInARealPTY(t *testing.T) {
 	if os.Getenv("CROW_BOARD_KEYS_PTY_HELPER") == "1" {
 		t.Skip("helper process")
 	}
@@ -136,20 +136,20 @@ func TestCommandCardMovementAndDeletionInARealPTY(t *testing.T) {
 	}
 
 	expect("Crow · Board · Board")
-	expect("Cmd+←↑↓→ move")
-	send("\x1b[57351;9u") // CSI-u Command+Right
+	expect("Shift+←↑↓→ move")
+	send("\x1b[1;2C") // xterm Shift+Right
 	waitBoard("## To do\n- [ ] Beta\n## Done\n- [ ] Alpha [[Linked]]\n- [ ] Gamma\n")
-	send("\x1b[57350;9u") // CSI-u Command+Left
+	send("\x1b[1;2D") // xterm Shift+Left
 	waitBoard("## To do\n- [ ] Alpha [[Linked]]\n- [ ] Beta\n## Done\n- [ ] Gamma\n")
-	send("\x1b[108;9u") // CSI-u Command+l
+	send("\x1b[108;2u") // CSI-u Shift+l
 	waitBoard("## To do\n- [ ] Beta\n## Done\n- [ ] Alpha [[Linked]]\n- [ ] Gamma\n")
-	send("\x1b[127;9u") // CSI-u Command+Backspace
+	send("\x1b[127;2u") // CSI-u Shift+Backspace
 	waitBoard("## To do\n- [ ] Beta\n## Done\n- [ ] Gamma\n")
 	if strings.Contains(readBoardFile(t, board), "Alpha") {
-		t.Fatalf("Command+Backspace left Alpha in the board:\n%s", readBoardFile(t, board))
+		t.Fatalf("Shift+Backspace left Alpha in the board:\n%s", readBoardFile(t, board))
 	}
 	if got := readBoardFile(t, linked); got != linkedBody {
-		t.Fatalf("Command+Backspace changed the linked note:\n%s", got)
+		t.Fatalf("Shift+Backspace changed the linked note:\n%s", got)
 	}
 	expect("Removed board card")
 

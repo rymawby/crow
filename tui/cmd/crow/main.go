@@ -90,9 +90,8 @@ Keys in the TUI:
   arrows / h j k l             navigate
   enter                        open the focused card
   e                            edit in an isolated draft with a guarded save
-  cmd+arrows or cmd+h j k l    move a card left/down/up/right
-  shift+arrows or shift+h j k l  portable fallback if Command is intercepted
-  cmd+backspace (ctrl+backspace)  delete the focused board card
+  shift+arrows or shift+h j k l  move a card left/down/up/right
+  shift+backspace                delete the focused board card
   space                        leader popup
   m                            full contextual action list
   i                            Inbox (default home; active and filed)

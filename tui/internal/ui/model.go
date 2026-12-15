@@ -802,20 +802,14 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 }
 
-// isBoardDeleteShortcut recognizes Command+Backspace/Delete (Super or Meta
-// terminal encodings) and the portable Ctrl+Backspace fallback. Plain
-// Backspace remains reserved for mode-specific navigation and is never a
-// destructive shortcut by itself.
+// isBoardDeleteShortcut recognizes Shift+Backspace/Delete for removing the
+// focused standalone-board card. Plain Backspace and Command/Ctrl chords
+// remain non-destructive so they do not clash with terminal or OS bindings.
 func isBoardDeleteShortcut(msg tea.KeyPressMsg, mod tea.KeyMod) bool {
 	if msg.Code != tea.KeyBackspace && msg.Code != tea.KeyDelete {
 		return false
 	}
-	switch mod {
-	case tea.ModSuper, tea.ModMeta, tea.ModCtrl:
-		return true
-	default:
-		return false
-	}
+	return mod == tea.ModShift
 }
 
 func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -829,45 +823,13 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 	if isPaletteShortcut(msg) {
 		return m.openPalette()
 	}
-	// Bubble Tea decodes CSI-u Command as Super and xterm-style
-	// modified arrows with the same wire bit as Meta.
 	mod := msg.Mod &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock)
 	if m.screen == ScreenBoard && isBoardDeleteShortcut(msg, mod) {
 		m.removeSelectedBoardCard()
 		return nil
 	}
-	// Command/Super and Meta move the selected card on both board modes, with
-	// the native Command+H/J/K/L letters as well as arrows.
-	if mod == tea.ModSuper || mod == tea.ModMeta {
-		switch msg.Code {
-		case tea.KeyLeft:
-			m.moveSelected(-1, 0)
-			return nil
-		case tea.KeyRight:
-			m.moveSelected(1, 0)
-			return nil
-		case tea.KeyUp:
-			m.moveSelected(0, -1)
-			return nil
-		case tea.KeyDown:
-			m.moveSelected(0, 1)
-			return nil
-		case 'h':
-			m.moveSelected(-1, 0)
-			return nil
-		case 'l':
-			m.moveSelected(1, 0)
-			return nil
-		case 'k':
-			m.moveSelected(0, -1)
-			return nil
-		case 'j':
-			m.moveSelected(0, 1)
-			return nil
-		}
-	}
-	// Shift+arrows stay available as a portable fallback for terminals that
-	// intercept Command+arrow before Crow sees it.
+	// Shift+arrows are the card-movement binding; plain arrows navigate and
+	// Command/Meta chords stay available to the terminal/OS without clashing.
 	if mod == tea.ModShift {
 		switch msg.Code {
 		case tea.KeyLeft:
@@ -884,7 +846,7 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 	}
-	if mod&tea.ModSuper != 0 {
+	if mod&(tea.ModSuper|tea.ModMeta) != 0 {
 		return nil
 	}
 	if msg.Mod&tea.ModAlt != 0 {
