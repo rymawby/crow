@@ -430,14 +430,18 @@ func TestWorkspaceCrossColumnMoveEntersAtTop(t *testing.T) {
 	}
 }
 
-func TestCommandArrowMovesCardInsteadOfChangingFocus(t *testing.T) {
+func TestCommandArrowChordsAreLeftToTheTerminalWithoutMovingOrChangingFocus(t *testing.T) {
 	for name, modifier := range map[string]tea.KeyMod{"Super": tea.ModSuper, "Meta": tea.ModMeta} {
 		t.Run(name, func(t *testing.T) {
 			note := writeNote(t, t.TempDir(), "note.md", "# Move me\n")
 			m := newLegacyTestModel(t, Options{Paths: []string{note}})
+			selection := m.selection
 			press(m, tea.KeyPressMsg{Code: tea.KeyRight, Mod: modifier})
-			if got := m.focusedCard(); got == nil || got.Projection.Title != "Move me" || got.Status.Label() != "Backlog" {
-				t.Fatalf("Command-Right should move and retain focus: %+v", got)
+			if got := m.focusedCard(); got == nil || got.Projection.Title != "Move me" || got.Status.Label() != "Triage" {
+				t.Fatalf("Command-Right should leave the card in Triage: %+v", got)
+			}
+			if m.selection != selection {
+				t.Fatalf("Command-Right changed focus from %+v to %+v", selection, m.selection)
 			}
 			if readFile(t, note) != "# Move me\n" {
 				t.Fatal("movement rewrote the source")
