@@ -342,6 +342,66 @@ func TestBoardLinkedTaskTargetsTheNoteInsteadOfTheBoard(t *testing.T) {
 	}
 }
 
+func TestBoardLinkedTaskAllowsVaultOnlyNoteAgentSession(t *testing.T) {
+	dir := t.TempDir()
+	vault := filepath.Join(dir, "Vault")
+	if err := os.MkdirAll(filepath.Join(vault, ".obsidian"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	note := writeNote(t, vault, "Popscreen Build Funnel.md", "# Popscreen Build Funnel\n\nOriginal spec.\n")
+	boardPath := writeNote(t, vault, filepath.Join("kanban", "Board.md"), "---\nkanban-plugin: board\n---\n## In Progress\n- [ ] [[Popscreen Build Funnel]]\n")
+	boardBefore := readFile(t, boardPath)
+	starter := &fakeAgentStarter{}
+	m := newTestModel(t, Options{
+		Paths:             []string{boardPath, vault},
+		AgentStarter:      starter,
+		AgentExecutable:   func(string) bool { return true },
+		AgentIsolationEnv: testAgentIsolationEnv(),
+	})
+	if m.screen != ScreenBoard || m.board == nil {
+		t.Fatalf("screen=%v board=%#v, want standalone board", m.screen, m.board)
+	}
+	if len(m.ws.Files) != 0 {
+		t.Fatalf("fixture unexpectedly has workspace memberships: %#v", m.ws.Files)
+	}
+
+	openAgentKey(t, m)
+	if m.mode != ModeAgent || m.agent == nil {
+		t.Fatalf("agent session did not open for vault-only linked note: mode=%v message=%q", m.mode, m.message)
+	}
+	spec := m.agent.spec
+	if spec.Kind != "note" || canonicalPathOrClean(spec.Path) != canonicalPathOrClean(note) {
+		t.Fatalf("spec = %#v, want linked vault note %s", spec, note)
+	}
+	wantTarget := "note:" + canonicalPathOrClean(note)
+	if spec.Target.CardID != wantTarget || spec.MemberID != "" {
+		t.Fatalf("target=%#v memberID=%q, want %q with no membership", spec.Target, spec.MemberID, wantTarget)
+	}
+	target, err := m.agentTarget()
+	if err != nil {
+		t.Fatalf("agentTarget failed for vault-only linked note: %v", err)
+	}
+	if target.Key() != spec.Target.Key() {
+		t.Fatalf("agentTarget = %#v, want session target %#v", target, spec.Target)
+	}
+
+	updated := "# Popscreen Build Funnel\n\nImplemented through the linked note.\n"
+	m.agent.draft = updated
+	press(m, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	if got := readFile(t, note); got != updated {
+		t.Fatalf("saved linked note = %q, want %q (message=%q)", got, updated, m.message)
+	}
+	if got := readFile(t, boardPath); got != boardBefore {
+		t.Fatalf("saving the linked note changed the board:\n%s", got)
+	}
+	if len(m.ws.Files) != 0 {
+		t.Fatalf("saving a vault-only linked note added workspace membership: %#v", m.ws.Files)
+	}
+	if starter.StartCount() != 1 {
+		t.Fatalf("provider starts = %d, want one session start", starter.StartCount())
+	}
+}
+
 // --- Detach, reopen and recovery -------------------------------------------
 
 func TestClosingThePanelDetachesALiveProcessAndReopenReusesIt(t *testing.T) {

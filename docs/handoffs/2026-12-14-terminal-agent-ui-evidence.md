@@ -73,8 +73,11 @@ is isolated behind `agents.Terminal.Render`.
   in this checkout).
 - Workspace cards use the stable membership ID. Plain board tasks use the board
   identity plus the task item ID. A board task that is exactly one resolved wiki
-  link targets the linked note and requires that note to be a workspace card
-  before a session may write it.
+  link targets the linked note. **Update 2026-12-15:** a linked note resolved
+  from an authorized vault can open a session and save without being a workspace
+  card, using the existing `note:<canonical>` target identity; see
+  [the vault-linked agent sessions spec](../specs/2026-12-15-vault-linked-agent-sessions.md).
+  Earlier terminal behavior required membership and is superseded.
 - Each session gets a staging directory under the workspace's
   `agent-sessions/` folder containing `draft.md`, `AGENTS.md` and read-only
   `references/` copies. The provider is launched in that directory; the

@@ -274,9 +274,11 @@ func (m *Model) agentSpecForSelection() (agentSpec, error) {
 			return agentSpec{}, errors.New("select a board card before opening a session")
 		}
 		if path, ok := m.linkedNoteForTask(item.Text); ok {
-			member, inWorkspace := m.membershipFor(path)
-			if !inWorkspace {
-				return agentSpec{}, errors.New("add the linked note to the workspace before opening an agent session")
+			// A linked note resolved from an authorized vault is editable through
+			// the isolated note session even when it is not a workspace card.
+			memberID := ""
+			if member, inWorkspace := m.membershipFor(path); inWorkspace {
+				memberID = member.ID
 			}
 			snapshot, err := safeio.Read(path)
 			if err != nil {
@@ -284,8 +286,8 @@ func (m *Model) agentSpecForSelection() (agentSpec, error) {
 			}
 			projection := markdown.Parse(snapshot.Text, filepath.Base(path))
 			return agentSpec{
-				Target: agents.Target{CardID: member.ID}, Title: projection.Title,
-				Kind: "note", Path: path, MemberID: member.ID,
+				Target: m.agentTargetForBoardItem(*item), Title: projection.Title,
+				Kind: "note", Path: path, MemberID: memberID,
 				Base: snapshot.Text, Revision: snapshot.Revision,
 			}, nil
 		}
