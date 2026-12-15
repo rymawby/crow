@@ -1,6 +1,6 @@
 # Feature: Alfred capture for Crow
 
-Status: implemented for the workflow source, staged text/URL/file capture and durable attachments; live Alfred import and native visual checks remain outstanding
+Status: implemented for the workflow source, tracked importable archive, staged text/URL/file capture and durable attachments; live Alfred import and native visual checks remain outstanding
 
 Date: 2026-12-11
 
@@ -29,7 +29,7 @@ Capture ideas and selected material quickly from Alfred into Crow Inbox, includi
 
 ## Design and decisions
 
-Use Alfred's Universal Action and File Action triggers. The workflow source lives in `alfred/CrowCapture`; `scripts/build-alfred-workflow.sh` writes `build/Crow Capture.alfredworkflow`.
+Use Alfred's Universal Action and File Action triggers. The workflow source lives in `alfred/CrowCapture`; `scripts/build-alfred-workflow.sh` writes the tracked importable archive `alfred/Crow Capture.alfredworkflow`.
 
 ### Capture contract
 
@@ -61,7 +61,8 @@ macOS LaunchServices delivers a custom URL to one registered app instance, not b
 
 - New behavior tests were added before the implementation in `CaptureStagingTests` and `AlfredCaptureStoreTests`. The first run failed to compile because `CaptureStagingManifest`, staged parsing and the attachment model did not exist. After implementation, two real failures remained and were fixed: `notePath` was not updated on filing, and the canonical payload had an unintended trailing separator when no attachments were present.
 - Green: `swift test` executed 283 tests with 0 failures. Coverage includes legacy canonical payloads, body/URL preservation and validation, exclusive staged tokens, manifest hashing, traversal/symlink/missing-file rejection, duplicate display names, multi-file one-card capture, staging cleanup, relaunch persistence, request-id mismatch, all-or-nothing partial failure with no attachment store left behind, original-file preservation, filing image/text captures and attachment Markdown links.
-- Workflow checks: `scripts/build-alfred-workflow.sh` runs `plutil -lint`, executes both JXA entry points, and creates an `.alfredworkflow` with `info.plist` at the archive root. `AlfredWorkflowTests` also validates the plist object types, every connection source/destination UID and executable script permissions. Dry-run invocations verified text, HTTP URL, Linkage and multi-file manifest output, including duplicate basenames. The archive has six entries at the root (plist, icon, README, and two scripts plus the scripts directory) and 53,385 uncompressed bytes.
+- Workflow checks: `scripts/build-alfred-workflow.sh` runs `plutil -lint`, executes both JXA entry points, and writes the tracked `alfred/Crow Capture.alfredworkflow` archive with `info.plist` at the archive root. `AlfredWorkflowTests` also validates the plist object types, every connection source/destination UID, executable script permissions, and that the checked-in archive exists and matches the current workflow source bytes. Dry-run invocations verified text, HTTP URL, Linkage and multi-file manifest output, including duplicate basenames. The archive has six entries at the root (plist, icon, README, and two scripts plus the scripts directory).
+- 2026-12-15 tracked archive: `testTrackedWorkflowArchiveMatchesSource` was added first and failed because `alfred/Crow Capture.alfredworkflow` was missing. After pointing `scripts/build-alfred-workflow.sh` at that tracked path, rebuilding it, and including the workflow's `CROW_CAPTURE_CLI` configuration in `info.plist` and README, `swift test --filter AlfredWorkflowTests` passed 2/2 tests (archive entries and byte equality against the current source).
 - Blocked: the workflow was not imported into Alfred in this session, so the keyword/Universal/File triggers were not exercised in Alfred, and `open crow://…` was not sent to a live Crow. Alfred preferences and running Crow instances were left untouched. Native Inbox rows with image thumbnails/Open/Reveal, warm/cold delivery, window activation behavior and smaller native layout remain unverified. Tests exercise the same `receiveIncomingURL`/store path with isolated workspaces instead. Multiple-instance delivery was diagnosed from LaunchServices behavior and documented; no live second-instance experiment was run.
 
 ### Safe recovery
