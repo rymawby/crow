@@ -50,7 +50,9 @@ func (m *Model) openInbox() {
 	m.screen = ScreenInbox
 	m.mode = ModeNormal
 	m.inboxCursor = 0
-	m.setMessage("Inbox · active and filed captures. Enter opens, f files, x removes, tab switches.", false)
+	m.inboxScroll = 0
+	m.inboxTransfer = nil
+	m.setMessage("Inbox · active and filed captures. Enter opens, Space leader, m actions, tab switches.", false)
 }
 
 func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -68,14 +70,22 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.returnFromInbox()
 		return nil
 	case tea.KeyTab:
-		m.inboxTab = (m.inboxTab + 1) % 2
-		m.inboxCursor = 0
+		m.switchInboxTab(1)
+		return nil
+	case tea.KeyLeft:
+		m.moveInboxFocus(-1, 0)
+		return nil
+	case tea.KeyRight:
+		m.moveInboxFocus(1, 0)
 		return nil
 	case tea.KeyUp:
-		m.moveInboxCursor(-1)
+		m.moveInboxFocus(0, -1)
 		return nil
 	case tea.KeyDown:
-		m.moveInboxCursor(1)
+		m.moveInboxFocus(0, 1)
+		return nil
+	case tea.KeySpace:
+		m.openLeader()
 		return nil
 	case tea.KeyEnter:
 		m.activateInboxRow()
@@ -84,19 +94,25 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.Text {
 	case "q":
 		m.returnFromInbox()
+	case "h":
+		m.moveInboxFocus(-1, 0)
+	case "l":
+		m.moveInboxFocus(1, 0)
 	case "j":
-		m.moveInboxCursor(1)
+		m.moveInboxFocus(0, 1)
 	case "k":
-		m.moveInboxCursor(-1)
+		m.moveInboxFocus(0, -1)
 	case "g":
 		m.inboxCursor = 0
+		m.inboxScroll = 0
 	case "G":
 		m.inboxCursor = max(0, len(m.inboxRows())-1)
 	case "v":
-		m.inboxTab = (m.inboxTab + 1) % 2
-		m.inboxCursor = 0
-	case "f", "m", " ":
+		m.switchInboxTab(1)
+	case "f", "m":
 		m.openInboxActions()
+	case " ":
+		m.openLeader()
 	case "o":
 		m.openInboxRowLink()
 	case "u":
@@ -114,6 +130,12 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+func (m *Model) switchInboxTab(delta int) {
+	m.inboxTab = ((m.inboxTab+delta)%2 + 2) % 2
+	m.inboxCursor = 0
+	m.inboxScroll = 0
+}
+
 func (m *Model) returnFromInbox() {
 	m.mode = ModeNormal
 	m.detail = nil
@@ -126,13 +148,77 @@ func (m *Model) returnFromInbox() {
 	m.adjustColumns()
 }
 
-func (m *Model) moveInboxCursor(delta int) {
+const inboxTileHeight = 5
+
+// inboxWallColumns makes the Inbox a responsive card wall: one stacked card
+// column at narrow widths, two at medium widths and three at wide widths.
+func (m *Model) inboxWallColumns() int {
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
+	switch {
+	case width >= 104:
+		return 3
+	case width >= 68:
+		return 2
+	default:
+		return 1
+	}
+}
+
+func inboxTileWidth(width, columns int) int {
+	if width <= 0 {
+		width = 100
+	}
+	if columns <= 1 {
+		return width
+	}
+	const gutter = 2
+	return max(10, (width-gutter*(columns-1))/columns)
+}
+
+// moveInboxFocus moves focus spatially through the card wall. Horizontal Vim
+// and arrow moves stay within a row; vertical moves keep the same card column
+// where the next row allows it. At narrow widths the single stack only moves
+// vertically.
+func (m *Model) moveInboxFocus(dx, dy int) {
 	rows := m.inboxRows()
 	if len(rows) == 0 {
 		m.inboxCursor = 0
+		m.inboxScroll = 0
 		return
 	}
-	m.inboxCursor = clamp(m.inboxCursor+delta, 0, len(rows)-1)
+	cursor := clamp(m.inboxCursor, 0, len(rows)-1)
+	columns := m.inboxWallColumns()
+	if columns <= 1 {
+		if dy != 0 {
+			cursor = clamp(cursor+dy, 0, len(rows)-1)
+		}
+		m.inboxCursor = cursor
+		return
+	}
+	row := cursor / columns
+	col := cursor % columns
+	if dx != 0 {
+		rowStart := row * columns
+		rowEnd := min(len(rows), rowStart+columns)
+		next := cursor + dx
+		if next >= rowStart && next < rowEnd {
+			cursor = next
+		}
+		m.inboxCursor = cursor
+		return
+	}
+	if dy != 0 {
+		maxRow := (len(rows) - 1) / columns
+		targetRow := clamp(row+dy, 0, maxRow)
+		rowStart := targetRow * columns
+		rowWidth := min(columns, len(rows)-rowStart)
+		targetCol := min(col, rowWidth-1)
+		cursor = rowStart + targetCol
+		m.inboxCursor = cursor
+	}
 }
 
 func (m *Model) inboxRows() []inboxRow {
@@ -312,25 +398,11 @@ func (m *Model) inboxActionsFor(item capture.Item) []actionItem {
 		)
 	}
 	if !item.IsFiled() {
-		for _, workflow := range markdown.Workflows {
-			items = append(items, actionItem{ID: "inbox-file:" + string(workflow), Title: "File to " + workflow.Label(), Detail: "Workspace destination", Enabled: true})
-		}
-		if m.board != nil {
-			locked := m.boardLock() != nil
-			for index, column := range m.board.board.Columns {
-				detail := "Board destination"
-				if locked {
-					detail = "Board is locked"
-				}
-				items = append(items, actionItem{
-					ID:      fmt.Sprintf("inbox-board:%d", index),
-					Title:   "File to board column: " + column.Title,
-					Detail:  detail,
-					Enabled: !locked,
-				})
-			}
-		}
-		items = append(items, actionItem{ID: "inbox-remove", Title: "Remove from Inbox…", Detail: "Files are kept", Enabled: true})
+		items = append(items,
+			actionItem{ID: "inbox-copy-board", Title: "Copy to board…", Detail: "Keep this capture Active and add a card to an open or recent board", Enabled: true},
+			actionItem{ID: "inbox-move-board", Title: "Move to board…", Detail: "File this capture into an open or recent board column", Enabled: true},
+			actionItem{ID: "inbox-remove", Title: "Remove from Inbox…", Detail: "Files are kept", Enabled: true},
+		)
 	} else if !item.DestinationIsBoard && item.DestinationPath != "" {
 		items = append(items, actionItem{ID: "inbox-open-destination", Title: "Open filed note", Detail: item.DestinationPath, Enabled: true})
 	}
@@ -349,6 +421,20 @@ func (m *Model) runInboxAction(id string) tea.Cmd {
 		}
 	}
 	switch {
+	case id == "inbox-copy-board" || id == "inbox-move-board":
+		if item == nil || item.IsFiled() {
+			m.setMessage("That Inbox card is no longer active.", true)
+			return nil
+		}
+		kind := "copy"
+		if id == "inbox-move-board" {
+			kind = "move"
+		}
+		m.beginInboxTransfer(kind, item.ID)
+	case id == "inbox-detail":
+		if item != nil {
+			m.openInboxDetail(*item)
+		}
 	case strings.HasPrefix(id, "inbox-file:"):
 		if item == nil {
 			return nil
@@ -452,7 +538,8 @@ func (m *Model) requestInboxFile(target pendingFileTarget) {
 	var result filing.Result
 	var err error
 	if target.useBoard {
-		result, err = filing.ToBoardAtRevisionWithHook(m.ws, m.workspacePath, target.itemID, target.boardPath, target.columnIndex, m.ws.CaptureFolder, m.now(), m.board.snapshot.Revision, m.automationFilingCommitted)
+		guard := func(path string) error { return m.checkWriteLock(path) }
+		result, err = filing.ToBoardAtRevisionGuardedWithHook(m.ws, m.workspacePath, target.itemID, target.boardPath, target.columnIndex, m.ws.CaptureFolder, m.now(), m.board.snapshot.Revision, guard, m.automationFilingCommitted)
 	} else {
 		result, err = filing.ToWorkflowWithHook(m.ws, m.workspacePath, target.itemID, target.workflow, m.ws.CaptureFolder, m.now(), m.automationFilingCommitted)
 	}
@@ -640,6 +727,12 @@ func (m *Model) openInboxDetail(item capture.Item) {
 	if item.IsFiled() {
 		header = append(header, "Filed: "+item.DestinationLabel)
 	}
+	for _, copy := range item.Copies {
+		header = append(header, "Copied: "+titleFor(copy.BoardPath)+" · "+copy.ColumnTitle)
+	}
+	if item.PendingTransfer != nil {
+		header = append(header, "Pending transfer: "+item.PendingTransfer.Kind+" to "+titleFor(item.PendingTransfer.BoardPath)+" · "+item.PendingTransfer.ColumnTitle+" (retry to recover its committed outcome)")
+	}
 	for index, attachment := range item.Attachments {
 		header = append(header, fmt.Sprintf("Attachment %d: %s · %s", index+1, attachment.Name, attachment.Path))
 	}
@@ -689,68 +782,155 @@ func (m *Model) renderInbox() string {
 		} else {
 			body.WriteString("No filed Inbox cards yet.\n")
 		}
+		return m.frame(title, status, body.String(), inboxFooter())
 	}
-	visible := max(1, m.bodyHeight()-3)
-	start := 0
-	if m.inboxCursor >= visible {
-		start = m.inboxCursor - visible + 1
+	width := m.width
+	if width <= 0 {
+		width = 100
 	}
-	for index := start; index < min(start+visible, len(rows)); index++ {
-		row := rows[index]
-		marker := "  "
-		if index == m.inboxCursor {
-			marker = "▶ "
+	columns := m.inboxWallColumns()
+	tileWidth := inboxTileWidth(width, columns)
+	totalTileRows := (len(rows) + columns - 1) / columns
+	visibleTileRows := max(1, m.bodyHeight()/inboxTileHeight)
+	focus := clamp(m.inboxCursor, 0, len(rows)-1)
+	m.inboxCursor = focus
+	focusRow := focus / columns
+	maxScroll := max(0, totalTileRows-visibleTileRows)
+	if focusRow < m.inboxScroll {
+		m.inboxScroll = focusRow
+	}
+	if focusRow >= m.inboxScroll+visibleTileRows {
+		m.inboxScroll = focusRow - visibleTileRows + 1
+	}
+	m.inboxScroll = clamp(m.inboxScroll, 0, maxScroll)
+	startRow := m.inboxScroll
+	endRow := min(totalTileRows, startRow+visibleTileRows)
+	var renderedRows []string
+	for tileRow := startRow; tileRow < endRow; tileRow++ {
+		cells := make([][]string, 0, columns)
+		for col := 0; col < columns; col++ {
+			index := tileRow*columns + col
+			if index >= len(rows) {
+				cells = append(cells, nil)
+				continue
+			}
+			cells = append(cells, m.inboxCardTile(rows[index], index == focus, tileWidth))
 		}
-		if row.pending != nil {
-			state := "incomplete"
-			if row.pending.Reserved {
-				state = "interrupted"
-			}
-			body.WriteString(marker + "! " + display.SanitizeLine(row.pending.Title) + " · " + state + "\n")
-			body.WriteString("   " + display.SanitizeLine(row.pending.Message) + "\n")
-			if preview := firstLine(row.pending.Body); preview != "" {
-				body.WriteString("   " + truncatePlain(display.SanitizeLine(preview), max(10, m.width-6)) + "\n")
-			}
-			body.WriteString("\n")
+		renderedRows = append(renderedRows, joinInboxCardRow(cells, tileWidth, columns))
+	}
+	body.WriteString(strings.Join(renderedRows, "\n"))
+	if startRow > 0 || endRow < totalTileRows {
+		body.WriteString(fmt.Sprintf("\n— cards %d-%d of %d —", startRow*columns+1, min(endRow*columns, len(rows)), len(rows)))
+	}
+	return m.frame(title, status, body.String(), inboxFooter())
+}
+
+func inboxFooter() string {
+	return "arrows/hjkl move   enter detail   tab active/filed   space leader   m actions   o link   u source   x remove   ctrl+l Linkage   esc back"
+}
+
+func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {
+	marker := "  "
+	if selected {
+		marker = "▶ "
+	}
+	contentWidth := max(8, width-1)
+	var lines []string
+	if row.pending != nil {
+		state := "incomplete"
+		if row.pending.Reserved {
+			state = "interrupted"
+		}
+		preview := inboxPreviewLines(row.pending.Body, 2)
+		lines = []string{
+			truncatePlain(marker+"! "+display.SanitizeLine(row.pending.Title)+" · "+state, contentWidth),
+			truncatePlain("   "+display.SanitizeLine(row.pending.Message), contentWidth),
+			truncatePlain("   "+preview[0], contentWidth),
+			truncatePlain("   "+preview[1], contentWidth),
+		}
+		return m.cardSurface(lines, selected, width)
+	}
+	item := row.item
+	var meta []string
+	if item.IsFiled() {
+		meta = append(meta, "filed: "+display.SanitizeLine(item.DestinationLabel))
+	}
+	if item.Origin != "" {
+		meta = append(meta, display.SanitizeLine(item.Origin))
+	}
+	if item.IsFiled() {
+		if item.FiledAt != nil && !item.FiledAt.IsZero() {
+			meta = append(meta, "filed "+item.FiledAt.Format("2006-01-02 15:04"))
+		}
+	} else if !item.CapturedAt.IsZero() {
+		meta = append(meta, "captured "+item.CapturedAt.Format("2006-01-02 15:04"))
+	}
+	if item.RawLink != "" {
+		if item.ReferenceAvailable {
+			meta = append(meta, "link available")
+		} else {
+			meta = append(meta, "link unavailable")
+		}
+	}
+	if item.SourceURL != "" {
+		meta = append(meta, "web source")
+	}
+	if len(item.Attachments) > 0 {
+		meta = append(meta, fmt.Sprintf("%d attachment(s)", len(item.Attachments)))
+	}
+	if len(item.Copies) > 0 {
+		meta = append(meta, fmt.Sprintf("copied %d", len(item.Copies)))
+	}
+	if item.PendingTransfer != nil {
+		meta = append(meta, "transfer pending · retry")
+	}
+	preview := inboxPreviewLines(item.Body, 2)
+	lines = []string{
+		truncatePlain(marker+display.SanitizeLine(item.Title), contentWidth),
+		truncatePlain("   "+strings.Join(meta, " · "), contentWidth),
+		truncatePlain("   "+preview[0], contentWidth),
+		truncatePlain("   "+preview[1], contentWidth),
+	}
+	return m.cardSurface(lines, selected, width)
+}
+
+func inboxPreviewLines(body string, count int) []string {
+	lines := make([]string, 0, count)
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(display.SanitizeLine(line))
+		if trimmed == "" {
 			continue
 		}
-		item := row.item
-		line := marker + display.SanitizeLine(item.Title)
-		if item.IsFiled() {
-			line += " · filed: " + display.SanitizeLine(item.DestinationLabel)
+		lines = append(lines, trimmed)
+		if len(lines) == count {
+			break
 		}
-		body.WriteString(truncatePlain(line, max(10, m.width-2)) + "\n")
-		var meta []string
-		if item.Origin != "" {
-			meta = append(meta, item.Origin)
-		}
-		if !item.CapturedAt.IsZero() {
-			meta = append(meta, item.CapturedAt.Format("2006-01-02 15:04"))
-		}
-		if item.RawLink != "" {
-			if item.ReferenceAvailable {
-				meta = append(meta, "link available")
+	}
+	for len(lines) < count {
+		lines = append(lines, "")
+	}
+	return lines
+}
+
+func joinInboxCardRow(cells [][]string, width, columns int) string {
+	const gutter = 2
+	height := inboxTileHeight
+	lines := make([]string, 0, height)
+	for lineIndex := 0; lineIndex < height; lineIndex++ {
+		var builder strings.Builder
+		for col := 0; col < columns; col++ {
+			if col > 0 {
+				builder.WriteString(strings.Repeat(" ", gutter))
+			}
+			if col < len(cells) && lineIndex < len(cells[col]) {
+				builder.WriteString(cells[col][lineIndex])
 			} else {
-				meta = append(meta, "link unavailable")
+				builder.WriteString(strings.Repeat(" ", width))
 			}
 		}
-		if item.SourceURL != "" {
-			meta = append(meta, "web source")
-		}
-		if len(item.Attachments) > 0 {
-			meta = append(meta, fmt.Sprintf("%d attachment(s)", len(item.Attachments)))
-		}
-		if len(meta) > 0 {
-			body.WriteString("   " + truncatePlain(display.SanitizeLine(strings.Join(meta, " · ")), max(10, m.width-6)) + "\n")
-		}
-		preview := firstLine(item.Body)
-		if preview != "" {
-			body.WriteString("   " + truncatePlain(display.SanitizeLine(preview), max(10, m.width-6)) + "\n")
-		}
-		body.WriteString("\n")
+		lines = append(lines, builder.String())
 	}
-	footer := "tab active/filed   enter open   f file   o link   u source   x remove   p incomplete   ctrl+l Linkage   esc back"
-	return m.frame(title, status, body.String(), footer)
+	return strings.Join(lines, "\n")
 }
 
 func firstLine(value string) string {

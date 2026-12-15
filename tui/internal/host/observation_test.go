@@ -296,3 +296,21 @@ func TestRefreshThreadsDoesNotRewriteTheWorkspaceWhenNothingChanged(t *testing.T
 		t.Fatal("a no-op periodic poll rewrote the workspace and would invalidate the next UI save")
 	}
 }
+
+func TestObservedAdditionFromAnotherWindowDoesNotRedispatchInboxCopy(t *testing.T) {
+	board := filepath.Join(t.TempDir(), "Board.md")
+	ws := workspace.New()
+	item := ws.CommitCapture(capture.Request{Title: "Copied capture"}, "Copied capture", "", nil, nil, time.Unix(1, 0))
+	itemID := 4
+	ws.AddInboxCopy(item.ID, capture.TransferRecord{
+		ID: "fixture-copy", Kind: "copy", BoardPath: board, BoardItemID: &itemID, DestinationRevision: "copy-revision",
+	})
+	change := observation.Change{Kind: observation.Added, Path: board, ItemID: itemID, Revision: "copy-revision"}
+	if !committedFiling(ws, change) {
+		t.Fatal("the observer would redispatch the committed Inbox copy")
+	}
+	change.Revision = "later-revision"
+	if committedFiling(ws, change) {
+		t.Fatal("the old copy receipt suppressed an unrelated later addition")
+	}
+}

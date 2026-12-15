@@ -17,14 +17,16 @@ import (
 	"crow/tui/internal/workspace"
 )
 
-func TestInboxShowsActiveAndFiledAndFilesToWorkflow(t *testing.T) {
+func TestInboxShowsActiveAndFiledAndMovesToBoard(t *testing.T) {
 	dir := t.TempDir()
-	folder := filepath.Join(dir, "inbox")
-	if err := os.MkdirAll(folder, 0o700); err != nil {
+	boardPath := filepath.Join(dir, "Board.md")
+	if err := os.WriteFile(boardPath, []byte("---\nkanban-plugin: board\n---\n## To do\n## Work\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m := newTestModel(t, Options{})
-	m.ws.CaptureFolder = folder
+	m.ws.RecordOpenBoard(boardPath, "Board")
+	m.ws.CurrentBoardPath = boardPath
+	m.ws.RecordRecentBoard(boardPath, "Board")
 	item := m.ws.CommitCapture(capture.Request{Title: "Reading", Origin: "Alfred", Body: "Selected"}, "Reading", "", nil, nil, time.Unix(1, 0))
 	if err := m.ws.Save(m.workspacePath); err != nil {
 		t.Fatal(err)
@@ -37,19 +39,24 @@ func TestInboxShowsActiveAndFiledAndFilesToWorkflow(t *testing.T) {
 		t.Errorf("inbox view = %q", view)
 	}
 	m.openInboxActions()
-	if !selectActionById(t, m, "inbox-file:work") {
-		t.Fatal("the Work filing action was not offered")
+	if selectActionById(t, m, "inbox-file:work") || selectActionById(t, m, "inbox-board:0") {
+		t.Fatal("a terminal workflow-status destination is still offered in Inbox")
+	}
+	if !selectActionById(t, m, "inbox-move-board") {
+		t.Fatal("the Move to board action was not offered")
 	}
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	typeText(m, "1")
+	typeText(m, "2")
 	if len(m.ws.ActiveInbox()) != 0 {
 		t.Errorf("active = %#v", m.ws.ActiveInbox())
 	}
 	filed := m.ws.FiledInbox()
-	if len(filed) != 1 || filed[0].DestinationLabel != "Work" {
+	if len(filed) != 1 || filed[0].DestinationLabel != "Board · Work" {
 		t.Fatalf("filed = %#v", filed)
 	}
-	if _, err := os.Stat(filepath.Join(folder, "reading.md")); err != nil {
-		t.Errorf("backing note missing: %v", err)
+	if got := readFile(t, boardPath); !strings.Contains(got, "## Work\n- [ ] Reading\n  Selected\n") {
+		t.Errorf("board = %q", got)
 	}
 	press(m, tea.KeyPressMsg{Code: tea.KeyTab})
 	if m.inboxTab != 1 {

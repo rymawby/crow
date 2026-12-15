@@ -5,6 +5,7 @@
 package filing
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"unicode"
 
 	"crow/tui/internal/capture"
+	"crow/tui/internal/linkage"
 	"crow/tui/internal/markdown"
 	"crow/tui/internal/safeio"
 	"crow/tui/internal/workspace"
@@ -25,26 +27,46 @@ var (
 	ErrInvalidColumn = errors.New("that board column no longer exists")
 )
 
-// Result describes a successful filing.
+// Result describes a successful filing or copy.
 type Result struct {
-	Item         capture.Item
-	NotePath     string
-	MembershipID string
-	BoardPath    string
-	ColumnTitle  string
-	ColumnID     int
-	Workflow     string
-	BoardItemID  *int
-	Warning      string
+	Item                capture.Item
+	NotePath            string
+	MembershipID        string
+	BoardPath           string
+	ColumnTitle         string
+	ColumnID            int
+	Workflow            string
+	BoardItemID         *int
+	Warning             string
+	Copied              bool
+	AlreadyCopied       bool
+	Recovered           bool
+	TransferID          string
+	DestinationRevision string
 }
 
-// Committed describes a filing that became durable. Kind is "workflow" or
-// "board"; Result carries the destination identity used by automation events.
+// Committed describes a filing that became durable. Kind is "workflow",
+// "board" or "copy"; Result carries the destination identity used by
+// automation events.
 type Committed struct {
 	Kind     string
 	Workflow markdown.Workflow
 	Result   Result
 }
+
+// EventRevision is the stable source revision for committed automation events.
+// A Copy to another destination needs its own revision so each committed
+// destination can emit Destination Added once while repeated copies emit none.
+func (c Committed) EventRevision() string {
+	if c.Kind == "copy" && c.Result.TransferID != "" {
+		return c.Result.Item.ID + ":copy:" + c.Result.TransferID
+	}
+	return c.Result.Item.ID
+}
+
+// Guard checks authorization (for example an advisory lock) immediately before
+// a destination write.
+type Guard func(path string) error
 
 // Hook runs after a durable filing. Its failure is reported in Result.Warning
 // and never rolls the filing back.
@@ -59,7 +81,42 @@ func ToWorkflowWithHook(ws *workspace.Workspace, workspacePath, itemID string, w
 // ToBoardAtRevisionWithHook files an active Inbox card at a captured board
 // revision and then invokes the optional committed hook.
 func ToBoardAtRevisionWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, hook Hook) (Result, error) {
-	return toBoard(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, hook)
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, hook, "move")
+}
+
+// ToBoardAtRevisionGuardedWithHook adds an authorization check immediately
+// before the journaled destination write.
+func ToBoardAtRevisionGuardedWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, guard Guard, hook Hook) (Result, error) {
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, guard, hook, "move")
+}
+
+// CopyToBoard copies an active Inbox capture into a board column without
+// filing or removing the capture.
+func CopyToBoard(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time) (Result, error) {
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, nil, "copy")
+}
+
+// CopyToBoardWithHook copies into a board and invokes the optional committed
+// hook after a durable destination write.
+func CopyToBoardWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, hook Hook) (Result, error) {
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, hook, "copy")
+}
+
+// CopyToBoardAtRevision binds the copy to the reviewed board revision.
+func CopyToBoardAtRevision(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision) (Result, error) {
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, nil, "copy")
+}
+
+// CopyToBoardAtRevisionWithHook binds the copy to the reviewed revision and
+// invokes the optional committed hook only after a durable destination write.
+func CopyToBoardAtRevisionWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, hook Hook) (Result, error) {
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, hook, "copy")
+}
+
+// CopyToBoardAtRevisionGuardedWithHook adds an authorization check immediately
+// before the journaled destination write.
+func CopyToBoardAtRevisionGuardedWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, guard Guard, hook Hook) (Result, error) {
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, guard, hook, "copy")
 }
 
 // ToWorkflow files an active Inbox card into a workflow destination.
@@ -110,41 +167,209 @@ func toWorkflow(ws *workspace.Workspace, workspacePath, itemID string, workflow 
 // board. The board path identifies one source file; columnIndex is its
 // positional identity in the current revision.
 func ToBoard(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time) (Result, error) {
-	return toBoard(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil)
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, nil, "move")
 }
 
 // ToBoardWithHook files into a board and then invokes the optional committed
 // hook. The caller that already displayed a revision should use
 // ToBoardAtRevisionWithHook instead.
 func ToBoardWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, hook Hook) (Result, error) {
-	return toBoard(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, hook)
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, hook, "move")
 }
 
 // ToBoardAtRevision requires the column index to belong to the same board
 // revision the user saw when choosing their destination.
 func ToBoardAtRevision(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision) (Result, error) {
-	return toBoard(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil)
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, nil, "move")
 }
 
-func toBoard(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected *safeio.Revision, hook Hook) (Result, error) {
-	item, ok := activeItem(ws, itemID)
+func canonicalBoardPath(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", errors.New("choose an Obsidian board before filing")
+	}
+	absolute, err := filepath.Abs(raw)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Clean(absolute), nil
+}
+
+// boardIdentityPath resolves symlinks for identity comparisons without
+// changing the path a caller explicitly targeted for its destination record.
+func boardIdentityPath(raw string) string {
+	absolute, err := filepath.Abs(raw)
+	if err != nil {
+		return filepath.Clean(raw)
+	}
+	if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+		absolute = resolved
+	}
+	return filepath.Clean(absolute)
+}
+
+func columnOccurrence(board markdown.Board, index int) int {
+	if index < 0 || index >= len(board.Columns) {
+		return 0
+	}
+	title := board.Columns[index].Title
+	occurrence := 0
+	for prior := 0; prior <= index; prior++ {
+		if board.Columns[prior].Title == title {
+			occurrence++
+		}
+	}
+	return occurrence
+}
+
+func findColumnIdentity(board markdown.Board, title string, occurrence int) int {
+	if occurrence < 1 {
+		occurrence = 1
+	}
+	seen := 0
+	for index, column := range board.Columns {
+		if column.Title != title {
+			continue
+		}
+		seen++
+		if seen == occurrence {
+			return index
+		}
+	}
+	return -1
+}
+
+func findCopyRecord(item capture.Item, boardPath, columnTitle string, occurrence int) (capture.TransferRecord, bool) {
+	identity := boardIdentityPath(boardPath)
+	for _, record := range item.Copies {
+		if boardIdentityPath(record.BoardPath) != identity {
+			continue
+		}
+		if record.ColumnTitle == columnTitle && record.ColumnOccurrence == occurrence {
+			return record, true
+		}
+	}
+	return capture.TransferRecord{}, false
+}
+
+// reconcileInboxTransfer resolves a journaled transfer before a new attempt.
+// It reports reconciled=true only when the earlier board write committed and
+// its Inbox completion has now been recorded (and its hook dispatched).
+func reconcileInboxTransfer(ws *workspace.Workspace, workspacePath, itemID string, now time.Time, hook Hook) (bool, Result, error) {
+	item, ok := ws.InboxItem(itemID)
+	if !ok || item.PendingTransfer == nil {
+		return false, Result{}, nil
+	}
+	pending := *item.PendingTransfer
+	snapshot, err := safeio.Read(pending.BoardPath)
+	if err != nil {
+		return false, Result{}, fmt.Errorf("the pending transfer to %s cannot be verified because the board is unavailable; choose another destination or retry: %w", pending.BoardPath, err)
+	}
+	committed := false
+	currentRevision := snapshot.Revision.String()
+	switch {
+	case currentRevision == pending.PlannedRevision:
+		committed = true
+	case currentRevision == pending.ReviewedRevision:
+		committed = false
+	default:
+		return false, Result{}, fmt.Errorf("the board at %s changed after an interrupted transfer; Crow cannot verify whether it committed. The capture and transfer record were kept for review", pending.BoardPath)
+	}
+	previous := item
+	record, hadRecord := ws.InboxRequests[item.RequestID]
+	if !committed {
+		ws.SetInboxPendingTransfer(itemID, nil)
+		if err := ws.Save(workspacePath); err != nil {
+			restoreItem(ws, previous, record, hadRecord)
+			return false, Result{}, fmt.Errorf("the previous transfer could not be cleared: %w", err)
+		}
+		return false, Result{}, nil
+	}
+	board := markdown.ParseBoard(snapshot.Text)
+	columnID := pending.ColumnID
+	if index := findColumnIdentity(board, pending.ColumnTitle, pending.ColumnOccurrence); index >= 0 {
+		columnID = board.Columns[index].ID
+	}
+	newItemID := locateInserted(snapshot.Text, columnID, pending.TaskText)
+	title := strings.TrimSuffix(filepath.Base(pending.BoardPath), filepath.Ext(pending.BoardPath))
+	label := title + " · " + pending.ColumnTitle
+	if pending.Kind == "copy" {
+		copyRecord := capture.TransferRecord{
+			ID: pending.ID, Kind: "copy", BoardPath: pending.BoardPath,
+			ColumnTitle: pending.ColumnTitle, ColumnOccurrence: pending.ColumnOccurrence,
+			ColumnID: columnID, BoardItemID: newItemID, DestinationRevision: currentRevision,
+			CompletedAt: linkage.Time{Time: now.UTC()},
+		}
+		if !ws.AddInboxCopy(itemID, copyRecord) {
+			restoreItem(ws, previous, record, hadRecord)
+			return false, Result{}, ErrNotActive
+		}
+		if err := ws.Save(workspacePath); err != nil {
+			restoreItem(ws, previous, record, hadRecord)
+			return false, Result{}, fmt.Errorf("the committed copy could not be recorded: %w", err)
+		}
+		updated, _ := ws.InboxItem(itemID)
+		result := Result{
+			Item: updated, BoardPath: pending.BoardPath, ColumnTitle: pending.ColumnTitle,
+			ColumnID: columnID, BoardItemID: newItemID, Copied: true, Recovered: true,
+			TransferID: copyRecord.ID, DestinationRevision: currentRevision,
+		}
+		if updated.NotePath != "" {
+			result.NotePath = updated.NotePath
+		}
+		if warning := runHook(hook, Committed{Kind: "copy", Result: result}); warning != "" {
+			result.Warning = warning
+		}
+		return true, result, nil
+	}
+	ws.MarkInboxFiled(itemID, label, true, pending.BoardPath, "", newItemID, "", currentRevision, now)
+	ws.SetInboxPendingTransfer(itemID, nil)
+	if err := ws.Save(workspacePath); err != nil {
+		restoreItem(ws, previous, record, hadRecord)
+		return false, Result{}, fmt.Errorf("the recovered move could not be recorded: %w", err)
+	}
+	filed, _ := ws.InboxItem(itemID)
+	result := Result{
+		Item: filed, BoardPath: pending.BoardPath, ColumnTitle: pending.ColumnTitle,
+		ColumnID: columnID, BoardItemID: newItemID, Recovered: true,
+		DestinationRevision: currentRevision,
+	}
+	if filed.NotePath != "" {
+		result.NotePath = filed.NotePath
+	}
+	if warning := runHook(hook, Committed{Kind: "board", Result: result}); warning != "" {
+		result.Warning = warning
+	}
+	return true, result, nil
+}
+
+func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected *safeio.Revision, guard Guard, hook Hook, kind string) (Result, error) {
+	item, ok := ws.InboxItem(itemID)
 	if !ok {
 		return Result{}, ErrNotActive
 	}
-	if strings.TrimSpace(boardPath) == "" {
-		return Result{}, errors.New("choose an Obsidian board before filing")
+	if item.PendingTransfer != nil {
+		reconciled, result, err := reconcileInboxTransfer(ws, workspacePath, itemID, now, hook)
+		if err != nil {
+			return Result{}, err
+		}
+		if reconciled {
+			return result, nil
+		}
+		item, ok = ws.InboxItem(itemID)
+		if !ok {
+			return Result{}, ErrNotActive
+		}
 	}
-	absolute, err := filepath.Abs(boardPath)
+	if item.IsFiled() {
+		return Result{}, ErrNotActive
+	}
+	canonical, err := canonicalBoardPath(boardPath)
 	if err != nil {
 		return Result{}, err
 	}
-	canonical := filepath.Clean(absolute)
 	snapshot, err := safeio.Read(canonical)
 	if err != nil {
 		return Result{}, fmt.Errorf("the board could not be read: %w", err)
-	}
-	if expected != nil && snapshot.Revision != *expected {
-		return Result{}, errors.New("the board changed on disk; reload it and choose the destination again")
 	}
 	if !markdown.IsKanbanBoard(snapshot.Text) {
 		return Result{}, errors.New("the destination lacks an Obsidian Kanban board marker")
@@ -154,6 +379,29 @@ func toBoard(ws *workspace.Workspace, workspacePath, itemID, boardPath string, c
 		return Result{}, ErrInvalidColumn
 	}
 	column := board.Columns[columnIndex]
+	occurrence := columnOccurrence(board, columnIndex)
+	if kind == "copy" {
+		if record, ok := findCopyRecord(item, canonical, column.Title, occurrence); ok {
+			result := Result{
+				Item: item, BoardPath: canonical, ColumnTitle: record.ColumnTitle,
+				ColumnID: record.ColumnID, BoardItemID: record.BoardItemID,
+				Copied: true, AlreadyCopied: true, TransferID: record.ID,
+				DestinationRevision: record.DestinationRevision,
+			}
+			if item.NotePath != "" {
+				result.NotePath = item.NotePath
+			}
+			return result, nil
+		}
+	}
+	if expected != nil && snapshot.Revision != *expected {
+		return Result{}, errors.New("the board changed on disk; reload it and choose the destination again")
+	}
+	if guard != nil {
+		if err := guard(canonical); err != nil {
+			return Result{}, fmt.Errorf("the destination is blocked: %w", err)
+		}
+	}
 	taskText, err := boardTaskText(item)
 	if err != nil {
 		return Result{}, err
@@ -165,27 +413,97 @@ func toBoard(ws *workspace.Workspace, workspacePath, itemID, boardPath string, c
 	if err != nil {
 		return Result{}, fmt.Errorf("the card could not be inserted: %w", err)
 	}
+	plannedSum := sha256.Sum256([]byte(updated))
+	plannedRevision := safeio.Revision(plannedSum).String()
+	pending := &capture.PendingTransfer{
+		ID: capture.NewID(), Kind: kind, BoardPath: canonical,
+		ColumnTitle: column.Title, ColumnOccurrence: occurrence, ColumnID: column.ID,
+		ReviewedRevision: snapshot.Revision.String(), PlannedRevision: plannedRevision,
+		TaskText:  taskText,
+		CreatedAt: linkage.Time{Time: now.UTC()},
+	}
+	previous := item
+	record, hadRecord := ws.InboxRequests[item.RequestID]
+	ws.SetInboxPendingTransfer(itemID, pending)
+	if err := ws.Save(workspacePath); err != nil {
+		restoreItem(ws, previous, record, hadRecord)
+		return Result{}, fmt.Errorf("the transfer could not be prepared: %w", err)
+	}
+	if guard != nil {
+		if err := guard(canonical); err != nil {
+			ws.SetInboxPendingTransfer(itemID, nil)
+			if saveErr := ws.Save(workspacePath); saveErr != nil {
+				restoreItem(ws, previous, record, hadRecord)
+			}
+			return Result{}, fmt.Errorf("the destination is blocked: %w", err)
+		}
+	}
 	written, err := safeio.Save(canonical, updated, snapshot.Revision)
 	if err != nil {
-		return Result{}, fmt.Errorf("the board changed on disk; the Inbox card was kept: %w", err)
+		ws.SetInboxPendingTransfer(itemID, nil)
+		if saveErr := ws.Save(workspacePath); saveErr != nil {
+			restoreItem(ws, previous, record, hadRecord)
+		}
+		if errors.Is(err, safeio.ErrChanged) {
+			return Result{}, fmt.Errorf("the board changed on disk; the Inbox card was kept: %w", err)
+		}
+		return Result{}, fmt.Errorf("the board could not be saved; the Inbox card was kept: %w", err)
 	}
 	newItemID := locateInserted(updated, column.ID, taskText)
 	title := strings.TrimSuffix(filepath.Base(canonical), filepath.Ext(canonical))
 	label := title + " · " + column.Title
-
-	previous := item
-	record, hadRecord := ws.InboxRequests[item.RequestID]
-	ws.MarkInboxFiled(item.ID, label, true, canonical, "", newItemID, "", written.Revision.String(), now)
+	currentRevision := written.Revision.String()
+	if kind == "copy" {
+		copyRecord := capture.TransferRecord{
+			ID: pending.ID, Kind: "copy", BoardPath: canonical,
+			ColumnTitle: column.Title, ColumnOccurrence: occurrence, ColumnID: column.ID,
+			BoardItemID: newItemID, DestinationRevision: currentRevision,
+			CompletedAt: linkage.Time{Time: now.UTC()},
+		}
+		if !ws.AddInboxCopy(itemID, copyRecord) {
+			restoreItem(ws, previous, record, hadRecord)
+			_ = rollbackBoard(canonical, snapshot.Text, written.Revision)
+			return Result{}, ErrNotActive
+		}
+		if err := ws.Save(workspacePath); err != nil {
+			restoreItem(ws, previous, record, hadRecord)
+			rollbackErr := rollbackBoard(canonical, snapshot.Text, written.Revision)
+			if rollbackErr != nil {
+				ws.SetInboxPendingTransfer(itemID, pending)
+				return Result{}, fmt.Errorf("the Inbox could not be saved: %v; the board was updated and a retry will recover without duplicating the task: %v", err, rollbackErr)
+			}
+			return Result{}, fmt.Errorf("the Inbox could not be saved; the board was restored: %w", err)
+		}
+		updatedItem, _ := ws.InboxItem(itemID)
+		result := Result{
+			Item: updatedItem, BoardPath: canonical, ColumnTitle: column.Title,
+			ColumnID: column.ID, BoardItemID: newItemID, Copied: true,
+			TransferID: copyRecord.ID, DestinationRevision: currentRevision,
+		}
+		if updatedItem.NotePath != "" {
+			result.NotePath = updatedItem.NotePath
+		}
+		if warning := runHook(hook, Committed{Kind: "copy", Result: result}); warning != "" {
+			result.Warning = warning
+		}
+		return result, nil
+	}
+	ws.MarkInboxFiled(itemID, label, true, canonical, "", newItemID, "", currentRevision, now)
+	ws.SetInboxPendingTransfer(itemID, nil)
 	if err := ws.Save(workspacePath); err != nil {
 		restoreItem(ws, previous, record, hadRecord)
 		rollbackErr := rollbackBoard(canonical, snapshot.Text, written.Revision)
 		if rollbackErr != nil {
-			return Result{}, fmt.Errorf("the Inbox could not be saved: %v; the board could not be restored: %v", err, rollbackErr)
+			ws.SetInboxPendingTransfer(itemID, pending)
+			return Result{}, fmt.Errorf("the Inbox could not be saved: %v; the board was updated and a retry will recover without duplicating the task: %v", err, rollbackErr)
 		}
 		return Result{}, fmt.Errorf("the Inbox could not be saved; the board was restored: %w", err)
 	}
-	filed, _ := ws.InboxItem(item.ID)
-	result := Result{Item: filed, BoardPath: canonical, ColumnTitle: column.Title, ColumnID: column.ID, BoardItemID: newItemID}
+	filed, _ := ws.InboxItem(itemID)
+	result := Result{
+		Item: filed, BoardPath: canonical, ColumnTitle: column.Title,
+		ColumnID: column.ID, BoardItemID: newItemID, DestinationRevision: currentRevision,
+	}
 	if filed.NotePath != "" {
 		result.NotePath = filed.NotePath
 	}

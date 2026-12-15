@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -127,22 +128,47 @@ func (m *Model) automationCaptureCommitted(committed ingress.Committed) error {
 }
 
 // automationFilingCommitted is the hook a filing caller installs on
-// filing.ToWorkflowWithHook / ToBoardAtRevisionWithHook.
+// filing.ToWorkflowWithHook / ToBoardAtRevisionWithHook / CopyToBoard... A
+// Copy emits only Destination Added; a move emits Inbox Removed and Destination
+// Added after the destination write has durably committed.
 func (m *Model) automationFilingCommitted(committed filing.Committed) error {
 	h, err := m.automationHost()
 	if err != nil {
 		return err
 	}
-	outcome, err := h.DispatchCommitted(host.FilingEvent(committed.Result, committed.Workflow), committed.Result.Item.ID)
-	if err != nil {
-		return err
+	events := []automation.Event{}
+	if committed.Kind != "copy" {
+		events = append(events, host.InboxRemovedEvent(committed.Result.Item))
+	}
+	events = append(events, host.FilingEvent(committed.Result, committed.Workflow))
+	revision := committed.EventRevision()
+	var firstErr error
+	dispatched := false
+	for _, event := range events {
+		outcome, err := h.DispatchCommitted(event, revision)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if outcome.Warning != "" && firstErr == nil {
+			firstErr = errors.New(outcome.Warning)
+		}
+		if !outcome.Duplicate && len(outcome.Runs) > 0 {
+			dispatched = true
+		}
 	}
 	m.reloadWorkspaceFromDisk()
-	if outcome.Duplicate {
-		return nil
+	if firstErr != nil {
+		return firstErr
 	}
-	if len(outcome.Runs) > 0 {
-		m.setMessage("Automation dispatched for the filed card.", false)
+	if dispatched {
+		if committed.Kind == "copy" {
+			m.setMessage("Automation dispatched for the copied card.", false)
+		} else {
+			m.setMessage("Automation dispatched for the filed card.", false)
+		}
 	}
 	return nil
 }

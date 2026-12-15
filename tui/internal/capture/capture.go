@@ -77,6 +77,38 @@ type Attachment struct {
 	IsImage   bool   `json:"isImage"`
 }
 
+// TransferRecord is one durable Copy destination completed for an Inbox
+// capture. Copies leave the capture active and never populate Filed history.
+// ColumnOccurrence is the 1-based duplicate-heading occurrence at the reviewed
+// board revision.
+type TransferRecord struct {
+	ID                  string       `json:"id"`
+	Kind                string       `json:"kind,omitempty"`
+	BoardPath           string       `json:"boardPath"`
+	ColumnTitle         string       `json:"columnTitle"`
+	ColumnOccurrence    int          `json:"columnOccurrence"`
+	ColumnID            int          `json:"columnID"`
+	BoardItemID         *int         `json:"boardItemID,omitempty"`
+	DestinationRevision string       `json:"destinationRevision,omitempty"`
+	CompletedAt         linkage.Time `json:"completedAt"`
+}
+
+// PendingTransfer journals a destination write before the board is changed so
+// an interrupted or partially failed transfer can report its actual outcome
+// and retry without writing a duplicate task.
+type PendingTransfer struct {
+	ID               string       `json:"id"`
+	Kind             string       `json:"kind"` // copy or move
+	BoardPath        string       `json:"boardPath"`
+	ColumnTitle      string       `json:"columnTitle"`
+	ColumnOccurrence int          `json:"columnOccurrence"`
+	ColumnID         int          `json:"columnID"`
+	ReviewedRevision string       `json:"reviewedRevision"`
+	PlannedRevision  string       `json:"plannedRevision"`
+	TaskText         string       `json:"taskText"`
+	CreatedAt        linkage.Time `json:"createdAt"`
+}
+
 // Item is one persistent Inbox arrival.
 type Item struct {
 	ID                  string             `json:"id"`
@@ -100,6 +132,8 @@ type Item struct {
 	DestinationCardID   string             `json:"destinationCardID,omitempty"`
 	DestinationRevision string             `json:"destinationRevision,omitempty"`
 	DestinationItemID   *int               `json:"destinationItemID,omitempty"`
+	Copies              []TransferRecord   `json:"copies,omitempty"`
+	PendingTransfer     *PendingTransfer   `json:"pendingTransfer,omitempty"`
 }
 
 func (i Item) IsFiled() bool { return i.FiledAt != nil }

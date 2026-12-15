@@ -336,8 +336,10 @@ type Model struct {
 
 	inboxCursor   int
 	inboxTab      int
+	inboxScroll   int
 	inboxReturn   Screen
 	inboxTarget   *capture.Item
+	inboxTransfer *inboxTransferState
 	linkageCursor int
 	linkageFilter string
 	linkageReturn Screen

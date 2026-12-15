@@ -89,6 +89,27 @@ func (m *Model) ensureVisible() {
 		m.clampDetailScroll()
 		return
 	}
+	if m.screen == ScreenInbox {
+		inboxRows := m.inboxRows()
+		if len(inboxRows) == 0 {
+			m.inboxCursor = 0
+			m.inboxScroll = 0
+			return
+		}
+		m.inboxCursor = clamp(m.inboxCursor, 0, len(inboxRows)-1)
+		columns := m.inboxWallColumns()
+		totalRows := (len(inboxRows) + columns - 1) / columns
+		visibleRows := max(1, m.bodyHeight()/inboxTileHeight)
+		focusRow := m.inboxCursor / columns
+		if focusRow < m.inboxScroll {
+			m.inboxScroll = focusRow
+		}
+		if focusRow >= m.inboxScroll+visibleRows {
+			m.inboxScroll = focusRow - visibleRows + 1
+		}
+		m.inboxScroll = clamp(m.inboxScroll, 0, max(0, totalRows-visibleRows))
+		return
+	}
 	rows := max(1, (m.bodyHeight()-2)/4)
 	if m.screen == ScreenBoard && m.board != nil {
 		columns := m.boardColumns()
