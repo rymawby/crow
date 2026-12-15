@@ -86,8 +86,9 @@ The destination defaults to Crow Terminal's workspace. Migration refuses to repl
 | `Tab` / `Shift+Tab` | Next / previous column |
 | `Enter` | Open the focused card or board card |
 | `e` | Edit the focused note in `$VISUAL` or `$EDITOR` (default `vi`) |
-| `Shift+H` `Shift+J` `Shift+K` `Shift+L` or `Shift`+arrows | Move the selected card left/down/up/right |
-| `Command`+arrows | Move the selected card when the terminal sends Command as Super or Meta |
+| `Command`+arrows or `Command`+`H` `J` `K` `L` | Move the selected card left/down/up/right when the terminal sends Command as Super or Meta |
+| `Shift`+arrows or `Shift+H` `Shift+J` `Shift+K` `Shift+L` | Portable fallback for moving the selected card when the terminal intercepts Command |
+| `Command+Backspace` or `Ctrl+Backspace` | Standalone board: delete the focused card (linked notes are kept; locks and external-change checks apply) |
 | `Space` | Bottom-right leader popup with command keys and groups (Inbox and board aware) |
 | `m` | Full contextual action list |
 | `i` | Inbox, including pending captures and filed history (default home screen) |
@@ -103,7 +104,7 @@ The destination defaults to Crow Terminal's workspace. Migration refuses to repl
 | `Esc` | Go back, close an overlay, clear a board filter, or return to Inbox from a board |
 | `q` / `Ctrl+C` | Quit |
 
-If your terminal handles Command+arrow itself, use Shift+arrow or uppercase H/J/K/L. Plain arrows only change focus.
+Command+arrows and Command+H/J/K/L are the primary movement shortcuts. If your terminal handles Command+arrow itself, use Shift+arrows or uppercase H/J/K/L as a fallback. Plain arrows only change focus. Command+Backspace deletes the focused board card using the same guarded board write and lock checks as Remove card; Ctrl+Backspace is the portable fallback.
 
 On a standalone board, press `Space m b` to move a card to an eligible board column, `Space n t` to create a card, or `Space f o` to open another marked board. Use `Backspace` to go back a group, `Esc` to close, or arrows and `Enter` to choose a visible row. Crow lists duplicate column names with their original numbers. Board columns are sized from the actual terminal width with a readable minimum and gaps, show as many columns as fit up to the board’s own column count, and preserve the focused column across resizes and horizontal navigation.
 
