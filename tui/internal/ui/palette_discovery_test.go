@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	"crow/tui/internal/workspace"
 )
 
 // drivePaletteDiscovery executes the command chain the palette schedules for
@@ -324,6 +326,52 @@ func TestPaletteRequiresAFreshSelectionWhenABoardChangesBeforeActivation(t *test
 	}
 	if item := paletteItemByID(m, "board:"+boardPath); item == nil || item.Enabled {
 		t.Errorf("board row = %#v, want it disabled after the failed activation", item)
+	}
+}
+
+func TestPaletteCloseBoardOnlyListsOpenBoards(t *testing.T) {
+	dir := t.TempDir()
+	vault := filepath.Join(dir, "vault")
+	if err := os.MkdirAll(filepath.Join(vault, ".obsidian"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	openBoard := writeNote(t, vault, "Open Board.md", "---\nkanban-plugin: board\n---\n## To do\n")
+	recentBoard := writeNote(t, vault, "Recent Board.md", "---\nkanban-plugin: board\n---\n## To do\n")
+	discoveredBoard := writeNote(t, vault, "Discovered Board.md", "---\nkanban-plugin: board\n---\n## To do\n")
+	ws := workspace.New()
+	ws.AddVault("vault-1", vault)
+	ws.RecordOpenBoard(openBoard, "Open Board")
+	ws.RecordRecentBoard(recentBoard, "Recent Board")
+	workspacePath := filepath.Join(dir, "workspace.json")
+	if err := ws.Save(workspacePath); err != nil {
+		t.Fatal(err)
+	}
+	m := newTestModelAt(t, workspacePath, Options{})
+	cmd := press(m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
+	if m.mode != ModePalette || m.palette == nil {
+		t.Fatalf("Ctrl+P did not open the command palette: mode=%v", m.mode)
+	}
+	drivePaletteDiscovery(t, m, cmd)
+	for _, path := range []string{openBoard, recentBoard, discoveredBoard} {
+		if !hasPaletteItem(m, "board:"+path) && !hasPaletteItem(m, "board:"+cleanPalettePath(path)) {
+			t.Fatalf("palette lost Board row for %s", filepath.Base(path))
+		}
+	}
+	if !hasPaletteItem(m, "board-close:"+openBoard) {
+		t.Fatalf("open board lost its Close board command: %#v", m.palette.items)
+	}
+	for _, path := range []string{recentBoard, discoveredBoard} {
+		if hasPaletteItem(m, "board-close:"+path) || hasPaletteItem(m, "board-close:"+cleanPalettePath(path)) {
+			t.Errorf("palette created Close board command for non-open board %s", filepath.Base(path))
+		}
+	}
+	typeText(m, "close")
+	items := m.rankedPaletteItems()
+	if len(items) != 1 || !strings.Contains(items[0].ID, openBoard) || items[0].Kind != "Command" {
+		t.Fatalf("query close items = %#v, want only the open board Close board command", items)
+	}
+	if !strings.Contains(items[0].Title, "Close board: Open Board") {
+		t.Fatalf("Close board title = %q, want Open Board", items[0].Title)
 	}
 }
 

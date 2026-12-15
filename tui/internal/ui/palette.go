@@ -149,7 +149,6 @@ func (m *Model) paletteDiscoveryCmd(generation int, token *paletteDiscoveryToken
 			title := titleFor(path)
 			msg.items = append(msg.items,
 				paletteItem{ID: "board:" + path, Title: title, Detail: path, Kind: "Board", Enabled: true},
-				paletteItem{ID: "board-close:" + path, Title: "Close board: " + title, Detail: "The board file is kept", Kind: "Command", Enabled: true},
 			)
 			msg.found++
 		}
