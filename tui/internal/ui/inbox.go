@@ -52,14 +52,15 @@ func (m *Model) openInbox() {
 	m.inboxCursor = 0
 	m.inboxScroll = 0
 	m.inboxTransfer = nil
-	m.setMessage("Inbox · active and filed captures. Enter opens, Space leader, m actions, tab switches.", false)
+	m.setMessage("Inbox · active and filed captures. Enter opens, b jumps to boards, Space leader, m actions, tab switches.", false)
 }
 
 func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
+	if isPaletteShortcut(msg) {
+		return m.openPalette()
+	}
 	if msg.Mod&tea.ModCtrl != 0 {
 		switch msg.Code {
-		case 'p':
-			return m.openPalette()
 		case 'l':
 			m.openLinkage()
 			return nil
@@ -123,12 +124,14 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "x":
 		m.removeInboxRow()
 	case "a":
-		m.openPrompt("add-file", "Add Markdown file", "", "Enter adds a workspace membership; the note stays discoverable in Ctrl+P.")
+		m.openPrompt("add-file", "Add Markdown file", "", "Enter adds a workspace membership; the note stays searchable in Ctrl+P.")
 	case "p":
 		m.resumeFirstPending()
 	case "r":
 		m.reloadWorkspaceFromDisk()
 		m.setMessage("Reloaded Inbox from disk.", false)
+	case "b":
+		return m.openBoardJump()
 	case "?":
 		m.mode = ModeHelp
 	}
@@ -839,7 +842,7 @@ func (m *Model) renderInbox() string {
 }
 
 func inboxFooter() string {
-	return "arrows/hjkl move   enter detail   tab active/filed   space leader   m actions   o link   u source   x remove   ctrl+l Linkage   esc back"
+	return "arrows/hjkl move   enter detail   tab active/filed   b boards   space leader   m actions   o link   u source   x remove   ctrl+l Linkage   esc back"
 }
 
 func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {

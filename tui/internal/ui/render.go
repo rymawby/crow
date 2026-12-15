@@ -702,10 +702,23 @@ func (m *Model) renderPalette() string {
 		}
 		body.WriteString(marker + m.paletteItemTitle(item) + "  [" + item.Kind + "]\n")
 	}
-	if len(items) == 0 {
-		body.WriteString("No matching destinations. Esc closes the palette.\n")
+	title := "Crow · Command palette"
+	status := "Type to search commands, boards, views and authorized notes."
+	if m.palette != nil && m.palette.boardsOnly {
+		title = "Crow · Jump to board"
+		status = "Type to filter Kanban boards · enter opens"
 	}
-	status := "Type to search views, boards, authorized notes, drafts and commands."
+	if len(items) == 0 {
+		if m.palette != nil && m.palette.boardsOnly {
+			if m.palette.scanning {
+				body.WriteString("Scanning authorized paths for Kanban boards…\n")
+			} else {
+				body.WriteString("No Kanban boards are available. Esc closes the board jump.\n")
+			}
+		} else {
+			body.WriteString("No matching destinations. Esc closes the palette.\n")
+		}
+	}
 	if m.palette != nil {
 		var hints []string
 		if m.palette.notice != "" {
@@ -715,16 +728,20 @@ func (m *Model) renderPalette() string {
 		case m.palette.scanning:
 			hints = append(hints, fmt.Sprintf("Indexing authorized boards… %d/%d", m.palette.scanned, m.palette.total))
 		case m.palette.total > 0:
-			hints = append(hints, fmt.Sprintf("Indexed %d authorized notes · %d board(s)", m.palette.total, m.palette.found))
+			hints = append(hints, fmt.Sprintf("Indexed %d authorized Markdown files · %d board(s)", m.palette.total, m.palette.found))
 		}
-		if query == "" && len(m.ws.RecentBoards) > paletteRecentOpeningLimit {
+		if !m.palette.boardsOnly && query == "" && len(m.ws.RecentBoards) > paletteRecentOpeningLimit {
 			hints = append(hints, fmt.Sprintf("showing %d of %d recents", paletteRecentOpeningLimit, len(m.ws.RecentBoards)))
 		}
 		if len(hints) > 0 {
-			status = strings.Join(hints, " · ") + " · type to search"
+			if m.palette.boardsOnly {
+				status = strings.Join(hints, " · ") + " · type to filter"
+			} else {
+				status = strings.Join(hints, " · ") + " · type to search"
+			}
 		}
 	}
-	return m.frame("Crow · Command palette", status, body.String(), "↑↓ move   enter open   esc close")
+	return m.frame(title, status, body.String(), "↑↓ move   enter open   esc close")
 }
 
 func (m *Model) renderPrompt() string {

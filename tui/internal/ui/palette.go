@@ -36,13 +36,53 @@ type paletteDiscoveryMsg struct {
 }
 
 func (m *Model) openPalette() tea.Cmd {
+	return m.openPaletteSurface(false)
+}
+
+// openBoardJump opens the palette surface restricted to Kanban board
+// destinations. It is the Inbox quick-jump list, backed by the same
+// background discovery and pre-activation marker check as the palette.
+func (m *Model) openBoardJump() tea.Cmd {
+	return m.openPaletteSurface(true)
+}
+
+func (m *Model) openPaletteSurface(boardsOnly bool) tea.Cmd {
 	m.cancelPaletteDiscovery()
 	m.paletteGen++
-	m.palette = &paletteState{discoveryIndex: -1}
+	m.palette = &paletteState{discoveryIndex: -1, boardsOnly: boardsOnly}
 	m.palette.items = m.buildPaletteItems()
 	m.palette.cursor = firstEnabledPaletteItem(m.rankedPaletteItems())
 	m.mode = ModePalette
 	return m.startPaletteDiscovery()
+}
+
+// isPaletteShortcut recognizes the terminal forms of the command palette
+// chord: Ctrl+P, Command/Super+P, Ctrl+Shift+P (for remappers that swap
+// Command and Control), and the terminal-friendly uppercase P. Option is
+// reserved for text composition and never opens the palette.
+func isPaletteShortcut(msg tea.KeyPressMsg) bool {
+	if msg.Mod&tea.ModAlt != 0 {
+		return false
+	}
+	isP := msg.Code == 'p' || msg.Code == 'P' || msg.Text == "p" || msg.Text == "P"
+	if !isP {
+		return false
+	}
+	mod := msg.Mod &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock)
+	switch {
+	case mod == 0:
+		return msg.Code == 'P' || msg.Text == "P"
+	case mod == tea.ModShift:
+		return msg.Code == 'P' || msg.Text == "P"
+	case mod&tea.ModCtrl != 0:
+		return true
+	case mod&tea.ModSuper != 0:
+		return true
+	case mod&tea.ModMeta != 0:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *Model) cancelPaletteDiscovery() {
@@ -65,6 +105,9 @@ func (m *Model) startPaletteDiscovery() tea.Cmd {
 	paths := make([]string, 0, len(m.authorized))
 	for _, path := range m.authorized {
 		if !strings.EqualFold(filepath.Ext(path), ".md") {
+			continue
+		}
+		if m.vaultExclusions.Excludes(path) {
 			continue
 		}
 		if known[cleanPalettePath(path)] {
@@ -381,7 +424,7 @@ func (m *Model) buildPaletteItems() []paletteItem {
 	seenBoards := map[string]bool{}
 	addBoard := func(path, title string, recentRank int) {
 		clean := filepath.Clean(path)
-		if seenBoards[clean] {
+		if m.vaultExclusions.Excludes(path) || seenBoards[clean] {
 			return
 		}
 		seenBoards[clean] = true
@@ -472,6 +515,9 @@ func (m *Model) buildPaletteItems() []paletteItem {
 		if !strings.EqualFold(filepath.Ext(path), ".md") {
 			continue
 		}
+		if m.vaultExclusions.Excludes(path) {
+			continue
+		}
 		// Workspace members are discoverable notes too; the aggregate board is
 		// retired, so ordinary palette discovery/detail is how they stay reachable.
 		add(paletteItem{ID: "note:" + path, Title: titleFor(path), Detail: path, Kind: "Note", Enabled: true})
@@ -493,11 +539,29 @@ func (m *Model) rankedPaletteItems() []paletteItem {
 	}
 	query := strings.TrimSpace(m.palette.query)
 	items := append([]paletteItem(nil), m.palette.items...)
+	if m.palette.boardsOnly {
+		boards := make([]paletteItem, 0, len(items))
+		for _, item := range items {
+			if item.Kind == "Board" && strings.HasPrefix(item.ID, "board:") {
+				boards = append(boards, item)
+			}
+		}
+		items = boards
+	}
 	if query == "" {
+		if m.palette.boardsOnly {
+			// The quick-jump list shows every known board so a single key
+			// followed by arrows or a short query reaches any of them.
+			return items
+		}
 		// The opening list keeps the catalog order and a short Recent Boards
-		// section. Older recents stay in items so a query can find them.
+		// section. Authorized notes are search-only and older recents stay in
+		// items so a nonempty query can find them.
 		capped := make([]paletteItem, 0, len(items))
 		for _, item := range items {
+			if item.Kind == "Note" {
+				continue
+			}
 			if item.Recent && item.RecentRank >= paletteRecentOpeningLimit {
 				continue
 			}
@@ -857,11 +921,13 @@ func (m *Model) dispatchPalette(id string) tea.Cmd {
 
 func (m *Model) paletteItemTitle(item paletteItem) string {
 	title := display.SanitizeLine(item.Title)
-	if item.Detail != "" {
-		title += " · " + display.SanitizeLine(item.Detail)
-	}
+	// Put the disabled reason before the path detail so narrow terminals keep
+	// the actionable explanation visible instead of truncating it away.
 	if !item.Enabled && item.Reason != "" {
 		title += "  — " + display.SanitizeLine(item.Reason)
+	}
+	if item.Detail != "" {
+		title += " · " + display.SanitizeLine(item.Detail)
 	}
 	return title
 }
