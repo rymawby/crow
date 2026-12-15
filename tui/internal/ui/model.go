@@ -802,6 +802,22 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 }
 
+// isBoardDeleteShortcut recognizes Command+Backspace/Delete (Super or Meta
+// terminal encodings) and the portable Ctrl+Backspace fallback. Plain
+// Backspace remains reserved for mode-specific navigation and is never a
+// destructive shortcut by itself.
+func isBoardDeleteShortcut(msg tea.KeyPressMsg, mod tea.KeyMod) bool {
+	if msg.Code != tea.KeyBackspace && msg.Code != tea.KeyDelete {
+		return false
+	}
+	switch mod {
+	case tea.ModSuper, tea.ModMeta, tea.ModCtrl:
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.Text
 	if m.screen == ScreenInbox {
@@ -816,7 +832,43 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 	// Bubble Tea decodes CSI-u Command as Super and xterm-style
 	// modified arrows with the same wire bit as Meta.
 	mod := msg.Mod &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock)
-	if mod == tea.ModSuper || mod == tea.ModMeta || mod == tea.ModShift {
+	if m.screen == ScreenBoard && isBoardDeleteShortcut(msg, mod) {
+		m.removeSelectedBoardCard()
+		return nil
+	}
+	// Command/Super and Meta move the selected card on both board modes, with
+	// the native Command+H/J/K/L letters as well as arrows.
+	if mod == tea.ModSuper || mod == tea.ModMeta {
+		switch msg.Code {
+		case tea.KeyLeft:
+			m.moveSelected(-1, 0)
+			return nil
+		case tea.KeyRight:
+			m.moveSelected(1, 0)
+			return nil
+		case tea.KeyUp:
+			m.moveSelected(0, -1)
+			return nil
+		case tea.KeyDown:
+			m.moveSelected(0, 1)
+			return nil
+		case 'h':
+			m.moveSelected(-1, 0)
+			return nil
+		case 'l':
+			m.moveSelected(1, 0)
+			return nil
+		case 'k':
+			m.moveSelected(0, -1)
+			return nil
+		case 'j':
+			m.moveSelected(0, 1)
+			return nil
+		}
+	}
+	// Shift+arrows stay available as a portable fallback for terminals that
+	// intercept Command+arrow before Crow sees it.
+	if mod == tea.ModShift {
 		switch msg.Code {
 		case tea.KeyLeft:
 			m.moveSelected(-1, 0)

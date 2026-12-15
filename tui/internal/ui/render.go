@@ -376,7 +376,7 @@ func (m *Model) renderWorkspaceScreen() string {
 		title += fmt.Sprintf(" · %d vaults unavailable", len(m.vaultUnavailable))
 	}
 	status := m.statusLine()
-	footer := "? help   Shift+←↑↓→ move   Enter open   Space leader   / filter   Ctrl+P palette"
+	footer := "? help   Cmd+←↑↓→ move   Enter open   Space leader   / filter   Ctrl+P palette"
 	return m.frame(title, status, body, footer)
 }
 
@@ -516,7 +516,7 @@ func (m *Model) renderBoardScreen() string {
 	if lock := m.boardLock(); lock != nil {
 		title += " · LOCKED by " + lock.Owner
 	}
-	footer := "? help   Shift+←↑↓→ move   Enter open   Esc back   Ctrl+P palette"
+	footer := "? help   Cmd+←↑↓→ move   Enter open   Esc back   Ctrl+P palette"
 	return m.frame(title, m.boardStatusLine(), body, footer)
 }
 
