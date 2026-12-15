@@ -658,6 +658,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd := m.handleKey(msg)
 		m.ensureVisible()
 		return m, cmd
+	case tea.PasteMsg:
+		cmd := m.handlePaste(msg.Content)
+		m.ensureVisible()
+		return m, cmd
 	case agentTickMsg:
 		m.agentTicking = false
 		m.pollAgents()
