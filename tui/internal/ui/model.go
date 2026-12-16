@@ -352,6 +352,7 @@ type Model struct {
 	boardReturn   Screen
 	inboxTarget   *capture.Item
 	inboxTransfer *inboxTransferState
+	boardTransfer *boardTransferState
 	linkageCursor int
 	linkageFilter string
 	linkageReturn Screen
@@ -542,6 +543,7 @@ func New(opts Options) (*Model, error) {
 			_ = m.ws.Save(m.workspacePath)
 		}
 	}
+	m.reconcileBoardMovesOnStartup()
 	// Establish the observation baseline synchronously at launch so a capture
 	// that arrives while the first screen is rendering is not folded into an
 	// offline-edit baseline.

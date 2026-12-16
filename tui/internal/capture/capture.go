@@ -106,6 +106,7 @@ type PendingTransfer struct {
 	ReviewedRevision string       `json:"reviewedRevision"`
 	PlannedRevision  string       `json:"plannedRevision"`
 	TaskText         string       `json:"taskText"`
+	InsertedLines    int          `json:"insertedLines,omitempty"`
 	CreatedAt        linkage.Time `json:"createdAt"`
 }
 
@@ -134,6 +135,7 @@ type Item struct {
 	DestinationItemID   *int               `json:"destinationItemID,omitempty"`
 	Copies              []TransferRecord   `json:"copies,omitempty"`
 	PendingTransfer     *PendingTransfer   `json:"pendingTransfer,omitempty"`
+	TaskSource          *TaskSource        `json:"taskSource,omitempty"`
 }
 
 func (i Item) IsFiled() bool { return i.FiledAt != nil }

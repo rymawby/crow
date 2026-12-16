@@ -34,6 +34,7 @@ type inboxBoardCandidate struct {
 type inboxColumnCandidate struct {
 	Index      int
 	ID         int
+	ColumnID   int
 	Title      string
 	Occurrence int
 	Total      int
@@ -177,7 +178,19 @@ func (m *Model) beginInboxTransfer(kind, itemID string) {
 }
 
 func (m *Model) inboxTransferBoards() []inboxBoardCandidate {
+	return m.transferBoards("")
+}
+
+func (m *Model) transferBoards(excludeRawPath string) []inboxBoardCandidate {
 	seen := map[string]bool{}
+	exclude := ""
+	if strings.TrimSpace(excludeRawPath) != "" {
+		if canonical, err := canonicalPath(excludeRawPath); err == nil {
+			exclude = canonical
+		} else {
+			exclude = filepath.Clean(excludeRawPath)
+		}
+	}
 	var boards []inboxBoardCandidate
 	add := func(rawPath, title, group string) {
 		if strings.TrimSpace(rawPath) == "" {
@@ -186,6 +199,9 @@ func (m *Model) inboxTransferBoards() []inboxBoardCandidate {
 		canonical, err := canonicalPath(rawPath)
 		if err != nil {
 			canonical = filepath.Clean(rawPath)
+		}
+		if exclude != "" && canonical == exclude {
+			return
 		}
 		if seen[canonical] {
 			return
@@ -290,6 +306,7 @@ func (m *Model) selectInboxTransferBoard(index int, path, key string) tea.Cmd {
 		columns = append(columns, inboxColumnCandidate{
 			Index:      columnIndex,
 			ID:         column.ID,
+			ColumnID:   column.ID,
 			Title:      column.Title,
 			Occurrence: running[column.Title],
 			Total:      counts[column.Title],
@@ -336,7 +353,16 @@ func (m *Model) selectInboxTransferColumn(index int) tea.Cmd {
 	kind := state.kind
 	itemID := state.itemID
 	boardPath := state.boardPath
-	columnIndex := state.columns[index].Index
+	column := state.columns[index]
+	if err := m.boardRuntimeConflict(m.boardCardIdentityForPath(boardPath), boardPath, func(id int) bool {
+		return id > column.ColumnID
+	}); err != nil {
+		m.inboxTransfer = nil
+		m.closeLeader()
+		m.setMessage("Transfer blocked: "+display.SanitizeLine(err.Error()), true)
+		return nil
+	}
+	columnIndex := column.Index
 	reviewed := state.reviewedRevision
 	m.inboxTransfer = nil
 	m.closeLeader()

@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"crow/tui/internal/automation"
 	"crow/tui/internal/capture"
 	"crow/tui/internal/linkage"
 	"crow/tui/internal/markdown"
@@ -292,6 +293,13 @@ func reconcileInboxTransfer(ws *workspace.Workspace, workspacePath, itemID strin
 	newItemID := locateInserted(snapshot.Text, columnID, pending.TaskText)
 	title := strings.TrimSuffix(filepath.Base(pending.BoardPath), filepath.Ext(pending.BoardPath))
 	label := title + " · " + pending.ColumnTitle
+	previousRuns := append([]automation.Run(nil), ws.Automation.Runs...)
+	restoreRuns := func() { ws.Automation.Runs = previousRuns }
+	insertedLines := pendingTransferInsertedLines(pending)
+	if err := remapBoardAutomationRuns(ws, pending.BoardPath, remapInsertedLines(columnID, insertedLines), nil); err != nil {
+		restoreRuns()
+		return false, Result{}, fmt.Errorf("the board was updated, but task-scoped automation history could not be migrated safely; retry will recover after clearing the blocking run (%w); the capture and transfer record were kept for review", err)
+	}
 	if pending.Kind == "copy" {
 		copyRecord := capture.TransferRecord{
 			ID: pending.ID, Kind: "copy", BoardPath: pending.BoardPath,
@@ -300,10 +308,12 @@ func reconcileInboxTransfer(ws *workspace.Workspace, workspacePath, itemID strin
 			CompletedAt: linkage.Time{Time: now.UTC()},
 		}
 		if !ws.AddInboxCopy(itemID, copyRecord) {
+			restoreRuns()
 			restoreItem(ws, previous, record, hadRecord)
 			return false, Result{}, ErrNotActive
 		}
 		if err := ws.Save(workspacePath); err != nil {
+			restoreRuns()
 			restoreItem(ws, previous, record, hadRecord)
 			return false, Result{}, fmt.Errorf("the committed copy could not be recorded: %w", err)
 		}
@@ -324,6 +334,7 @@ func reconcileInboxTransfer(ws *workspace.Workspace, workspacePath, itemID strin
 	ws.MarkInboxFiled(itemID, label, true, pending.BoardPath, "", newItemID, "", currentRevision, now)
 	ws.SetInboxPendingTransfer(itemID, nil)
 	if err := ws.Save(workspacePath); err != nil {
+		restoreRuns()
 		restoreItem(ws, previous, record, hadRecord)
 		return false, Result{}, fmt.Errorf("the recovered move could not be recorded: %w", err)
 	}
@@ -402,16 +413,28 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 			return Result{}, fmt.Errorf("the destination is blocked: %w", err)
 		}
 	}
+	if err := checkPendingTransferForBoard(ws, canonical, "transfer"); err != nil {
+		return Result{}, err
+	}
 	taskText, err := boardTaskText(item)
 	if err != nil {
 		return Result{}, err
 	}
-	if err := materializeNote(item); err != nil {
-		return Result{}, err
+	var updated string
+	if item.TaskSource != nil {
+		updated, err = markdown.InsertTaskBlock(snapshot.Text, column.ID, taskText)
+	} else {
+		updated, err = markdown.InsertTask(snapshot.Text, column.ID, taskText)
 	}
-	updated, err := markdown.InsertTask(snapshot.Text, column.ID, taskText)
 	if err != nil {
 		return Result{}, fmt.Errorf("the card could not be inserted: %w", err)
+	}
+	insertedLines := markdown.LineCount(updated) - markdown.LineCount(snapshot.Text)
+	if err := validateInboxBoardInsertState(ws, canonical, board, column, insertedLines); err != nil {
+		return Result{}, err
+	}
+	if err := materializeNote(item); err != nil {
+		return Result{}, err
 	}
 	plannedSum := sha256.Sum256([]byte(updated))
 	plannedRevision := safeio.Revision(plannedSum).String()
@@ -419,7 +442,7 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 		ID: capture.NewID(), Kind: kind, BoardPath: canonical,
 		ColumnTitle: column.Title, ColumnOccurrence: occurrence, ColumnID: column.ID,
 		ReviewedRevision: snapshot.Revision.String(), PlannedRevision: plannedRevision,
-		TaskText:  taskText,
+		TaskText: taskText, InsertedLines: insertedLines,
 		CreatedAt: linkage.Time{Time: now.UTC()},
 	}
 	previous := item
@@ -453,6 +476,24 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 	title := strings.TrimSuffix(filepath.Base(canonical), filepath.Ext(canonical))
 	label := title + " · " + column.Title
 	currentRevision := written.Revision.String()
+	previousRuns := append([]automation.Run(nil), ws.Automation.Runs...)
+	restoreRuns := func() { ws.Automation.Runs = previousRuns }
+	if err := remapBoardAutomationRuns(ws, canonical, remapInsertedLines(column.ID, pending.InsertedLines), nil); err != nil {
+		restoreRuns()
+		ws.SetInboxPendingTransfer(itemID, nil)
+		if saveErr := ws.Save(workspacePath); saveErr != nil {
+			restoreItem(ws, previous, record, hadRecord)
+		}
+		rollbackErr := rollbackBoard(canonical, snapshot.Text, written.Revision)
+		if rollbackErr != nil {
+			ws.SetInboxPendingTransfer(itemID, pending)
+			if saveErr := ws.Save(workspacePath); saveErr != nil {
+				restoreItem(ws, previous, record, hadRecord)
+			}
+			return Result{}, fmt.Errorf("task-scoped automation history could not be shifted safely (%v); the board was updated and a retry will recover without duplicating the task: %v", err, rollbackErr)
+		}
+		return Result{}, fmt.Errorf("task-scoped automation history could not be shifted safely; the board was restored: %w", err)
+	}
 	if kind == "copy" {
 		copyRecord := capture.TransferRecord{
 			ID: pending.ID, Kind: "copy", BoardPath: canonical,
@@ -461,11 +502,13 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 			CompletedAt: linkage.Time{Time: now.UTC()},
 		}
 		if !ws.AddInboxCopy(itemID, copyRecord) {
+			restoreRuns()
 			restoreItem(ws, previous, record, hadRecord)
 			_ = rollbackBoard(canonical, snapshot.Text, written.Revision)
 			return Result{}, ErrNotActive
 		}
 		if err := ws.Save(workspacePath); err != nil {
+			restoreRuns()
 			restoreItem(ws, previous, record, hadRecord)
 			rollbackErr := rollbackBoard(canonical, snapshot.Text, written.Revision)
 			if rollbackErr != nil {
@@ -491,6 +534,7 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 	ws.MarkInboxFiled(itemID, label, true, canonical, "", newItemID, "", currentRevision, now)
 	ws.SetInboxPendingTransfer(itemID, nil)
 	if err := ws.Save(workspacePath); err != nil {
+		restoreRuns()
 		restoreItem(ws, previous, record, hadRecord)
 		rollbackErr := rollbackBoard(canonical, snapshot.Text, written.Revision)
 		if rollbackErr != nil {
@@ -531,7 +575,33 @@ func activeItem(ws *workspace.Workspace, itemID string) (capture.Item, bool) {
 	return item, true
 }
 
+func pendingTransferInsertedLines(pending capture.PendingTransfer) int {
+	if pending.InsertedLines > 0 {
+		return pending.InsertedLines
+	}
+	normalized := strings.ReplaceAll(pending.TaskText, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	lines := strings.Split(normalized, "\n")
+	for len(lines) > 0 && strings.TrimSpace(lines[0]) == "" {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	if len(lines) == 0 {
+		return 0
+	}
+	return len(lines)
+}
+
 func boardTaskText(item capture.Item) (string, error) {
+	if item.TaskSource != nil {
+		text, err := item.TaskSource.Markdown()
+		if err != nil {
+			return "", fmt.Errorf("the captured board task cannot be reconstructed: %w", err)
+		}
+		return text, nil
+	}
 	if item.NotePath != "" {
 		if info, err := os.Stat(item.NotePath); err == nil && info.Mode().IsRegular() {
 			name := strings.TrimSuffix(filepath.Base(item.NotePath), filepath.Ext(item.NotePath))
@@ -656,14 +726,18 @@ func rollbackBoard(path, text string, revision safeio.Revision) error {
 func locateInserted(boardText string, columnID int, taskText string) *int {
 	first := strings.Split(strings.ReplaceAll(strings.ReplaceAll(taskText, "\r\n", "\n"), "\r", "\n"), "\n")[0]
 	first = strings.TrimSpace(first)
-	first = strings.TrimPrefix(first, "- [ ] ")
+	if len(first) >= 6 && (strings.HasPrefix(first, "- [") || strings.HasPrefix(first, "* [")) &&
+		first[4] == ']' && (first[3] == ' ' || first[3] == 'x' || first[3] == 'X') &&
+		(first[5] == ' ' || first[5] == '\t') {
+		first = strings.TrimSpace(first[6:])
+	}
 	board := markdown.ParseBoard(boardText)
 	for _, column := range board.Columns {
 		if column.ID != columnID {
 			continue
 		}
 		for _, item := range column.Cards {
-			if strings.TrimSpace(item.Text) == strings.TrimSpace(first) {
+			if strings.TrimSpace(item.Text) == first {
 				id := item.ID
 				return &id
 			}

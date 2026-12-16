@@ -297,12 +297,19 @@ func (m *Model) boardCardIdentity() string {
 	if m.board == nil {
 		return ""
 	}
-	if member, ok := m.membershipFor(m.board.path); ok {
+	return m.boardCardIdentityForPath(m.board.path)
+}
+
+func (m *Model) boardCardIdentityForPath(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	if member, ok := m.membershipFor(path); ok {
 		return member.ID
 	}
-	canonical, err := canonicalPath(m.board.path)
+	canonical, err := canonicalPath(path)
 	if err != nil {
-		canonical = filepath.Clean(m.board.path)
+		canonical = filepath.Clean(path)
 	}
 	return "board:" + canonical
 }

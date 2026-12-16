@@ -391,6 +391,10 @@ func (m *Model) contextActions() []actionItem {
 			items = append(items, actionItem{ID: fmt.Sprintf("board-col:%d", column.ID), Title: "Move to column: " + column.Title, Detail: fmt.Sprintf("Column %d", index+1), Enabled: item != nil && index != m.board.selection.Col})
 		}
 		items = append(items,
+			actionItem{ID: "board-move-inbox", Title: "Move to Inbox", Detail: "Create an Inbox capture and remove this card; linked notes are kept", Enabled: item != nil},
+			actionItem{ID: "board-move-board", Title: "Move to board…", Detail: "Choose another board and column; linked notes are kept", Enabled: item != nil},
+		)
+		items = append(items,
 			actionItem{ID: "new-card", Title: "New board card", Enabled: true},
 			actionItem{ID: "new-markdown", Title: "New Markdown card", Detail: "Create a note and reference it", Enabled: m.boardLock() == nil},
 			actionItem{ID: "add-column", Title: "Add column…", Enabled: m.boardLock() == nil},
@@ -563,6 +567,10 @@ func (m *Model) runAction(id string) tea.Cmd {
 			}
 			m.mode = ModeConfirm
 		}
+	case "board-move-inbox":
+		m.beginBoardTransfer("inbox")
+	case "board-move-board":
+		m.beginBoardTransfer("board")
 	case "remove-card":
 		item := m.selectedBoardItem()
 		if item != nil {
