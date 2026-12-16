@@ -191,7 +191,8 @@ func TestStandaloneBoardWideCharactersStayInsideLaneAndWidgetBoundaries(t *testi
 		t.Fatalf("second lane text starts at display column %d, want lane 40 + gap 2 + 3 header cells = 45: %q", prefixWidth, header)
 	}
 	// A wide-character card must stay inside lane one; lane two's card starts
-	// after lane one (40) + gap (2) + its own leading card marker/check (7).
+	// after lane one (40) + gap (2) + its own leading band/marker (3). The
+	// checkbox prefix was removed from card titles, so no extra cells apply.
 	cardLine := ""
 	for _, line := range strings.Split(view, "\n") {
 		if strings.Contains(line, "界") && strings.Contains(line, "🚀") {
@@ -206,7 +207,7 @@ func TestStandaloneBoardWideCharactersStayInsideLaneAndWidgetBoundaries(t *testi
 		t.Fatalf("wide-character card line width = %d, want %d for %q", got, width, cardLine)
 	}
 	rocketIndex := strings.Index(cardLine, "🚀")
-	if got := runewidth.StringWidth(cardLine[:rocketIndex]); got != 49 {
-		t.Fatalf("second card starts at display column %d, want 40 + 2 + 7 = 49: %q", got, cardLine)
+	if got := runewidth.StringWidth(cardLine[:rocketIndex]); got != 45 {
+		t.Fatalf("second card starts at display column %d, want 40 + 2 + 3 = 45: %q", got, cardLine)
 	}
 }

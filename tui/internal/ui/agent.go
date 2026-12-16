@@ -74,6 +74,19 @@ type agentRuntime struct {
 	startedAt        time.Time
 	lastProcessKind  agents.ProcessKind
 	recovered        bool
+	// runActive is true while a submitted turn is in flight. It is set on
+	// submit and cleared once the provider leaves its running state, so the
+	// "working" claim ends when the turn finishes, not only when the process
+	// exits.
+	runActive bool
+
+	// nvim is the embedded Neovim editor for the Crow draft. It edits the
+	// staging edit.md; pollAgentNvim merges its writes back into draft. It runs
+	// unsandboxed (the user's own editor) and is started explicitly with ctrl+e.
+	nvim     *agents.Terminal
+	nvimPath string
+	nvimLast string
+	nvimNote string
 }
 
 func (m *Model) configureAgent(opts Options) {
@@ -93,6 +106,13 @@ func (m *Model) configureAgent(opts Options) {
 	m.agentExecutable = opts.AgentExecutable
 	if m.agentExecutable == nil {
 		m.agentExecutable = func(name string) bool {
+			_, err := exec.LookPath(name)
+			return err == nil
+		}
+	}
+	m.agentEditorExec = opts.AgentEditorExecutable
+	if m.agentEditorExec == nil {
+		m.agentEditorExec = func(name string) bool {
 			_, err := exec.LookPath(name)
 			return err == nil
 		}
@@ -146,19 +166,68 @@ func (m *Model) agentTickCmd() tea.Cmd {
 	return tea.Tick(250*time.Millisecond, func(time.Time) tea.Msg { return agentTickMsg{} })
 }
 
-// stopAgentHost stops a runtime that may never have reached the host stage.
-func stopAgentHost(runtime *agentRuntime) {
-	if runtime != nil && runtime.host != nil {
+// stopAgentHost stops a runtime that may never have reached the host stage. It
+// also stops the embedded editor, which is tied to the same session and staging
+// directory. The editor is flushed first so an unwritten Neovim buffer is not
+// silently killed. It returns false without stopping the host when the editor
+// write cannot be confirmed, so every caller can keep the original runtime
+// reachable and inform the user instead of discarding the unsaved buffer.
+func (m *Model) stopAgentHost(runtime *agentRuntime) bool {
+	if runtime == nil {
+		return true
+	}
+	if !m.stopAgentNvim(runtime) {
+		m.noteAgentStopFailure(runtime)
+		return false
+	}
+	if runtime.host != nil {
 		runtime.host.Stop()
 	}
+	return true
 }
 
-func (m *Model) stopAgentRuntimesForTarget(target agents.Target) {
+// keepAgentRuntimeReachable ensures a runtime whose teardown failed remains in
+// the runtime map and visible in the agent panel.
+func (m *Model) keepAgentRuntimeReachable(runtime *agentRuntime) {
+	if runtime == nil {
+		return
+	}
+	if m.agentRuntimes == nil {
+		m.agentRuntimes = map[string]*agentRuntime{}
+	}
+	if runtime.record.ID != "" {
+		m.agentRuntimes[runtime.record.ID] = runtime
+	}
+	m.agent = runtime
+	m.mode = ModeAgent
+}
+
+func (m *Model) noteAgentStopFailure(runtime *agentRuntime) {
+	if runtime == nil {
+		return
+	}
+	if strings.TrimSpace(runtime.nvimNote) == "" {
+		runtime.nvimNote = "Neovim did not confirm that its buffer was written."
+	}
+	runtime.status = "Session kept open: " + runtime.nvimNote
+	m.setMessage(runtime.status, true)
+}
+
+// stopAgentRuntimesForTarget stops every runtime for a target and reports
+// whether all of them stopped. A runtime whose editor could not be flushed is
+// kept in the map and made reachable; removal callers must abort their state
+// changes when this returns false.
+func (m *Model) stopAgentRuntimesForTarget(target agents.Target) bool {
+	stoppedAll := true
 	for id, runtime := range m.agentRuntimes {
 		if runtime == nil || runtime.spec.Target.Key() != target.Key() {
 			continue
 		}
-		stopAgentHost(runtime)
+		if !m.stopAgentHost(runtime) {
+			stoppedAll = false
+			m.keepAgentRuntimeReachable(runtime)
+			continue
+		}
 		delete(m.agentRuntimes, id)
 		if m.agent == runtime {
 			m.agent = nil
@@ -167,10 +236,19 @@ func (m *Model) stopAgentRuntimesForTarget(target agents.Target) {
 			}
 		}
 	}
+	return stoppedAll
 }
 
 func (m *Model) agentTickNeeded() bool {
-	return m.agent != nil || m.agentRuntimesLive() > 0
+	if m.agent != nil || m.agentRuntimesLive() > 0 {
+		return true
+	}
+	for _, runtime := range m.agentRuntimes {
+		if m.nvimLive(runtime) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Model) agentRuntimesLive() int {
@@ -183,19 +261,34 @@ func (m *Model) agentRuntimesLive() int {
 	return count
 }
 
-func (m *Model) stopAllAgentRuntimes() {
-	for _, runtime := range m.agentRuntimes {
-		if runtime != nil && runtime.host != nil {
-			if runtime.host.State().Live() {
-				m.ws.AgentState.SetSessionStatus(runtime.record.ID, agents.SessionInterrupted)
-				runtime.record.Status = agents.SessionInterrupted
-			}
-			runtime.host.Stop()
+func (m *Model) stopAllAgentRuntimes() bool {
+	stoppedAll := true
+	for id, runtime := range m.agentRuntimes {
+		if runtime == nil {
+			delete(m.agentRuntimes, id)
+			continue
+		}
+		live := runtime.host != nil && runtime.host.State().Live()
+		if !m.stopAgentHost(runtime) {
+			stoppedAll = false
+			m.keepAgentRuntimeReachable(runtime)
+			continue
+		}
+		if live {
+			m.ws.AgentState.SetSessionStatus(runtime.record.ID, agents.SessionInterrupted)
+			runtime.record.Status = agents.SessionInterrupted
+		}
+		delete(m.agentRuntimes, id)
+		if m.agent == runtime {
+			m.agent = nil
 		}
 	}
-	m.agentRuntimes = map[string]*agentRuntime{}
-	m.agent = nil
+	if stoppedAll {
+		m.agentRuntimes = map[string]*agentRuntime{}
+		m.agent = nil
+	}
 	_ = m.saveWorkspace()
+	return stoppedAll
 }
 
 // --- Target and eligibility -------------------------------------------------
@@ -416,7 +509,9 @@ func (m *Model) showAgentRecord(record agents.SessionRecord, spec agentSpec) tea
 	if runtime, ok := m.agentRuntimes[record.ID]; ok && runtime != nil {
 		decision := agents.DecideReopen(runtime.host.State(), record.Provider, record.ConversationID)
 		if decision.Kind == agents.ReopenReuse {
-			m.stopOtherAgentRuntimesForTarget(spec.Target, record.ID)
+			if !m.stopOtherAgentRuntimesForTarget(spec.Target, record.ID) {
+				return m.agentTickCmd()
+			}
 			m.ws.AgentState.SetActiveSession(spec.Target, record.ID)
 			runtime.spec.Title = spec.Title
 			runtime.record = record
@@ -429,7 +524,10 @@ func (m *Model) showAgentRecord(record agents.SessionRecord, spec agentSpec) tea
 			return m.agentTickCmd()
 		}
 	}
-	previous := m.stopAgentRuntimesForTargetPreservingDraft(spec.Target)
+	previous, ok := m.stopAgentRuntimesForTargetPreservingDraft(spec.Target)
+	if !ok {
+		return m.agentTickCmd()
+	}
 	m.ws.AgentState.SetActiveSession(spec.Target, record.ID)
 	runtime := m.startAgentRuntimeWithRecovery(record, spec, record.ConversationID != "", previous, true)
 	if runtime == nil {
@@ -459,18 +557,26 @@ func (m *Model) agentRuntimeForTarget(target agents.Target) *agentRuntime {
 // and returns one runtime so the caller can carry the unsaved work product into
 // the replacement. A still-live conversation is marked interrupted and its
 // provider identity is captured first so history stays reopenable.
-func (m *Model) stopAgentRuntimesForTargetPreservingDraft(target agents.Target) *agentRuntime {
+func (m *Model) stopAgentRuntimesForTargetPreservingDraft(target agents.Target) (*agentRuntime, bool) {
 	var previous *agentRuntime
+	stoppedAll := true
 	for id, runtime := range m.agentRuntimes {
 		if runtime == nil || runtime.spec.Target.Key() != target.Key() {
 			continue
 		}
-		if runtime.host != nil && runtime.host.State().Live() {
+		live := runtime.host != nil && runtime.host.State().Live()
+		if live {
 			m.captureAgentConversation(runtime)
+		}
+		if !m.stopAgentHost(runtime) {
+			stoppedAll = false
+			m.keepAgentRuntimeReachable(runtime)
+			continue
+		}
+		if live {
 			m.ws.AgentState.SetSessionStatus(runtime.record.ID, agents.SessionInterrupted)
 			runtime.record.Status = agents.SessionInterrupted
 		}
-		stopAgentHost(runtime)
 		delete(m.agentRuntimes, id)
 		if runtime == m.agent || previous == nil {
 			previous = runtime
@@ -479,27 +585,39 @@ func (m *Model) stopAgentRuntimesForTargetPreservingDraft(target agents.Target) 
 			m.agent = nil
 		}
 	}
-	return previous
+	if !stoppedAll {
+		return nil, false
+	}
+	return previous, true
 }
 
 // stopOtherAgentRuntimesForTarget keeps exactly one process for a target even
-// if an older build or a rapid reopen left a stale runtime behind.
-func (m *Model) stopOtherAgentRuntimesForTarget(target agents.Target, keepID string) {
+// if an older build or a rapid reopen left a stale runtime behind. It returns
+// false and keeps the failing runtime reachable when a stale editor cannot be
+// flushed.
+func (m *Model) stopOtherAgentRuntimesForTarget(target agents.Target, keepID string) bool {
+	stoppedAll := true
 	for id, runtime := range m.agentRuntimes {
 		if id == keepID || runtime == nil || runtime.spec.Target.Key() != target.Key() {
 			continue
 		}
 		m.captureAgentConversation(runtime)
-		if runtime.host != nil && runtime.host.State().Live() {
+		live := runtime.host != nil && runtime.host.State().Live()
+		if !m.stopAgentHost(runtime) {
+			stoppedAll = false
+			m.keepAgentRuntimeReachable(runtime)
+			continue
+		}
+		if live {
 			m.ws.AgentState.SetSessionStatus(runtime.record.ID, agents.SessionInterrupted)
 			runtime.record.Status = agents.SessionInterrupted
 		}
-		stopAgentHost(runtime)
 		delete(m.agentRuntimes, id)
 		if m.agent == runtime {
 			m.agent = m.agentRuntimes[keepID]
 		}
 	}
+	return stoppedAll
 }
 
 func (m *Model) captureAgentConversation(runtime *agentRuntime) {
@@ -524,6 +642,272 @@ func (m *Model) agentTerminalSize() (int, int) {
 	columns := max(40, width*3/5-3)
 	rows := max(8, height-6)
 	return columns, rows
+}
+
+// --- Embedded Neovim editor ------------------------------------------------
+
+// agentEditorSize sizes the embedded editor pane. At wide widths the editor
+// takes the larger share (editing is the point) with the terminal beside it; at
+// narrow widths both panes share the body height so they can stack.
+func (m *Model) agentEditorSize() (int, int) {
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
+	height := m.bodyHeight()
+	if width >= 92 {
+		columns := max(30, width/2)
+		return columns, max(8, height-6)
+	}
+	return max(20, width-2), max(8, height/2-3)
+}
+
+func (m *Model) agentNvimAvailable() bool {
+	return agents.NvimAvailable(m.agentEditorExec)
+}
+
+func (m *Model) nvimLive(runtime *agentRuntime) bool {
+	return runtime != nil && runtime.nvim != nil && runtime.nvim.State().Live()
+}
+
+// startAgentNvim opens the embedded Neovim on a Crow-owned draft copy inside
+// staging. Neovim is the user's editor: it loads the host configuration, is
+// never passed the original note, and runs unsandboxed like the external editor.
+func (m *Model) startAgentNvim(runtime *agentRuntime) {
+	if runtime == nil {
+		return
+	}
+	if runtime.nvim != nil && !runtime.nvim.State().Live() {
+		runtime.nvim = nil
+	}
+	if runtime.nvim != nil {
+		return
+	}
+	if !m.agentNvimAvailable() {
+		runtime.nvimNote = "Neovim is not installed. The draft still opens in the external editor with e."
+		return
+	}
+	if runtime.stagingDir == "" {
+		runtime.nvimNote = "The staging directory is unavailable, so Neovim could not start."
+		return
+	}
+	runtime.nvimPath = filepath.Join(runtime.stagingDir, "edit.md")
+	if err := writeStagedFile(runtime.nvimPath, []byte(runtime.draft), 0o600); err != nil {
+		runtime.nvimNote = "The draft could not be prepared for Neovim: " + err.Error()
+		return
+	}
+	runtime.nvimLast = runtime.draft
+	columns, rows := m.agentEditorSize()
+	runtime.nvim = agents.NewTerminal(agents.TerminalOptions{
+		Starter: m.agentStarter, Width: columns, Height: rows, Now: m.now, ReadyImmediately: true,
+	})
+	launch := agents.NvimLaunch(runtime.nvimPath, columns, rows)
+	launch.Dir = runtime.stagingDir
+	launch.Env = os.Environ()
+	if err := runtime.nvim.Start(launch); err != nil {
+		runtime.nvim = nil
+		runtime.nvimNote = "Neovim could not start: " + err.Error()
+		return
+	}
+	runtime.nvimNote = "Neovim edits the draft. :w updates the Crow draft; ctrl+s writes the note."
+}
+
+func (m *Model) stopAgentNvim(runtime *agentRuntime) bool {
+	if runtime == nil || runtime.nvim == nil {
+		return true
+	}
+	if !m.flushAgentNvim(runtime) {
+		return false
+	}
+	runtime.nvim.Stop()
+	runtime.nvim = nil
+	return true
+}
+
+func (m *Model) toggleAgentNvim(runtime *agentRuntime) {
+	if runtime == nil {
+		return
+	}
+	if m.nvimLive(runtime) {
+		if m.stopAgentNvim(runtime) {
+			runtime.nvimNote = "Neovim stopped. ctrl+e reopens it on the draft."
+		} else {
+			if strings.TrimSpace(runtime.nvimNote) == "" {
+				runtime.nvimNote = "Neovim did not confirm that its buffer was written."
+			}
+			runtime.status = "Neovim kept open: " + runtime.nvimNote
+			m.setMessage(runtime.status, true)
+		}
+		return
+	}
+	m.startAgentNvim(runtime)
+}
+
+// pollAgentNvim merges Neovim's writes to edit.md into the Crow draft using the
+// same line-hunk merge as the provider, so a provider merge and a Neovim edit
+// never overwrite each other. Nothing here writes the original note. A read or
+// persistence failure rolls the merge back and is returned so callers cannot
+// treat an unsaved buffer as confirmed.
+func (m *Model) pollAgentNvim(runtime *agentRuntime) error {
+	if runtime == nil || runtime.nvimPath == "" {
+		return nil
+	}
+	data, err := os.ReadFile(runtime.nvimPath)
+	if err != nil {
+		runtime.nvimNote = "Neovim's buffer could not be read back from the editor file: " + err.Error() + ". The draft was kept."
+		runtime.status = runtime.nvimNote
+		return err
+	}
+	proposed := string(data)
+	if proposed == runtime.nvimLast {
+		return nil
+	}
+	result := agents.Merge(runtime.nvimLast, proposed, runtime.draft)
+	oldDraft := runtime.draft
+	oldUndo := runtime.undo
+	oldConflicts := runtime.conflicts
+	oldLast := runtime.nvimLast
+	oldStatus := runtime.status
+	if result.HasChanges() {
+		runtime.draft = result.Text
+		runtime.undo = result.UndoText
+		runtime.nvimLast = proposed
+		runtime.status = fmt.Sprintf("Neovim edit applied to the Crow draft · %d change(s). Not saved.", result.AppliedCount)
+	} else {
+		runtime.nvimLast = proposed
+		runtime.status = "Neovim did not change the draft."
+	}
+	if len(result.Conflicts) > 0 {
+		conflicts := append([]agents.EditConflict(nil), runtime.conflicts...)
+		runtime.conflicts = append(conflicts, result.Conflicts...)
+		runtime.status = fmt.Sprintf("Neovim edit: %d change(s) applied; %d conflict(s) kept for review.", result.AppliedCount, len(result.Conflicts))
+	}
+	if err := m.persistAgentDraft(runtime); err != nil {
+		runtime.draft = oldDraft
+		runtime.undo = oldUndo
+		runtime.conflicts = oldConflicts
+		runtime.nvimLast = oldLast
+		runtime.status = oldStatus
+		runtime.nvimNote = "Neovim's edit could not be recorded durably: " + err.Error() + ". The draft was kept unchanged."
+		runtime.status = runtime.nvimNote
+		return err
+	}
+	return nil
+}
+
+// nvimSyncTimeout bounds how long a forced editor write may take to confirm.
+// It is a package variable so tests can shrink it; production keeps the default.
+var nvimSyncTimeout = 2 * time.Second
+
+// nvimSyncCommand builds the single command line that writes Neovim's buffer
+// and records the outcome in the exact ack sidecar for edit.md. The current
+// buffer path is first required to resolve to the Crow draft, so a user who
+// switched to another buffer never writes or acknowledges that other file. The
+// ack path is explicit rather than derived from the current buffer. `silent!`
+// suppresses the error message while still setting v:errmsg; resetting
+// v:errmsg first makes the empty-check a faithful success signal rather than a
+// stale leftover from an earlier error.
+func nvimSyncCommand(nvimPath, nonce string) string {
+	ackPath := nvimSyncAckPath(nvimPath, nonce)
+	expected := vimStringLiteral(nvimPath)
+	ack := vimStringLiteral(ackPath)
+	return "\x1b:let v:errmsg = '' | if resolve(expand('%:p')) !=# resolve(" + expected + ") | call writefile(['FAIL: the current buffer is not the Crow draft'], " + ack + ") | else | silent! write | call writefile([(empty(v:errmsg) ? 'OK' : 'FAIL: ' . v:errmsg)], " + ack + ") | endif\r"
+}
+
+func vimStringLiteral(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+func nvimSyncAckPath(nvimPath, nonce string) string {
+	return nvimPath + ".sync-" + nonce
+}
+
+// flushAgentNvim asks Neovim to write its buffer to edit.md and waits for a
+// real acknowledgment before merging the result into the Crow draft. It returns
+// true only when the write is confirmed; on any error, a read-only/write
+// failure, or a timeout it returns false and leaves the editor buffer alone.
+// Callers must then fail closed: never save a stale draft, kill the editor,
+// overwrite edit.md or reload the buffer.
+func (m *Model) flushAgentNvim(runtime *agentRuntime) bool {
+	if runtime == nil || runtime.nvim == nil {
+		return true
+	}
+	if runtime.nvimPath == "" {
+		runtime.nvimNote = "The editor file path is unavailable, so Neovim's buffer cannot be confirmed. Nothing was saved or overwritten."
+		return false
+	}
+	if !runtime.nvim.State().Live() {
+		runtime.nvimNote = "Neovim exited before confirming its buffer was written. Nothing was saved or overwritten."
+		return false
+	}
+	nonce := agents.NewID()
+	ackPath := nvimSyncAckPath(runtime.nvimPath, nonce)
+	if _, err := runtime.nvim.Write([]byte(nvimSyncCommand(runtime.nvimPath, nonce))); err != nil {
+		runtime.nvimNote = "Neovim did not accept the save command: " + err.Error()
+		return false
+	}
+	deadline := time.Now().Add(nvimSyncTimeout)
+	for {
+		if !m.nvimLive(runtime) {
+			runtime.nvimNote = "Neovim exited before confirming its buffer was written. Nothing was saved or overwritten."
+			return false
+		}
+		data, err := os.ReadFile(ackPath)
+		if err == nil {
+			_ = os.Remove(ackPath)
+			content := strings.TrimSpace(string(data))
+			if content == "OK" {
+				if err := m.pollAgentNvim(runtime); err != nil {
+					runtime.nvimNote = "Neovim acknowledged the write, but the Crow draft could not be updated: " + runtime.nvimNote
+					return false
+				}
+				return true
+			}
+			detail := strings.TrimSpace(strings.TrimPrefix(content, "FAIL:"))
+			if detail != "" {
+				runtime.nvimNote = "Neovim could not write its buffer (" + detail + "). The draft was kept unsaved."
+			} else {
+				runtime.nvimNote = "Neovim could not write its buffer. The draft was kept unsaved."
+			}
+			return false
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			runtime.nvimNote = "The editor write acknowledgment could not be read: " + err.Error()
+			return false
+		}
+		if time.Now().After(deadline) {
+			runtime.nvimNote = "Neovim did not confirm the buffer write in time. Nothing was saved, killed or overwritten."
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// refreshAgentNvim writes the merged Crow draft back into the editor file and
+// reloads Neovim's buffer, so a provider merge that changed the draft is
+// visible in the editor instead of leaving it on a stale base. The editor's own
+// unsaved edits are flushed first; if that flush is unconfirmed the overwrite
+// and the :e! reload are skipped, because both would destroy the unsaved
+// buffer.
+func (m *Model) refreshAgentNvim(runtime *agentRuntime) {
+	if runtime == nil || runtime.nvimPath == "" {
+		return
+	}
+	if runtime.nvim != nil && !m.flushAgentNvim(runtime) {
+		runtime.status = "Editor refresh skipped: " + runtime.nvimNote
+		m.setMessage(runtime.status, true)
+		return
+	}
+	if err := writeStagedFile(runtime.nvimPath, []byte(runtime.draft), 0o600); err != nil {
+		runtime.nvimNote = "The draft could not be written to the editor file: " + err.Error()
+		return
+	}
+	runtime.nvimLast = runtime.draft
+	if m.nvimLive(runtime) {
+		if _, err := runtime.nvim.Write([]byte("\x1b:e!\r")); err != nil {
+			runtime.nvimNote = "Neovim did not accept the reload: " + err.Error()
+		}
+	}
 }
 
 func (m *Model) startAgentRuntime(record agents.SessionRecord, spec agentSpec, resume bool, previous *agentRuntime) *agentRuntime {
@@ -811,12 +1195,35 @@ func (m *Model) pollAgents() {
 				_ = m.saveWorkspace()
 			}
 		}
+		// A submitted turn is over once the host is no longer running, so the
+		// "working" claim is cleared when the provider returns to its prompt
+		// instead of only when the process exits.
+		runFinished := false
+		if runtime.runActive && runtime.host.State().Kind != agents.ProcessRunning {
+			runtime.runActive = false
+			runFinished = true
+			if runtime.record.Status == agents.SessionRunning {
+				runtime.record.Status = agents.SessionIdle
+				m.ws.AgentState.SetSessionStatus(runtime.record.ID, agents.SessionIdle)
+				_ = m.saveWorkspace()
+				runtime.status = "Turn finished — the provider is ready for input."
+			}
+		}
 		m.pollAgentDraft(runtime)
+		m.pollAgentNvim(runtime)
+		if runFinished {
+			m.refreshAgentNvim(runtime)
+		}
+		if runtime.nvim != nil && !runtime.nvim.State().Live() && !strings.HasPrefix(runtime.nvimNote, "Neovim exited") {
+			runtime.nvimNote = "Neovim exited. ctrl+e restarts it on the draft."
+			runtime.status = runtime.nvimNote
+			m.setMessage(runtime.nvimNote, true)
+		}
 	}
 }
 
 func (m *Model) finishAgentProcess(runtime *agentRuntime, state agents.ProcessState) {
-	status := agents.SessionIdle
+	status := agents.SessionFinished
 	exit := ""
 	if state.ExitCode != nil && *state.ExitCode != 0 {
 		status = agents.SessionInterrupted
@@ -901,6 +1308,8 @@ func (m *Model) submitAgent(runtime *agentRuntime) {
 	}
 	runtime.record.Status = agents.SessionRunning
 	m.ws.AgentState.SetSessionStatus(runtime.record.ID, agents.SessionRunning)
+	runtime.host.BeginRun()
+	runtime.runActive = runtime.host.State().Kind == agents.ProcessRunning
 	_ = m.saveWorkspace()
 	runtime.userTyped = false
 	if consumed > 0 {
@@ -1015,6 +1424,14 @@ func (m *Model) toggleAgentMode(runtime *agentRuntime) {
 // --- Saving and manual draft editing ---------------------------------------
 
 func (m *Model) saveAgentDraft(runtime *agentRuntime) {
+	// Capture any unwritten Neovim buffer before saving, so ctrl+s never writes
+	// a draft that is stale relative to the embedded editor. An unconfirmed
+	// flush fails the save closed instead of writing a stale draft.
+	if !m.flushAgentNvim(runtime) {
+		runtime.status = "Save blocked: Neovim's buffer could not be confirmed written. The draft was kept."
+		m.setMessage(runtime.status, true)
+		return
+	}
 	if err := m.checkWriteLock(runtime.spec.Path); err != nil {
 		runtime.status = "Save blocked: " + err.Error() + ". The draft was kept."
 		m.setMessage(runtime.status, true)
@@ -1120,7 +1537,13 @@ func (m *Model) finishAgentDraftEdit(editorErr error) tea.Cmd {
 }
 
 func (m *Model) restartAgent(runtime *agentRuntime) {
-	stopAgentHost(runtime)
+	if runtime == nil {
+		return
+	}
+	if !m.stopAgentHost(runtime) {
+		m.keepAgentRuntimeReachable(runtime)
+		return
+	}
 	delete(m.agentRuntimes, runtime.record.ID)
 	m.cleanupRecoveredStaging(runtime)
 	if spec, err := m.agentSpecForSelection(); err == nil && spec.Target.Key() == runtime.spec.Target.Key() {
@@ -1427,7 +1850,10 @@ func (m *Model) startNewAgentSession(spec agentSpec, previous *agentRuntime, pro
 	if previous != nil {
 		m.captureAgentConversation(previous)
 	}
-	stopped := m.stopAgentRuntimesForTargetPreservingDraft(spec.Target)
+	stopped, ok := m.stopAgentRuntimesForTargetPreservingDraft(spec.Target)
+	if !ok {
+		return
+	}
 	if previous == nil {
 		previous = stopped
 	}
@@ -1466,7 +1892,10 @@ func (m *Model) switchAgentProvider(runtime *agentRuntime, provider agents.Provi
 		return
 	}
 	spec := runtime.spec
-	previous := m.stopAgentRuntimesForTargetPreservingDraft(spec.Target)
+	previous, ok := m.stopAgentRuntimesForTargetPreservingDraft(spec.Target)
+	if !ok {
+		return
+	}
 	if previous == nil {
 		previous = runtime
 	}
@@ -1577,14 +2006,47 @@ func (m *Model) handleAgentKey(msg tea.KeyPressMsg) tea.Cmd {
 		case 'g':
 			m.toggleAgentFocus(runtime)
 			return nil
+		case 'e':
+			m.toggleAgentNvim(runtime)
+			return nil
 		case 'd':
 			m.requestDiscardAgentDraft(runtime.spec.Target)
 			return nil
 		}
+		// Unreserved ctrl chords reach Neovim (window and scroll commands) when
+		// the editor owns focus. The provider terminal never receives ctrl
+		// chords, unchanged from the existing panel.
+		if runtime.focus == agentFocusDraft && m.nvimLive(runtime) {
+			if data := agentKeyBytes(msg); len(data) > 0 {
+				if _, err := runtime.nvim.Write(data); err != nil {
+					runtime.nvimNote = "Neovim did not accept input: " + err.Error()
+				}
+			}
+		}
 		return nil
 	}
 	if msg.Code == tea.KeyTab {
+		// While Neovim owns the editor pane, Tab is a real Tab for the editor
+		// (completion, indentation); ctrl+g still returns focus to the terminal.
+		// The terminal and the plain draft fallback keep Tab as the focus
+		// toggle.
+		if runtime.focus == agentFocusDraft && m.nvimLive(runtime) {
+			if _, err := runtime.nvim.Write([]byte("\t")); err != nil {
+				runtime.nvimNote = "Neovim did not accept input: " + err.Error()
+			}
+			return nil
+		}
 		m.toggleAgentFocus(runtime)
+		return nil
+	}
+	// Neovim owns the editor pane: forward editing keys to it. Escape returns to
+	// nvim normal mode, not to the panel; Crow's ctrl+ chords are handled above.
+	if runtime.focus == agentFocusDraft && m.nvimLive(runtime) {
+		if data := agentKeyBytes(msg); len(data) > 0 {
+			if _, err := runtime.nvim.Write(data); err != nil {
+				runtime.nvimNote = "Neovim did not accept input: " + err.Error()
+			}
+		}
 		return nil
 	}
 	if runtime.host == nil || !runtime.host.State().Live() {
@@ -1900,40 +2362,107 @@ func (m *Model) clearAgentJoins() {
 
 // --- Rendering and card labels ---------------------------------------------
 
-func (m *Model) agentCardIndicator(cardID string, itemID *int) string {
+// agentCardKind is the honest board-card agent cue. Working means a turn was
+// submitted and its process is still alive — not proof that output is
+// streaming, because providers expose no completion signal.
+type agentCardKind int
+
+const (
+	agentCardNone agentCardKind = iota
+	agentCardWorking
+	agentCardActive
+	agentCardIdle
+	agentCardDirty
+	agentCardAttention
+	agentCardFinished
+)
+
+type agentCardState struct {
+	kind     agentCardKind
+	provider string
+	label    string
+}
+
+// agentCardState derives the cue for one card's active agent session. A live
+// process with a non-running status is "active" (awaiting input), never
+// "working", so process liveness alone is not presented as work.
+func (m *Model) agentCardState(cardID string, itemID *int) agentCardState {
 	target := agents.Target{CardID: cardID, ItemID: itemID}
 	record := m.ws.AgentState.ActiveSession(target)
 	if record == nil {
 		if m.ws.AgentState.Draft(target) != nil {
-			return "Agent · unsaved draft"
+			return agentCardState{kind: agentCardDirty, label: "unsaved draft"}
 		}
-		return ""
+		return agentCardState{}
 	}
+	provider := record.Provider.Title()
+	var live *agentRuntime
 	for _, runtime := range m.agentRuntimes {
-		if runtime == nil || runtime.record.ID != record.ID {
-			continue
+		if runtime != nil && runtime.record.ID == record.ID && runtime.host != nil && runtime.host.State().Live() {
+			live = runtime
+			break
 		}
-		pending := agentRuntimeDirty(runtime)
-		if pending {
-			return "Agent · " + record.Provider.Title() + " unsaved"
+	}
+	if live != nil {
+		if agentRuntimeDirty(live) {
+			return agentCardState{kind: agentCardDirty, provider: provider, label: "unsaved draft"}
 		}
-		if runtime.host != nil && runtime.host.State().Live() {
-			return "Agent · " + record.Provider.Title() + " running"
+		if record.Status == agents.SessionRunning {
+			return agentCardState{kind: agentCardWorking, provider: provider, label: "working"}
 		}
+		return agentCardState{kind: agentCardActive, provider: provider, label: "active"}
 	}
 	if m.ws.AgentState.Draft(target) != nil {
-		if record.Provider != "" {
-			return "Agent · " + record.Provider.Title() + " unsaved"
-		}
-		return "Agent · unsaved draft"
+		return agentCardState{kind: agentCardDirty, provider: provider, label: "unsaved draft"}
 	}
 	switch record.Status {
-	case agents.SessionRunning:
-		return "Agent · " + record.Provider.Title() + " working"
 	case agents.SessionFailed, agents.SessionInterrupted:
-		return "Agent · needs attention"
+		return agentCardState{kind: agentCardAttention, provider: provider, label: "needs attention"}
+	case agents.SessionRunning:
+		return agentCardState{kind: agentCardAttention, provider: provider, label: "run stopped"}
+	case agents.SessionFinished:
+		return agentCardState{kind: agentCardFinished, provider: provider, label: "finished"}
+	case agents.SessionIdle:
+		return agentCardState{kind: agentCardIdle, provider: provider, label: "idle"}
 	}
-	return ""
+	return agentCardState{}
+}
+
+// spinnerGlyph returns the current spinner frame for the working cue. It is a
+// plain glyph, so it stays visible under NO_COLOR.
+func (m *Model) spinnerGlyph() string {
+	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	return frames[m.spinnerFrame%len(frames)]
+}
+
+func (m *Model) renderAgentCardState(state agentCardState) string {
+	if state.kind == agentCardNone {
+		return ""
+	}
+	glyph := ""
+	switch state.kind {
+	case agentCardWorking:
+		glyph = m.spinnerGlyph()
+	case agentCardActive:
+		glyph = "●"
+	case agentCardIdle:
+		glyph = "○"
+	case agentCardDirty:
+		glyph = "◐"
+	case agentCardAttention:
+		glyph = "!"
+	case agentCardFinished:
+		glyph = "✓"
+	}
+	label := state.label
+	if state.provider != "" {
+		label = state.provider + " " + label
+	}
+	return glyph + " Agent · " + label
+}
+
+func (m *Model) agentCardIndicator(cardID string, itemID *int) string {
+	return m.renderAgentCardState(m.agentCardState(cardID, itemID))
 }
 
 func (m *Model) agentJoinedLine(target agents.Target, width int) string {
@@ -2043,70 +2572,53 @@ func (m *Model) renderAgent() string {
 		header = append(header, "  conflict: "+display.SanitizeLine(conflict.Reason))
 	}
 	if runtime.focus == agentFocusTerminal {
-		header = append(header, "Focus: TERMINAL · Tab moves to the draft; Escape goes to the provider")
+		header = append(header, "Focus: TERMINAL · Tab → editor")
+	} else if m.nvimLive(runtime) {
+		header = append(header, "Focus: NVIM · ctrl+g → terminal")
 	} else {
-		header = append(header, "Focus: DRAFT · Tab returns to the terminal; Escape closes the panel")
+		header = append(header, "Focus: DRAFT · Tab → terminal")
 	}
 	available := max(4, bodyHeight-len(header)-1)
-	terminalLines := []string{}
-	if runtime.host != nil {
-		plain := ansi.Strip(runtime.host.Render())
-		terminalLines = strings.Split(strings.TrimRight(plain, "\n"), "\n")
-	}
-	draftLines := strings.Split(wrapText(display.Sanitize(runtime.draft), max(10, width-4)), "\n")
 
 	body := make([]string, 0, available)
 	if width >= 92 {
-		terminalWidth := max(30, width*3/5-2)
-		draftWidth := max(20, width-terminalWidth-3)
-		if runtime.host != nil {
-			rows := max(1, available-2)
-			_ = runtime.host.Resize(terminalWidth, rows)
-			terminalLines = strings.Split(strings.TrimRight(ansi.Strip(runtime.host.Render()), "\n"), "\n")
-		}
-		draftLines = strings.Split(wrapText(display.Sanitize(runtime.draft), draftWidth), "\n")
-		body = append(body, m.band(prismLane, " TERMINAL", terminalWidth)+" "+m.band(prismLane, " DRAFT", draftWidth))
-		offset := clamp(runtime.scroll, 0, max(0, len(draftLines)-available))
-		for row := 0; row < available-1; row++ {
+		editorWidth := max(30, width/2)
+		terminalWidth := max(20, width-editorWidth-3)
+		rows := max(1, available-1)
+		body = append(body, m.agentPaneBand(" TERMINAL", terminalWidth, runtime.focus == agentFocusTerminal)+" "+m.agentPaneBand(" "+m.agentEditorLabel(runtime), editorWidth, runtime.focus != agentFocusTerminal))
+		terminalLines := m.agentTerminalLines(runtime, terminalWidth, rows)
+		editorLines := m.agentEditorLines(runtime, editorWidth, rows)
+		for row := 0; row < rows; row++ {
 			left := ""
 			if row < len(terminalLines) {
 				left = terminalLines[row]
 			}
 			right := ""
-			if offset+row < len(draftLines) {
-				right = draftLines[offset+row]
+			if row < len(editorLines) {
+				right = editorLines[row]
 			}
-			body = append(body, padPlain(left, terminalWidth)+" │ "+padPlain(right, draftWidth))
+			body = append(body, fitBlock(left, terminalWidth)+" │ "+fitBlock(right, editorWidth))
 		}
 	} else {
 		rows := max(2, available*3/5)
-		if runtime.host != nil {
-			_ = runtime.host.Resize(max(20, width-2), rows)
-			terminalLines = strings.Split(strings.TrimRight(ansi.Strip(runtime.host.Render()), "\n"), "\n")
-		}
-		body = append(body, m.band(prismLane, " TERMINAL", width))
-		for row := 0; row < rows; row++ {
-			line := ""
-			if row < len(terminalLines) {
-				line = terminalLines[row]
-			}
+		body = append(body, m.agentPaneBand(" TERMINAL", width, runtime.focus == agentFocusTerminal))
+		for _, line := range m.agentTerminalLines(runtime, width, rows) {
 			body = append(body, line)
 		}
-		body = append(body, m.band(prismLane, " DRAFT", width))
-		remaining := max(1, available-rows-2)
-		offset := clamp(runtime.scroll, 0, max(0, len(draftLines)-remaining))
-		for row := 0; row < remaining; row++ {
-			line := ""
-			if offset+row < len(draftLines) {
-				line = draftLines[offset+row]
-			}
+		editorRows := max(1, available-rows-2)
+		body = append(body, m.agentPaneBand(" "+m.agentEditorLabel(runtime), width, runtime.focus != agentFocusTerminal))
+		for _, line := range m.agentEditorLines(runtime, width, editorRows) {
 			body = append(body, line)
 		}
 	}
 	title := "Crow · Agent · " + runtime.record.Provider.Title() + " · " + m.agentStatusLabel(runtime)
-	footer := "Terminal: type · Enter send · Esc to provider · Tab draft (p provider · h sessions) · ctrl+\\ close"
-	if runtime.focus == agentFocusDraft {
-		footer = "Draft: e edit · s save · u undo · v direct/review · a apply · x reject · p provider · h sessions · Tab terminal · Esc close"
+	footer := "Terminal: type · Enter send · Esc to provider · Tab editor · ctrl+e Neovim (p provider · h sessions) · ctrl+\\ close"
+	if runtime.focus != agentFocusTerminal {
+		if m.nvimLive(runtime) {
+			footer = "Neovim: edit the draft · :w updates Crow · ctrl+g terminal · ctrl+e close · ctrl+s save note · ctrl+\\ close"
+		} else {
+			footer = "Draft: e edit · s save · u undo · v direct/review · a apply · x reject · ctrl+e Neovim · Tab terminal · Esc close"
+		}
 	}
 	if runtime.recovered {
 		footer = "Recovered draft: s save · ctrl+d discard · e edit · u undo · a apply · p provider · r start provider · ctrl+\\ close"
@@ -2114,6 +2626,104 @@ func (m *Model) renderAgent() string {
 		footer = "Session ended: r retry · n new session · p provider · h sessions · s save · e edit draft · ctrl+d discard · ctrl+\\ close"
 	}
 	return m.frame(title, "Target: "+runtime.spec.Title+" · "+runtime.spec.Path, strings.Join(append(header, body...), "\n"), footer)
+}
+
+// agentEditorLabel names the editor pane so the user knows whether Neovim or
+// the plain draft fallback owns it.
+func (m *Model) agentEditorLabel(runtime *agentRuntime) string {
+	if m.nvimLive(runtime) {
+		return "NVIM"
+	}
+	return "DRAFT"
+}
+
+// agentPaneBand highlights the focused pane with the Prism active-lane style.
+func (m *Model) agentPaneBand(label string, width int, active bool) string {
+	if active {
+		return m.band(prismActiveLane, label, width)
+	}
+	return m.band(prismLane, label, width)
+}
+
+// agentCursorGlyph is the visible cursor overlaid on the focused pane. Under
+// NO_COLOR it degrades to the raw block so the cursor stays visible in text.
+func (m *Model) agentCursorGlyph() string {
+	if m.color {
+		return prismCursor.Render("▌")
+	}
+	return "▌"
+}
+
+// agentTerminalLines renders the provider pane at the given size and overlays a
+// visible cursor when the pane owns focus.
+func (m *Model) agentTerminalLines(runtime *agentRuntime, width, rows int) []string {
+	if runtime.host == nil {
+		return nil
+	}
+	_ = runtime.host.Resize(width, rows)
+	plain := ansi.Strip(runtime.host.Render())
+	lines := strings.Split(strings.TrimRight(plain, "\n"), "\n")
+	column, row, hidden, ok := runtime.host.Cursor()
+	showCursor := ok && !hidden && runtime.focus == agentFocusTerminal
+	result := make([]string, 0, rows)
+	for index := 0; index < rows; index++ {
+		line := ""
+		if index < len(lines) {
+			line = lines[index]
+		}
+		if showCursor && index == row {
+			line = overlayCursorCell(line, column, m.agentCursorGlyph())
+		}
+		result = append(result, line)
+	}
+	return result
+}
+
+// agentEditorLines renders the embedded Neovim (with its own cursor) or, when
+// Neovim is not live, the plain draft fallback with a hint on the first line.
+func (m *Model) agentEditorLines(runtime *agentRuntime, width, rows int) []string {
+	result := make([]string, 0, rows)
+	if m.nvimLive(runtime) {
+		_ = runtime.nvim.Resize(width, rows)
+		plain := ansi.Strip(runtime.nvim.Render())
+		lines := strings.Split(strings.TrimRight(plain, "\n"), "\n")
+		column, row, hidden, ok := runtime.nvim.Cursor()
+		showCursor := ok && !hidden && runtime.focus != agentFocusTerminal
+		for index := 0; index < rows; index++ {
+			line := ""
+			if index < len(lines) {
+				line = lines[index]
+			}
+			if showCursor && index == row {
+				line = overlayCursorCell(line, column, m.agentCursorGlyph())
+			}
+			result = append(result, line)
+		}
+		return result
+	}
+	hint := runtime.nvimNote
+	if hint == "" && m.agentNvimAvailable() {
+		hint = "ctrl+e opens the draft in Neovim"
+	}
+	offset := runtime.scroll
+	if hint != "" {
+		result = append(result, truncatePlain(hint, width))
+	}
+	contentRows := max(0, rows-1)
+	if hint == "" {
+		contentRows = rows
+	}
+	draftLines := strings.Split(wrapText(display.Sanitize(runtime.draft), max(10, width-2)), "\n")
+	offset = clamp(offset, 0, max(0, len(draftLines)-contentRows))
+	runtime.scroll = offset
+	for index := 0; index < contentRows; index++ {
+		line := ""
+		if offset+index < len(draftLines) {
+			line = draftLines[offset+index]
+		}
+		result = append(result, line)
+	}
+	return result
 }
 
 func (m *Model) renderAgentPrompts() string {

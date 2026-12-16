@@ -596,14 +596,19 @@ func (m *Model) removeSelectedBoardCard() {
 		m.setMessage("The card could not be removed: "+err.Error(), true)
 		return
 	}
+	if target.ItemID != nil {
+		// A plain task owns its task-scoped state. Linked-note tasks share the
+		// note's identity, so removing one card must not discard the note's
+		// history or joins. Stop its runtime before rewriting the board so an
+		// unconfirmed editor write leaves both the card and the runtime intact.
+		if !m.stopAgentRuntimesForTarget(target) {
+			return
+		}
+	}
 	if err := m.commitBoard(updated); err != nil {
 		return
 	}
 	if target.ItemID != nil {
-		// A plain task owns its task-scoped state. Linked-note tasks share the
-		// note's identity, so removing one card must not discard the note's
-		// history or joins.
-		m.stopAgentRuntimesForTarget(target)
 		m.ws.AgentState.RemoveTarget(target)
 	}
 	m.clampSelection()

@@ -22,7 +22,33 @@ var (
 	prismActiveLane   = lipgloss.NewStyle().Foreground(lipgloss.Color("#172D43")).Background(lipgloss.Color("#A9DED3")).Bold(true)
 	prismCard         = lipgloss.NewStyle().Foreground(lipgloss.Color("#BACBD7")).Background(lipgloss.Color("#30495F"))
 	prismSelectedCard = lipgloss.NewStyle().Foreground(lipgloss.Color("#20394A")).Background(lipgloss.Color("#DFEAF3"))
+	prismCursor       = lipgloss.NewStyle().Background(lipgloss.Color("#A9DED3")).Foreground(lipgloss.Color("#172D43"))
 )
+
+// fitBlock wraps a possibly ANSI-styled string to an exact cell width so a
+// cursor overlay never disturbs column alignment across a split pane.
+func fitBlock(value string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	return lipgloss.NewStyle().Width(width).MaxWidth(width).Render(value)
+}
+
+// overlayCursorCell replaces the cell at col with a visible cursor glyph. The
+// glyph may be ANSI-styled; the caller pads the result with fitBlock.
+func overlayCursorCell(line string, col int, glyph string) string {
+	if glyph == "" {
+		return line
+	}
+	runes := []rune(line)
+	if col < 0 {
+		col = 0
+	}
+	for len(runes) <= col {
+		runes = append(runes, ' ')
+	}
+	return string(runes[:col]) + glyph + string(runes[col+1:])
+}
 
 func (m *Model) View() tea.View {
 	m.ensureVisible()
@@ -525,9 +551,9 @@ func (m *Model) boardCardLines(item markdown.Item, selected bool, width int) []s
 	if selected {
 		marker = "▶ "
 	}
-	check := "[ ] "
+	check := ""
 	if item.Checked {
-		check = "[x] "
+		check = "✓ "
 	}
 	detail := ""
 	if len(item.Details) > 0 {

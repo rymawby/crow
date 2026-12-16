@@ -29,6 +29,7 @@ type fakeAgentProcess struct {
 	done     chan struct{}
 	closed   bool
 	exitCode int32
+	onWrite  func([]byte)
 }
 
 func newFakeAgentProcess() *fakeAgentProcess {
@@ -59,7 +60,11 @@ func (p *fakeAgentProcess) Write(buffer []byte) (int, error) {
 	if p.closed {
 		return 0, io.ErrClosedPipe
 	}
-	return p.writes.Write(buffer)
+	n, _ := p.writes.Write(buffer)
+	if p.onWrite != nil {
+		p.onWrite(buffer)
+	}
+	return n, nil
 }
 
 func (p *fakeAgentProcess) Resize(columns, rows int) error {

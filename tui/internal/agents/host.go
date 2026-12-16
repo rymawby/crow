@@ -104,6 +104,63 @@ func (p *ptyProcess) Close() error {
 
 var readinessSequence = []byte("\x1b[?2004h")
 
+// runFinishedSequences are OSC state reports providers emit when a submitted
+// turn finishes and they return to their input prompt. Both Codex and OpenCode
+// emit `\x1b]7501;state=idle:app=...` when idle (verified live with a raw PTY
+// probe on this machine); OpenCode also emits `state=working` while the turn
+// runs and `state=clear:id=...` as it winds down. The configured sequences are
+// the stable prefixes of those reports, so a `:app=`/`:id=` suffix still
+// matches. `state=blocked` is kept defensively but was not observed in the live
+// probe. FinishRun is a no-op when no turn is in flight, so a startup report is
+// harmless.
+var runFinishedSequences = [][]byte{
+	[]byte("\x1b]7501;state=idle"),
+	[]byte("\x1b]7501;state=blocked"),
+	[]byte("\x1b]7501;state=clear"),
+}
+
+// sequenceMatcher detects a fixed set of byte sequences in a stream whose
+// Read boundaries may split any sequence across chunks. A provider or editor
+// may write an OSC report or the bracketed-paste marker in a single write that
+// the PTY then delivers as one or more reads, so matching per-read with
+// bytes.Contains misses a sequence that straddles two reads. The matcher keeps
+// only the tail needed to complete a partial match, so its memory stays bounded
+// by the longest sequence.
+type sequenceMatcher struct {
+	sequences [][]byte
+	maxLen    int
+	pending   []byte
+}
+
+func newSequenceMatcher(sequences ...[]byte) *sequenceMatcher {
+	matcher := &sequenceMatcher{sequences: sequences}
+	for _, sequence := range sequences {
+		if len(sequence) > matcher.maxLen {
+			matcher.maxLen = len(sequence)
+		}
+	}
+	return matcher
+}
+
+// Scan reports each sequence found in chunk, including any completed by
+// combining chunk with the tail of previous chunks.
+func (m *sequenceMatcher) Scan(chunk []byte) [][]byte {
+	m.pending = append(m.pending, chunk...)
+	found := make([][]byte, 0, len(m.sequences))
+	for _, sequence := range m.sequences {
+		if len(sequence) == 0 {
+			continue
+		}
+		if bytes.Contains(m.pending, sequence) {
+			found = append(found, sequence)
+		}
+	}
+	if keep := m.maxLen - 1; keep > 0 && len(m.pending) > keep {
+		m.pending = append(m.pending[:0], m.pending[len(m.pending)-keep:]...)
+	}
+	return found
+}
+
 const defaultReadinessTimeout = 8 * time.Second
 
 // TerminalOptions configures one provider terminal. It does not start anything.
@@ -225,14 +282,21 @@ func normalizeSize(columns, rows, fallbackColumns, fallbackRows int) (int, int) 
 func (t *Terminal) readLoop(generation int, process Process, emulator *vt.SafeEmulator) {
 	defer emulator.Close()
 	buffer := make([]byte, 32*1024)
+	matcher := newSequenceMatcher(append([][]byte{readinessSequence}, runFinishedSequences...)...)
 	for {
 		count, err := process.Read(buffer)
 		if count > 0 {
 			chunk := buffer[:count]
 			_, _ = emulator.Write(chunk)
-			if bytes.Contains(chunk, readinessSequence) {
+			for _, sequence := range matcher.Scan(chunk) {
+				if bytes.Equal(sequence, readinessSequence) {
+					t.mu.Lock()
+					t.lifecycle.MarkReady(generation)
+					t.mu.Unlock()
+					continue
+				}
 				t.mu.Lock()
-				t.lifecycle.MarkReady(generation)
+				t.lifecycle.FinishRun()
 				t.mu.Unlock()
 			}
 		}
@@ -287,6 +351,15 @@ func (t *Terminal) Generation() int {
 
 func (t *Terminal) Live() bool { return t.State().Live() }
 
+// BeginRun marks a submitted turn as in flight, transitioning the process from
+// ready to running. The read loop transitions it back when the provider reports
+// it is idle again (or the process exits).
+func (t *Terminal) BeginRun() {
+	t.mu.Lock()
+	t.lifecycle.BeginRun()
+	t.mu.Unlock()
+}
+
 func (t *Terminal) Render() string {
 	t.mu.Lock()
 	emulator := t.emulator
@@ -295,6 +368,23 @@ func (t *Terminal) Render() string {
 		return ""
 	}
 	return emulator.Render()
+}
+
+// Cursor reports the live emulator's cursor position and visibility so the host
+// can overlay a visible cursor on the rendered pane. ok is false when there is
+// no live process or emulator. Full-screen TUIs hide the cursor deliberately;
+// callers must respect Hidden and draw no phantom cursor.
+func (t *Terminal) Cursor() (column, row int, hidden, ok bool) {
+	t.mu.Lock()
+	emulator := t.emulator
+	process := t.process
+	live := t.lifecycle.State().Live()
+	t.mu.Unlock()
+	if emulator == nil || process == nil || !live {
+		return 0, 0, true, false
+	}
+	position := emulator.CursorPosition()
+	return position.X, position.Y, emulator.CursorHidden(), true
 }
 
 // Write forwards raw terminal input. It never decides that a prompt was
