@@ -190,14 +190,16 @@ type actionMenuState struct {
 }
 
 type promptState struct {
-	savedNote string
-	pendingID string
-	kind      string
-	title     string
-	value     string
-	cursor    int
-	err       string
-	hint      string
+	choices      []string
+	choiceScroll int
+	savedNote    string
+	pendingID    string
+	kind         string
+	title        string
+	value        string
+	cursor       int
+	err          string
+	hint         string
 }
 
 type confirmState struct {

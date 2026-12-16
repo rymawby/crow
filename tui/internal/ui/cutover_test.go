@@ -331,9 +331,11 @@ func TestPaletteCreateNewBoardAndReplaceConfirmation(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := filepath.Join(dir, "New board.md")
 	m := newLegacyTestModel(t, Options{})
+	m.ws.AddVault("vault", dir)
 	m.dispatchPalette("cmd:create-board")
+	answerPrompt(t, m, "1")
 	expectPromptKind(t, m, "new-board")
-	answerPrompt(t, m, boardPath)
+	answerPrompt(t, m, "New board")
 	if m.screen != ScreenBoard || m.board == nil || canonical(t, m.board.path) != canonical(t, boardPath) {
 		t.Fatalf("board = %#v screen=%v, want the new board open", m.board, m.screen)
 	}
@@ -350,8 +352,9 @@ func TestPaletteCreateNewBoardAndReplaceConfirmation(t *testing.T) {
 	existing := writeNote(t, dir, "Existing.md", "custom contents\n")
 	press(m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	m.dispatchPalette("cmd:create-board")
+	answerPrompt(t, m, "1")
 	expectPromptKind(t, m, "new-board")
-	answerPrompt(t, m, existing)
+	answerPrompt(t, m, "Existing")
 	if m.mode != ModeConfirm {
 		t.Fatalf("mode = %v, want a replacement confirmation", m.mode)
 	}
@@ -363,7 +366,8 @@ func TestPaletteCreateNewBoardAndReplaceConfirmation(t *testing.T) {
 		t.Errorf("cancel replaced the destination: %q", got)
 	}
 	m.dispatchPalette("cmd:create-board")
-	answerPrompt(t, m, existing)
+	answerPrompt(t, m, "1")
+	answerPrompt(t, m, "Existing")
 	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := readFile(t, existing); got != markdown.NewBoardTemplate {
 		t.Errorf("confirmed replacement = %q, want the template", got)

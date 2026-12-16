@@ -676,18 +676,109 @@ func (m *Model) submitColumnChoice(value string) error {
 }
 
 func (m *Model) beginNewBoard() {
-	m.openPrompt("new-board", "Create new board", "", "Enter the Markdown file path. The upstream zero-column template is created and opened.")
+	paths := m.vaultPaths()
+	if len(paths) == 0 {
+		m.setMessage("Connect an Obsidian vault before creating a board.", true)
+		return
+	}
+	if len(paths) == 1 {
+		m.openBoardFolderChoice(paths[0])
+		return
+	}
+	var lines []string
+	for i, path := range paths {
+		lines = append(lines, fmt.Sprintf("%d. %s", i+1, path))
+	}
+	m.openPrompt("new-board-vault", "Choose vault", "", strings.Join(lines, "\n"))
+	m.prompt.choices = append([]string(nil), paths...)
+}
+
+func boardFolders(root string) ([]string, error) {
+	var folders []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() {
+			return nil
+		}
+		if path != root && strings.HasPrefix(entry.Name(), ".") {
+			return filepath.SkipDir
+		}
+		folders = append(folders, path)
+		return nil
+	})
+	return folders, err
+}
+
+func (m *Model) openBoardFolderChoice(root string) {
+	folders, err := boardFolders(root)
+	if err != nil {
+		m.setMessage("Cannot list vault folders: "+err.Error(), true)
+		return
+	}
+	var lines []string
+	for i, folder := range folders {
+		rel, _ := filepath.Rel(root, folder)
+		lines = append(lines, fmt.Sprintf("%d. %s", i+1, rel))
+	}
+	m.openPrompt("new-board-folder", "Choose folder · "+filepath.Base(root), "", strings.Join(lines, "\n"))
+	m.prompt.pendingID = root
+	m.prompt.choices = folders
+}
+
+func (m *Model) chooseBoardVault(value string) error {
+	n, err := strconv.Atoi(value)
+	paths := m.prompt.choices
+	if err != nil || n < 1 || n > len(paths) {
+		return errors.New("choose a listed vault number")
+	}
+	m.openBoardFolderChoice(paths[n-1])
+	return errKeepPrompt
+}
+
+func (m *Model) chooseBoardFolder(value string) error {
+	root := m.prompt.pendingID
+	folders := m.prompt.choices
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 || n > len(folders) {
+		return errors.New("choose a listed folder number")
+	}
+	m.openPrompt("new-board", "Create new board", "", "Enter a board name in "+folders[n-1])
+	m.prompt.pendingID = root
+	m.prompt.savedNote = folders[n-1]
+	return errKeepPrompt
 }
 
 func (m *Model) submitNewBoard(raw string) error {
-	path, err := canonicalPath(raw)
+	name, err := cardcreation.ValidateTitle(raw)
 	if err != nil {
 		return err
 	}
+	root := m.prompt.pendingID
+	folder := m.prompt.savedNote
+	folders, err := boardFolders(root)
+	if err != nil {
+		return err
+	}
+	allowed := false
+	for _, candidate := range folders {
+		if candidate == folder {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return errors.New("the selected vault folder is no longer available")
+	}
+	path := filepath.Join(folder, name)
 	if !strings.EqualFold(filepath.Ext(path), ".md") {
 		path += ".md"
 	}
-	if info, err := os.Stat(path); err == nil {
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("the destination is not a regular file")
+		}
 		if info.IsDir() {
 			return errors.New("choose a Markdown file path, not a folder")
 		}
