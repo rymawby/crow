@@ -158,6 +158,115 @@ func TestPTYHostDetectsBracketedPasteReadinessFromRawOutput(t *testing.T) {
 	}
 }
 
+func hasSequence(found [][]byte, wanted []byte) bool {
+	for _, sequence := range found {
+		if bytes.Equal(sequence, wanted) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestSequenceMatcherDetectsSequencesSplitAcrossReads drives the matcher with a
+// sequence split at every byte boundary and confirms it is still matched. A
+// per-chunk bytes.Contains scan would miss every split, so this guards the
+// fragmented-read behavior for readiness and the OSC run-finished reports.
+func TestSequenceMatcherDetectsSequencesSplitAcrossReads(t *testing.T) {
+	for _, sequence := range [][]byte{readinessSequence, runFinishedSequences[0]} {
+		for split := 1; split < len(sequence); split++ {
+			matcher := newSequenceMatcher(readinessSequence, runFinishedSequences[0])
+			first := matcher.Scan(sequence[:split])
+			second := matcher.Scan(sequence[split:])
+			if hasSequence(first, sequence) || hasSequence(second, sequence) {
+				continue
+			}
+			t.Fatalf("sequence %q split at %d was not detected (first=%q second=%q)", sequence, split, first, second)
+		}
+	}
+}
+
+func TestSequenceMatcherIgnoresUnrelatedOutput(t *testing.T) {
+	matcher := newSequenceMatcher(readinessSequence, runFinishedSequences[0])
+	if got := matcher.Scan([]byte("plain text without markers")); len(got) != 0 {
+		t.Fatalf("unexpected match on plain text: %q", got)
+	}
+}
+
+func TestSequenceMatcherDetectsTwoSequencesInOneStream(t *testing.T) {
+	matcher := newSequenceMatcher(readinessSequence, runFinishedSequences[0])
+	stream := append(append([]byte("lead "), readinessSequence...), runFinishedSequences[0]...)
+	found := matcher.Scan(stream)
+	if !hasSequence(found, readinessSequence) || !hasSequence(found, runFinishedSequences[0]) {
+		t.Fatalf("both sequences not detected in one stream: %q", found)
+	}
+}
+
+// TestAgentPTYRunHelperProcess emits the provider's OSC "state=idle" report
+// after receiving "go", mirroring Codex and OpenCode returning to their input
+// prompt when a turn finishes.
+func TestAgentPTYRunHelperProcess(t *testing.T) {
+	if os.Getenv("CROW_AGENT_PTY_RUN_HELPER") != "1" {
+		return
+	}
+	fmt.Print("\x1b[?2004hCrow run fixture ready\r\n")
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		switch scanner.Text() {
+		case "exit":
+			return
+		case "go":
+			fmt.Print("working\r\n")
+			fmt.Print("\x1b]7501;state=idle\r\n")
+		}
+	}
+}
+
+func runFixtureLaunch(t *testing.T) Launch {
+	t.Helper()
+	env := append([]string{}, os.Environ()...)
+	env = append(env, "CROW_AGENT_PTY_RUN_HELPER=1")
+	return Launch{
+		Executable: os.Args[0],
+		Args:       []string{"-test.run=TestAgentPTYRunHelperProcess"},
+		Env:        env,
+		Columns:    80,
+		Rows:       24,
+	}
+}
+
+func TestPTYHostFinishesARunOnOSCStateIdle(t *testing.T) {
+	terminal := NewTerminal(TerminalOptions{Starter: PTYStarter{}, Width: 80, Height: 24})
+	if err := terminal.Start(runFixtureLaunch(t)); err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Stop()
+
+	eventually(t, 3*time.Second, func() bool {
+		terminal.Check(time.Now())
+		return terminal.State().Kind == ProcessReady
+	}, "fixture never became ready")
+
+	terminal.BeginRun()
+	if terminal.State().Kind != ProcessRunning {
+		t.Fatalf("after BeginRun, state = %v, want running", terminal.State().Kind)
+	}
+	if ok, _ := terminal.Write([]byte("go\r")); !ok {
+		t.Fatal("write failed")
+	}
+	eventually(t, 3*time.Second, func() bool {
+		return terminal.State().Kind == ProcessReady
+	}, "the run did not finish after the provider reported idle")
+
+	// A subsequent idle report with no run in flight is a no-op.
+	if ok, _ := terminal.Write([]byte("go\r")); !ok {
+		t.Fatal("second write failed")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if terminal.State().Kind != ProcessReady {
+		t.Fatalf("idle report without a run changed the state: %v", terminal.State().Kind)
+	}
+}
+
 func eventually(t *testing.T, timeout time.Duration, condition func() bool, message string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -168,6 +277,65 @@ func eventually(t *testing.T, timeout time.Duration, condition func() bool, mess
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal(message)
+}
+
+// TestAgentPTYFragmentedRunHelperProcess emits the OSC "state=idle" report in
+// two separate writes with a delay, so the host's read loop must reassemble the
+// sequence across at least two reads. A per-chunk bytes.Contains scan misses it.
+func TestAgentPTYFragmentedRunHelperProcess(t *testing.T) {
+	if os.Getenv("CROW_AGENT_PTY_FRAG_HELPER") != "1" {
+		return
+	}
+	fmt.Print("\x1b[?2004hCrow fragmented run fixture ready\r\n")
+	scanner := bufio.NewScanner(os.Stdin)
+	for scanner.Scan() {
+		switch scanner.Text() {
+		case "exit":
+			return
+		case "go":
+			fmt.Print("working\r\n")
+			fmt.Print("\x1b]7501;state=id")
+			time.Sleep(60 * time.Millisecond)
+			fmt.Print("le\r\n")
+		}
+	}
+}
+
+func fragmentedRunFixtureLaunch(t *testing.T) Launch {
+	t.Helper()
+	env := append([]string{}, os.Environ()...)
+	env = append(env, "CROW_AGENT_PTY_FRAG_HELPER=1")
+	return Launch{
+		Executable: os.Args[0],
+		Args:       []string{"-test.run=TestAgentPTYFragmentedRunHelperProcess"},
+		Env:        env,
+		Columns:    80,
+		Rows:       24,
+	}
+}
+
+func TestPTYHostFinishesARunOnFragmentedOSCStateIdle(t *testing.T) {
+	terminal := NewTerminal(TerminalOptions{Starter: PTYStarter{}, Width: 80, Height: 24})
+	if err := terminal.Start(fragmentedRunFixtureLaunch(t)); err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Stop()
+
+	eventually(t, 3*time.Second, func() bool {
+		terminal.Check(time.Now())
+		return terminal.State().Kind == ProcessReady
+	}, "fragmented fixture never became ready")
+
+	terminal.BeginRun()
+	if terminal.State().Kind != ProcessRunning {
+		t.Fatalf("after BeginRun, state = %v, want running", terminal.State().Kind)
+	}
+	if ok, _ := terminal.Write([]byte("go\r")); !ok {
+		t.Fatal("write failed")
+	}
+	eventually(t, 3*time.Second, func() bool {
+		return terminal.State().Kind == ProcessReady
+	}, "the run did not finish after a fragmented idle report")
 }
 
 // TestAgentPTYQueryHelperProcess issues a terminal query before enabling

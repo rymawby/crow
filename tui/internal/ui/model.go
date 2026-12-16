@@ -95,6 +95,10 @@ type Options struct {
 	AgentDraftsDir          string
 	AgentPromptFolder       string
 	AgentDefaultProvider    agents.ProviderID
+	// AgentEditorExecutable probes the embedded editor (nvim). It is separate
+	// from AgentExecutable so a provider-available fixture does not force a real
+	// editor; production probes exec.LookPath("nvim").
+	AgentEditorExecutable func(string) bool
 
 	// Observation boundaries and periods. Tests inject a script executor and
 	// a short debounce; production uses the automation host defaults.
@@ -376,6 +380,8 @@ type Model struct {
 	agentDraftEdit       *agentDraftEdit
 	agentTicking         bool
 	pendingAgentDiscard  *agents.Target
+	agentEditorExec      func(string) bool
+	spinnerFrame         int
 
 	observer                 *observation.Coordinator
 	observationTicking       bool
@@ -664,6 +670,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case agentTickMsg:
 		m.agentTicking = false
+		m.spinnerFrame++
 		m.pollAgents()
 		if m.agentTickNeeded() {
 			return m, m.agentTickCmd()
@@ -748,6 +755,9 @@ func (m *Model) quitModel() tea.Cmd {
 			action: "quit-agent-runs",
 		}
 		m.mode = ModeConfirm
+		return nil
+	}
+	if len(m.agentRuntimes) > 0 && !m.stopAllAgentRuntimes() {
 		return nil
 	}
 	m.quit = true
@@ -1474,13 +1484,15 @@ func (m *Model) removeMembership() {
 	if card == nil || m.screen == ScreenBoard {
 		return
 	}
+	agentTarget := agents.Target{CardID: card.Membership.ID}
+	draft := m.ws.AgentState.Draft(agentTarget)
+	if !m.stopAgentRuntimesForTarget(agentTarget) {
+		return
+	}
 	if !m.ws.RemoveFile(card.Membership.ID) {
 		m.setMessage("The membership was no longer present.", true)
 		return
 	}
-	agentTarget := agents.Target{CardID: card.Membership.ID}
-	draft := m.ws.AgentState.Draft(agentTarget)
-	m.stopAgentRuntimesForTarget(agentTarget)
 	m.ws.AgentState.RemoveTarget(agentTarget)
 	if !m.saveWorkspace() {
 		return

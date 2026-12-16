@@ -31,10 +31,17 @@ const (
 type SessionStatus string
 
 const (
+	// SessionIdle means the session is not currently running a turn: either it
+	// has not started yet or its provider is awaiting input. It is never
+	// presented as a clean finish on its own; see SessionFinished.
 	SessionIdle        SessionStatus = "idle"
 	SessionRunning     SessionStatus = "running"
 	SessionInterrupted SessionStatus = "interrupted"
 	SessionFailed      SessionStatus = "failed"
+	// SessionFinished marks a session whose provider process exited cleanly.
+	// Only this state is presented as "finished"; an idle record that never ran
+	// is not mistaken for a completed turn.
+	SessionFinished SessionStatus = "finished"
 )
 
 // SessionRecord is one reopenable provider conversation for a target. History

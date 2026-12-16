@@ -189,7 +189,7 @@ func TestInboxDefaultAndWideBoardColumnsInARealPTY(t *testing.T) {
 					send("l")
 					expect(fmt.Sprintf("● Lane %02d", step+2))
 				}
-				expect("▶ [ ] Card 08")
+				expect("▶ Card 08")
 				if err := pty.Setsize(terminal, &pty.Winsize{Rows: 16, Cols: 40}); err != nil {
 					t.Fatal(err)
 				}

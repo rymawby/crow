@@ -175,7 +175,7 @@ func TestLeaderNavigationInARealPTY(t *testing.T) {
 	}
 	send("b")
 	if !waitFor("Went back to the previous destination", 5*time.Second) ||
-		!strings.Contains(screen(), "▶ [ ] Pick [[Child A]]") {
+		!strings.Contains(screen(), "▶ Pick [[Child A]]") {
 		t.Fatalf("Go back did not restore the parent board task: %q", screen())
 	}
 

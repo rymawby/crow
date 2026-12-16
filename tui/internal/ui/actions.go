@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"crow/tui/internal/capture"
 	"crow/tui/internal/display"
 	"crow/tui/internal/linkage"
 	"crow/tui/internal/markdown"
@@ -131,6 +132,26 @@ func (m *Model) submitPrompt() tea.Cmd {
 	}
 	var err error
 	switch kind {
+	case "inbox-new":
+		if value == "" {
+			return fail(errors.New("Enter a title for the Inbox card."))
+		}
+		result, captureErr := m.inboxService().CaptureRequest(capture.Request{Title: value, Origin: "Crow"})
+		if captureErr != nil {
+			return fail(captureErr)
+		}
+		if result.Pending != nil {
+			return fail(errors.New(result.Message))
+		}
+		m.reloadWorkspaceFromDisk()
+		m.mode = ModeNormal
+		m.prompt = nil
+		m.screen = ScreenInbox
+		m.inboxTab = 0
+		m.inboxCursor = 0
+		m.inboxScroll = 0
+		m.setMessage(result.Message, false)
+		return nil
 	case "add-file":
 		err = m.addPath(value)
 	case "add-vault":
@@ -768,7 +789,9 @@ func (m *Model) handleConfirmKey(msg tea.KeyPressMsg) tea.Cmd {
 			}
 			m.pendingAgentDiscard = nil
 		case "quit-agent-runs":
-			m.stopAllAgentRuntimes()
+			if !m.stopAllAgentRuntimes() {
+				return nil
+			}
 			m.quit = true
 			m.mode = ModeNormal
 			return tea.Quit

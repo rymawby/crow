@@ -125,6 +125,8 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.removeInboxRow()
 	case "a":
 		m.openPrompt("add-file", "Add Markdown file", "", "Enter adds a workspace membership; the note stays searchable in Ctrl+P.")
+	case "n":
+		m.openPrompt("inbox-new", "New Inbox card", "", "Enter a title; Escape cancels.")
 	case "p":
 		m.resumeFirstPending()
 	case "r":
@@ -794,7 +796,7 @@ func (m *Model) renderInbox() string {
 	var body strings.Builder
 	if len(rows) == 0 {
 		if m.inboxTab == 0 {
-			body.WriteString("No active Inbox cards.\n\nCaptures from crow://add-card, the CLI and Alfred land here.\n")
+			body.WriteString("No active Inbox cards.\n\nPress n to add a card. Captures from crow://add-card, the CLI and Alfred land here.\n")
 		} else {
 			body.WriteString("No filed Inbox cards yet.\n")
 		}
@@ -842,7 +844,7 @@ func (m *Model) renderInbox() string {
 }
 
 func inboxFooter() string {
-	return "arrows/hjkl move   enter detail   tab active/filed   b boards   space leader   m actions   o link   u source   x remove   ctrl+l Linkage   esc back"
+	return "n new card   arrows/hjkl move   enter detail   tab active/filed   b boards   space leader   m actions   o link   u source   x remove   ctrl+l Linkage   esc back"
 }
 
 func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {

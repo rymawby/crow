@@ -107,16 +107,17 @@ func agentRuntimeDirty(runtime *agentRuntime) bool {
 // persistAgentDraft writes the current unsaved state to a Crow-owned sidecar
 // and records it in the revision-checked workspace. A clean draft clears the
 // record instead. Neither path writes the original Markdown.
-func (m *Model) persistAgentDraft(runtime *agentRuntime) {
+func (m *Model) persistAgentDraft(runtime *agentRuntime) error {
 	if runtime == nil || strings.TrimSpace(runtime.spec.Path) == "" || runtime.spec.Target.CardID == "" {
-		return
+		return nil
 	}
 	target := runtime.spec.Target
 	if !agentRuntimeDirty(runtime) {
 		if m.ws.AgentState.Draft(target) != nil && !m.clearAgentDraftRecord(target) {
 			runtime.status = "The draft is clean but its recovery record could not be cleared."
+			return errors.New("the recovery record could not be cleared")
 		}
-		return
+		return nil
 	}
 	content := agents.DraftContent{
 		Base:      runtime.fileBase,
@@ -133,7 +134,7 @@ func (m *Model) persistAgentDraft(runtime *agentRuntime) {
 	data, err := agents.EncodeDraftContent(content)
 	if err != nil {
 		runtime.status = "The unsaved draft could not be serialized for recovery: " + err.Error()
-		return
+		return err
 	}
 	generation := agents.NewID()
 	record := agents.DraftRecord{ID: generation}
@@ -149,11 +150,11 @@ func (m *Model) persistAgentDraft(runtime *agentRuntime) {
 	record.UpdatedAt = m.now()
 	if err := ensureStagingDirectory(m.agentDraftsDir); err != nil {
 		runtime.status = "The unsaved draft could not be recorded: " + err.Error()
-		return
+		return err
 	}
 	if err := writeStagedFile(record.Path, data, 0o600); err != nil {
 		runtime.status = "The unsaved draft could not be recorded: " + err.Error()
-		return
+		return err
 	}
 	m.ws.AgentState.SetDraft(target, record)
 	if !m.saveWorkspace() {
@@ -164,11 +165,12 @@ func (m *Model) persistAgentDraft(runtime *agentRuntime) {
 		}
 		_ = os.Remove(record.Path)
 		runtime.status = "The latest draft was kept only in this session because the recovery record could not be saved."
-		return
+		return errors.New("the recovery record could not be saved")
 	}
 	if previous != nil && m.agentDraftPathSafe(previous.Path, previous.TargetPath) {
 		_ = os.Remove(previous.Path)
 	}
+	return nil
 }
 
 // clearAgentDraftRecord removes the durable metadata only after the workspace
