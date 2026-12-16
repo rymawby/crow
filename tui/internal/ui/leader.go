@@ -107,6 +107,8 @@ func (m *Model) openLeader() {
 		leaf("e", "Edit card", "edit"),
 		leaf("l", "Wiki links", "links"),
 		leaf("r", "Reveal source", "reveal"),
+		leaf("i", "Move to Inbox", "board-move-inbox"),
+		leaf("t", "Move to board", "board-move-board"),
 		leaf("A", "Open agent session", "agent-open"),
 		{key: "j", label: "Join", children: leaderItems(
 			leaf("p", "Prompt", "join-prompt"),
@@ -233,6 +235,7 @@ func paginateNumberedLeader(items []leaderItem, moreLabel string) []leaderItem {
 func (m *Model) closeLeader() {
 	m.leader = nil
 	m.inboxTransfer = nil
+	m.boardTransfer = nil
 	m.mode = ModeNormal
 }
 
@@ -331,6 +334,18 @@ func (m *Model) selectLeaderItem(item leaderItem, path string) tea.Cmd {
 			return nil
 		}
 		return m.selectInboxTransferColumn(index)
+	case strings.HasPrefix(item.action, "board-transfer-board:"):
+		index, err := strconv.Atoi(strings.TrimPrefix(item.action, "board-transfer-board:"))
+		if err != nil {
+			return nil
+		}
+		return m.selectBoardTransferBoard(index, path, item.key)
+	case strings.HasPrefix(item.action, "board-transfer-column:"):
+		index, err := strconv.Atoi(strings.TrimPrefix(item.action, "board-transfer-column:"))
+		if err != nil {
+			return nil
+		}
+		return m.selectBoardTransferColumn(index)
 	case item.action == "leader-boards":
 		targets := m.leaderBoardTargets()
 		if len(targets) == 0 {

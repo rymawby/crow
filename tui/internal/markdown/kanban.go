@@ -60,6 +60,12 @@ func splitText(text string) []line {
 	return result
 }
 
+// LineCount reports the exact line count splitText uses for a document.
+// Callers use the difference between two revisions to map shifted line ids.
+func LineCount(text string) int {
+	return len(splitText(text))
+}
+
 func joinText(lines []line) string {
 	var builder strings.Builder
 	for _, value := range lines {
@@ -610,4 +616,68 @@ func InsertTask(markdown string, columnID int, text string) (string, error) {
 	}
 	lines = append(lines[:insertion], append(newLines, lines[insertion:]...)...)
 	return joinText(lines), nil
+}
+
+// InsertTaskBlock inserts an existing full task block at the top of a column
+// while preserving the block's own checkbox spelling, indentation and line
+// endings. Only the destination heading/EOF newline convention is adjusted
+// when needed; unrelated destination lines stay byte-for-byte unchanged.
+func InsertTaskBlock(markdown string, columnID int, block string) (string, error) {
+	board := ParseBoard(markdown)
+	found := false
+	for _, column := range board.Columns {
+		if column.ID == columnID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return "", ErrInvalidTarget
+	}
+	blockLines := splitText(block)
+	if len(blockLines) == 0 || strings.TrimSpace(blockLines[0].text) == "" {
+		return "", ErrUnsafeContent
+	}
+	first := blockLines[0].text
+	if len(first) < 6 || (first[0] != '-' && first[0] != '*') || first[1] != ' ' || first[2] != '[' ||
+		first[4] != ']' || (first[3] != ' ' && first[3] != 'x' && first[3] != 'X') ||
+		(first[5] != ' ' && first[5] != '\t') {
+		return "", ErrUnsafeContent
+	}
+	for _, value := range blockLines[1:] {
+		if strings.TrimSpace(value.text) != "" && !startsWithSpace(value.text) {
+			return "", ErrUnsafeContent
+		}
+	}
+	lines := splitText(markdown)
+	if columnID < 0 || columnID >= len(lines) {
+		return "", ErrInvalidTarget
+	}
+	preferred := "\n"
+	for _, value := range lines {
+		if value.ending != "" {
+			preferred = value.ending
+			break
+		}
+	}
+	insertion := columnID + 1
+	hadFinalNewline := lines[len(lines)-1].ending != ""
+	if lines[columnID].ending == "" {
+		lines[columnID].ending = preferred
+	}
+	moving := append([]line(nil), blockLines...)
+	last := len(moving) - 1
+	if last >= 0 {
+		switch {
+		case moving[last].ending == "" && (insertion < len(lines) || hadFinalNewline):
+			moving[last].ending = preferred
+		case moving[last].ending != "" && insertion == len(lines) && !hadFinalNewline:
+			moving[last].ending = ""
+		}
+	}
+	combined := make([]line, 0, len(lines)+len(moving))
+	combined = append(combined, lines[:insertion]...)
+	combined = append(combined, moving...)
+	combined = append(combined, lines[insertion:]...)
+	return joinText(combined), nil
 }

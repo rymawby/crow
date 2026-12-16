@@ -109,10 +109,11 @@ type Workspace struct {
 
 	CaptureFolder string `json:"captureFolder,omitempty"`
 
-	InboxItems      []capture.Item                   `json:"inboxItems,omitempty"`
-	InboxRequests   map[string]capture.RequestRecord `json:"inboxRequests,omitempty"`
-	StagedCaptures  map[string]string                `json:"stagedCaptureTokens,omitempty"`
-	PendingCaptures []PendingCapture                 `json:"pendingCaptures,omitempty"`
+	InboxItems            []capture.Item                   `json:"inboxItems,omitempty"`
+	InboxRequests         map[string]capture.RequestRecord `json:"inboxRequests,omitempty"`
+	StagedCaptures        map[string]string                `json:"stagedCaptureTokens,omitempty"`
+	PendingCaptures       []PendingCapture                 `json:"pendingCaptures,omitempty"`
+	PendingBoardTransfers []BoardTransfer                  `json:"pendingBoardTransfers,omitempty"`
 
 	LinkageEntries       []linkage.Entry `json:"linkageEntries,omitempty"`
 	LinkageActionHotkey  *linkage.Hotkey `json:"linkageActionHotkey,omitempty"`
