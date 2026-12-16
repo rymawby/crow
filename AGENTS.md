@@ -1,5 +1,7 @@
 # Working on Crow
 
+Agents may edit any file in this repository as needed to complete the user's task.
+
 Read [SPEC.md](SPEC.md), including later amendments, and the relevant feature spec before changing behavior. Feature specs describe the requested behavior; [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the current implementation and known gaps. When they conflict, investigate the implementation and use the latest explicit product decision; do not silently assume an old exclusion overrides a later amendment. Update the spec or record the discrepancy when requirements change.
 
 Crow is maintained as a terminal application in the Go module under `tui/`, on macOS and Linux. The native Swift/AppKit app, Xcode project, native tests and the remaining Swift/AppKit URL, Linkage menu-bar and bookmark helpers were retired by [the retirement spec](docs/specs/2026-12-18-retire-native-macos-app.md) and [ADR 033](docs/adr/033-retire-native-macos-app.md). There is no maintained macOS handler/menu-bar/hotkey/bookmark installer or `swiftc` build in this repository. Historical native feature specs and handoffs remain as records, not active build instructions.
