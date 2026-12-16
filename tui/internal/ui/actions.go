@@ -47,6 +47,16 @@ func (m *Model) handlePromptKey(msg tea.KeyPressMsg) tea.Cmd {
 	if msg.Code == tea.KeyEnter {
 		return m.submitPrompt()
 	}
+	if len(m.prompt.choices) > 0 {
+		if msg.Code == tea.KeyDown {
+			m.prompt.choiceScroll = min(len(m.prompt.choices)-1, m.prompt.choiceScroll+1)
+			return nil
+		}
+		if msg.Code == tea.KeyUp {
+			m.prompt.choiceScroll = max(0, m.prompt.choiceScroll-1)
+			return nil
+		}
+	}
 	if msg.Mod&tea.ModCtrl != 0 {
 		switch msg.Code {
 		case 'u':
@@ -185,6 +195,10 @@ func (m *Model) submitPrompt() tea.Cmd {
 		err = m.submitBoardText(value)
 	case "new-board":
 		err = m.submitNewBoard(value)
+	case "new-board-vault":
+		err = m.chooseBoardVault(value)
+	case "new-board-folder":
+		err = m.chooseBoardFolder(value)
 	case "add-column":
 		err = m.submitAddColumn(value)
 	case "choose-column":

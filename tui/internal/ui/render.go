@@ -781,7 +781,14 @@ func (m *Model) renderPrompt() string {
 	if m.prompt.err != "" {
 		body += "\nError: " + m.prompt.err + "\n"
 	}
-	body += "\n" + m.prompt.hint
+	if len(m.prompt.choices) > 0 {
+		lines := strings.Split(m.prompt.hint, "\n")
+		start := min(m.prompt.choiceScroll, len(lines)-1)
+		end := min(len(lines), start+max(1, m.bodyHeight()-7))
+		body += "\n" + strings.Join(lines[start:end], "\n") + "\n↑/↓ scroll choices"
+	} else {
+		body += "\n" + m.prompt.hint
+	}
 	return m.frame("Crow · "+m.prompt.title, "Enter confirms · Esc cancels", body, "enter confirm   esc cancel   ctrl+u clear")
 }
 
