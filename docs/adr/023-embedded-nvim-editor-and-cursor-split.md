@@ -64,10 +64,13 @@ Gloss `Width`/`MaxWidth` so the styled cell does not disturb column alignment.
 - A provider merge that changes the draft is written back into the editor file
   and reloaded (`:e!`) once the turn finishes, so the editor is not left on a
   stale base. `ctrl+s` flushes the editor first and remains the only write.
-- Both panes remain ANSI-stripped in the Crow frame (colour is not reproduced;
-  the cursor and focus highlight are the visual cues). Crow's reserved `ctrl+`
-  chords are not forwarded to Neovim, so a few editor chords (for example
-  `ctrl+v` visual block) are unavailable inside the embedded editor; their
-  equivalents remain reachable through `:` commands and non-ctrl keys.
+- This legacy panel's panes remain ANSI-stripped in the Crow frame (colour is
+  not reproduced; the cursor and focus highlight are the visual cues). The
+  persistent session host's full-screen editor and agent split supersede this
+  rendering limit with full styling, hardware cursor and mouse forwarding; see
+  [ADR 028](028-terminal-session-rendering-fidelity.md). Crow's reserved
+  `ctrl+` chords are not forwarded to Neovim, so a few editor chords (for
+  example `ctrl+v` visual block) are unavailable inside the embedded editor;
+  their equivalents remain reachable through `:` commands and non-ctrl keys.
 - Red/green behavior tests and the real-nvim PTY check are recorded in the
   [feature spec](../specs/2026-12-16-embedded-nvim-agent-split.md).

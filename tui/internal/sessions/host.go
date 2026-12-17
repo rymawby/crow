@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	uv "github.com/charmbracelet/ultraviolet"
+
 	"crow/tui/internal/agents"
 	"crow/tui/internal/display"
 	"crow/tui/internal/safeio"
@@ -381,7 +383,7 @@ func (s *Server) ensureSessionLocked(req Request) (*session, string) {
 
 func (s *Server) handleLocked(req Request) Response {
 	switch req.Op {
-	case "open-editor", "open-agent", "set-mode", "focus", "input", "resize", "reset-editor",
+	case "open-editor", "open-agent", "set-mode", "focus", "input", "mouse", "paste", "resize", "reset-editor",
 		"reset-agent", "reset-both", "fresh-start", "resume-history", "resolve-conflict":
 	default:
 		return Response{Error: "unknown session request " + req.Op}
@@ -434,6 +436,10 @@ func (s *Server) handleLocked(req Request) Response {
 		return Response{}
 	case "input":
 		return s.input(sess, req)
+	case "mouse":
+		return s.mouse(sess, req)
+	case "paste":
+		return s.paste(sess, req)
 	case "resize":
 		s.resize(sess, req)
 		return Response{}
@@ -570,18 +576,7 @@ func (s *Server) openAgent(sess *session, req Request) Response {
 }
 
 func (s *Server) input(sess *session, req Request) Response {
-	sess.mu.Lock()
-	focus := sess.Focus
-	if req.Pane != "" {
-		focus = normalizePane(req.Pane)
-	}
-	var terminal *agents.Terminal
-	if focus == PaneEditor {
-		terminal = sess.editor
-	} else {
-		terminal = sess.agent
-	}
-	sess.mu.Unlock()
+	focus, terminal := s.paneTerminal(sess, req.Pane)
 	if terminal == nil || !terminal.State().Live() {
 		return Response{Error: focus + " is not running"}
 	}
@@ -589,6 +584,115 @@ func (s *Server) input(sess *session, req Request) Response {
 		return Response{Error: err.Error()}
 	}
 	return Response{}
+}
+
+func (s *Server) paneTerminal(sess *session, requestedPane string) (string, *agents.Terminal) {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	focus := sess.Focus
+	if requestedPane != "" {
+		focus = normalizePane(requestedPane)
+	}
+	if focus == PaneEditor {
+		return PaneEditor, sess.editor
+	}
+	return PaneAgent, sess.agent
+}
+
+func (s *Server) paste(sess *session, req Request) Response {
+	focus, terminal := s.paneTerminal(sess, req.Pane)
+	if terminal == nil || !terminal.State().Live() {
+		return Response{Error: focus + " is not running"}
+	}
+	if err := terminal.SendPaste(string(req.Data)); err != nil {
+		return Response{Error: err.Error()}
+	}
+	return Response{}
+}
+
+func (s *Server) mouse(sess *session, req Request) Response {
+	if req.Mouse == nil {
+		return Response{Error: "mouse input is required"}
+	}
+	if req.Mouse.X < 0 || req.Mouse.Y < 0 {
+		return Response{Error: "mouse coordinates must be non-negative"}
+	}
+	event, err := mouseEvent(*req.Mouse)
+	if err != nil {
+		return Response{Error: err.Error()}
+	}
+	focus, terminal := s.paneTerminal(sess, req.Pane)
+	if terminal == nil || !terminal.State().Live() {
+		return Response{Error: focus + " is not running"}
+	}
+	if err := terminal.SendMouse(event); err != nil {
+		return Response{Error: err.Error()}
+	}
+	return Response{}
+}
+
+func mouseEvent(input MouseInput) (uv.MouseEvent, error) {
+	button, err := parseMouseButton(input.Button)
+	if err != nil {
+		return nil, err
+	}
+	var mod uv.KeyMod
+	for _, name := range input.Mods {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "shift":
+			mod |= uv.ModShift
+		case "alt", "meta":
+			mod |= uv.ModAlt
+		case "ctrl", "control":
+			mod |= uv.ModCtrl
+		default:
+			return nil, fmt.Errorf("unknown mouse modifier %q", name)
+		}
+	}
+	mouse := uv.Mouse{X: input.X, Y: input.Y, Button: button, Mod: mod}
+	switch strings.ToLower(strings.TrimSpace(input.Action)) {
+	case "press":
+		return uv.MouseClickEvent(mouse), nil
+	case "release":
+		return uv.MouseReleaseEvent(mouse), nil
+	case "motion":
+		return uv.MouseMotionEvent(mouse), nil
+	case "wheel":
+		return uv.MouseWheelEvent(mouse), nil
+	default:
+		return nil, fmt.Errorf("unknown mouse action %q", input.Action)
+	}
+}
+
+func parseMouseButton(name string) (uv.MouseButton, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "none":
+		return uv.MouseNone, nil
+	case "left":
+		return uv.MouseLeft, nil
+	case "middle":
+		return uv.MouseMiddle, nil
+	case "right":
+		return uv.MouseRight, nil
+	case "wheel-up":
+		return uv.MouseWheelUp, nil
+	case "wheel-down":
+		return uv.MouseWheelDown, nil
+	case "wheel-left":
+		return uv.MouseWheelLeft, nil
+	case "wheel-right":
+		return uv.MouseWheelRight, nil
+	case "backward":
+		return uv.MouseBackward, nil
+	case "forward":
+		return uv.MouseForward, nil
+	case "button10":
+		return uv.MouseButton10, nil
+	case "button11":
+		return uv.MouseButton11, nil
+	default:
+		return uv.MouseNone, fmt.Errorf("unknown mouse button %q", name)
+	}
 }
 
 func (s *Server) resize(sess *session, req Request) {
@@ -1009,8 +1113,12 @@ func (s *Server) viewLocked(sess *session, now time.Time) SessionView {
 			_ = sess.editor.Resize(sess.editorCols, sess.editorRows)
 			plain := strings.TrimRight(sess.editor.Render(), "\n")
 			view.EditorLines = strings.Split(plain, "\n")
-			col, row, hidden, ok := sess.editor.Cursor()
-			view.EditorCursor = Cursor{Col: col, Row: row, Hidden: hidden, OK: ok}
+			cursor := sess.editor.CursorState()
+			view.EditorCursor = Cursor{
+				Col: cursor.Col, Row: cursor.Row, Hidden: cursor.Hidden, OK: cursor.OK,
+				Shape: cursor.Shape, Blink: cursor.Blink,
+			}
+			view.EditorMouse = sess.editor.MouseEnabled()
 		}
 	}
 	if sess.agent != nil {
@@ -1042,8 +1150,12 @@ func (s *Server) viewLocked(sess *session, now time.Time) SessionView {
 			_ = sess.agent.Resize(sess.agentCols, sess.agentRows)
 			plain := strings.TrimRight(sess.agent.Render(), "\n")
 			view.AgentLines = strings.Split(plain, "\n")
-			col, row, hidden, ok := sess.agent.Cursor()
-			view.AgentCursor = Cursor{Col: col, Row: row, Hidden: hidden, OK: ok}
+			cursor := sess.agent.CursorState()
+			view.AgentCursor = Cursor{
+				Col: cursor.Col, Row: cursor.Row, Hidden: cursor.Hidden, OK: cursor.OK,
+				Shape: cursor.Shape, Blink: cursor.Blink,
+			}
+			view.AgentMouse = sess.agent.MouseEnabled()
 		}
 	}
 	view.Conflict = cloneConflict(sess.conflict)

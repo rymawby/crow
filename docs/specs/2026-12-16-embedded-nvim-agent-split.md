@@ -24,7 +24,7 @@ Who needs it: a user who wants to edit the note Markdown in their own configured
   - Keyboard focus switching between the terminal and the editor, resizing both PTYs, narrow-width stacking, and a safe missing-nvim fallback.
 - Out of scope:
   - Vim/vi as embedded editors (the fallback remains the existing external `$VISUAL`/`$EDITOR` path). Neovim is the only embedded editor.
-  - Mouse interaction inside either pane, syntax-color fidelity in the terminal pane (both panes remain ANSI-stripped in the Crow frame; the editor and terminal are usable and cursor-marked, not colour-reproduced).
+  - Mouse interaction inside either pane, syntax-color fidelity in the terminal pane (both panes remain ANSI-stripped in the Crow frame; the editor and terminal are usable and cursor-marked, not colour-reproduced). **Superseded for the persistent session host's full-screen editor and agent split by the [terminal session fidelity amendment](2026-12-17-terminal-session-fidelity.md); this legacy isolated-draft panel remains ANSI-stripped.**
   - Starting Neovim under the provider sandbox boundary. Neovim is the user's own editor; it runs unsandboxed like the existing external editor and the script shell, and edits only the Crow-owned staging draft file.
 - Existing behavior and compatibility:
   - The provider terminal, the provider picker, session history, durable draft recovery, direct/review merge modes, joins and the explicit-save path are unchanged. Neovim is an additional editor for the draft, not a replacement for the provider.
@@ -111,11 +111,13 @@ New coverage (temporary notes/workspaces, fake and real-PTY starters):
 
 ### Limits and outstanding work
 
-- Both panes remain ANSI-stripped in the Crow frame; syntax colour is not
-  reproduced. The visible cursor and the active-pane highlight are the visual
-  cues, and the cursor glyph degrades to a plain block under `NO_COLOR`.
-- The terminal cursor overlay indexes runes, not display cells, so a cursor
-  over a wide grapheme is approximate.
+- ~~Both panes remain ANSI-stripped in the Crow frame; syntax colour is not
+  reproduced.~~ Superseded for persistent session panes by the
+  [terminal session fidelity amendment](2026-12-17-terminal-session-fidelity.md);
+  this legacy panel still uses the ANSI-stripped glyph cursor and active-pane
+  highlight.
+- The legacy terminal cursor overlay indexes runes, not display cells, so a
+  cursor over a wide grapheme is approximate.
 - Crow's reserved `ctrl+` chords are not forwarded to Neovim, so chords such as
   `ctrl+v` (visual block) and `ctrl+o` (jump back) are unavailable inside the
   embedded editor; their equivalents remain via `:` commands and non-ctrl keys.
@@ -222,11 +224,12 @@ fail-closed assertions are unchanged. Re-ran the focused test under `dumb`,
   the real-PTY tests pin `TERM=xterm-256color`. A host running with a minimal
   `TERM` such as `dumb` or `vt100` may see degraded embedded-editor TUI rendering
   in Crow's emulator, while sync/flush fail-closed behavior remains unchanged.
-- Both panes remain ANSI-stripped in the Crow frame; syntax colour is not
-  reproduced. The visible cursor and active-pane highlight are the visual cues,
-  and the cursor glyph degrades to a plain block under `NO_COLOR`.
-- The terminal cursor overlay indexes runes, not display cells, so a cursor
-  over a wide grapheme is approximate.
+- ~~Both panes remain ANSI-stripped in the Crow frame; syntax colour is not
+  reproduced.~~ Superseded for persistent session panes by the
+  [terminal session fidelity amendment](2026-12-17-terminal-session-fidelity.md);
+  the legacy panel keeps the glyph cursor and active-pane highlight.
+- The legacy terminal cursor overlay indexes runes, not display cells, so a
+  cursor over a wide grapheme is approximate.
 - Crow's reserved `ctrl+` chords are not forwarded to Neovim, so chords such as
   `ctrl+v` (visual block) and `ctrl+o` (jump back) are unavailable inside the
   embedded editor; their equivalents remain via `:` commands and non-ctrl keys.

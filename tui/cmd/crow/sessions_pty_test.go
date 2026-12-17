@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"image/color"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/vt"
 	"github.com/creack/pty"
 )
@@ -55,15 +57,66 @@ type ptyHarness struct {
 
 func startCrowPTY(t *testing.T, binary, workspacePath, sessionRoot string, env []string, args ...string) *ptyHarness {
 	t.Helper()
-	command := exec.Command(binary, args...)
-	command.Env = append(os.Environ(), env...)
-	command.Env = append(command.Env,
+	return startCrowPTYMode(t, true, binary, workspacePath, sessionRoot, env, args...)
+}
+
+func startCrowPTYColored(t *testing.T, binary, workspacePath, sessionRoot string, env []string, args ...string) *ptyHarness {
+	t.Helper()
+	return startCrowPTYMode(t, false, binary, workspacePath, sessionRoot, env, args...)
+}
+
+func ptyEnvironment(noColor bool, workspacePath, sessionRoot string, extra []string) []string {
+	// Keep the terminal under test deterministic regardless of the ambient
+	// noninteractive environment (TERM=dumb, NO_COLOR=1, CLICOLOR* inherited
+	// from the verifier). Colored fixtures explicitly emulate a truecolor TTY;
+	// NO_COLOR fixtures explicitly set NO_COLOR=1.
+	controlled := map[string]bool{
+		"CROW_WORKSPACE_PATH": true, "CROW_SESSION_ROOT": true, "CROW_DISABLE_CAPTURE_URL": true,
+		"TERM": true, "COLORTERM": true, "NO_COLOR": true, "CLICOLOR": true, "CLICOLOR_FORCE": true,
+	}
+	values := map[string]string{}
+	var keys []string
+	add := func(entry string) {
+		name := entry
+		if index := strings.IndexByte(entry, '='); index >= 0 {
+			name = entry[:index]
+		}
+		if controlled[name] {
+			return
+		}
+		if _, exists := values[name]; !exists {
+			keys = append(keys, name)
+		}
+		values[name] = entry
+	}
+	for _, entry := range os.Environ() {
+		add(entry)
+	}
+	for _, entry := range extra {
+		add(entry)
+	}
+	result := make([]string, 0, len(keys)+6)
+	for _, key := range keys {
+		result = append(result, values[key])
+	}
+	result = append(result,
 		"CROW_WORKSPACE_PATH="+workspacePath,
 		"CROW_SESSION_ROOT="+sessionRoot,
 		"CROW_DISABLE_CAPTURE_URL=1",
 		"TERM=xterm-256color",
-		"NO_COLOR=1",
 	)
+	if noColor {
+		result = append(result, "NO_COLOR=1")
+	} else {
+		result = append(result, "COLORTERM=truecolor")
+	}
+	return result
+}
+
+func startCrowPTYMode(t *testing.T, noColor bool, binary, workspacePath, sessionRoot string, env []string, args ...string) *ptyHarness {
+	t.Helper()
+	command := exec.Command(binary, args...)
+	command.Env = ptyEnvironment(noColor, workspacePath, sessionRoot, env)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +158,75 @@ func (h *ptyHarness) screen() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.emulator.Render()
+}
+
+func (h *ptyHarness) resize(cols, rows int) {
+	h.t.Helper()
+	if err := pty.Setsize(h.terminal, &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)}); err != nil {
+		h.t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.emulator.Resize(cols, rows)
+	h.mu.Unlock()
+}
+
+func (h *ptyHarness) cell(x, y int) *uv.Cell {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	cell := h.emulator.CellAt(x, y)
+	if cell == nil {
+		return nil
+	}
+	return cell.Clone()
+}
+
+func (h *ptyHarness) cursor() (int, int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	pos := h.emulator.CursorPosition()
+	return pos.X, pos.Y
+}
+
+func (h *ptyHarness) cursorStyle() (vt.CursorStyle, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.emulator.CursorStyle()
+}
+
+func (h *ptyHarness) cursorHidden() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.emulator.CursorHidden()
+}
+
+func (h *ptyHarness) findText(fragment string) (int, int, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	runes := []rune(fragment)
+	for y := 0; y < h.emulator.Height(); y++ {
+		for x := 0; x < h.emulator.Width(); x++ {
+			match := true
+			for index, want := range runes {
+				cell := h.emulator.CellAt(x+index, y)
+				if cell == nil || cell.Content != string(want) {
+					match = false
+					break
+				}
+			}
+			if match {
+				return x, y, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+func ptyCellRGB(value color.Color) (uint8, uint8, uint8) {
+	if value == nil {
+		return 0, 0, 0
+	}
+	r, g, b, _ := value.RGBA()
+	return uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)
 }
 
 func (h *ptyHarness) expect(fragment string, timeout time.Duration) {

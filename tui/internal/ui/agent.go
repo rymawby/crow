@@ -2163,15 +2163,26 @@ func agentKeyBytes(msg tea.KeyPressMsg) []byte {
 	}
 	switch msg.Code {
 	case tea.KeyEnter:
+		if msg.Mod&tea.ModAlt != 0 {
+			return []byte("\x1b\r")
+		}
 		return []byte("\r")
 	case tea.KeyEscape:
 		return []byte("\x1b")
 	case tea.KeyTab:
+		if msg.Mod&tea.ModShift != 0 {
+			return []byte("\x1b[Z")
+		}
 		return []byte("\t")
 	case tea.KeyBackspace:
+		if msg.Mod&tea.ModAlt != 0 {
+			return []byte("\x1b\x7f")
+		}
 		return []byte{0x7f}
 	case tea.KeyDelete:
 		return []byte("\x1b[3~")
+	case tea.KeyInsert:
+		return []byte("\x1b[2~")
 	case tea.KeyUp:
 		return []byte("\x1b[A")
 	case tea.KeyDown:
@@ -2188,6 +2199,30 @@ func agentKeyBytes(msg tea.KeyPressMsg) []byte {
 		return []byte("\x1b[5~")
 	case tea.KeyPgDown:
 		return []byte("\x1b[6~")
+	case tea.KeyF1:
+		return []byte("\x1bOP")
+	case tea.KeyF2:
+		return []byte("\x1bOQ")
+	case tea.KeyF3:
+		return []byte("\x1bOR")
+	case tea.KeyF4:
+		return []byte("\x1bOS")
+	case tea.KeyF5:
+		return []byte("\x1b[15~")
+	case tea.KeyF6:
+		return []byte("\x1b[17~")
+	case tea.KeyF7:
+		return []byte("\x1b[18~")
+	case tea.KeyF8:
+		return []byte("\x1b[19~")
+	case tea.KeyF9:
+		return []byte("\x1b[20~")
+	case tea.KeyF10:
+		return []byte("\x1b[21~")
+	case tea.KeyF11:
+		return []byte("\x1b[23~")
+	case tea.KeyF12:
+		return []byte("\x1b[24~")
 	}
 	if msg.Text == "" {
 		return nil

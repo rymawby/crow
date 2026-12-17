@@ -26,8 +26,9 @@ import (
 type sessionTickMsg struct{}
 
 type sessionPollMsg struct {
-	snapshot sessions.Snapshot
-	err      error
+	snapshot        sessions.Snapshot
+	snapshotVersion int
+	err             error
 }
 
 type sessionTarget struct {
@@ -131,20 +132,26 @@ func (m *Model) sessionPollCmd() tea.Cmd {
 	}
 	m.sessionTicking = true
 	client := m.sessionClient
+	version := m.sessionSnapshotVersion
 	return func() tea.Msg {
 		resp, err := client.Do(sessions.Request{Op: "snapshot"})
 		if err != nil {
-			return sessionPollMsg{err: err}
+			return sessionPollMsg{snapshotVersion: version, err: err}
 		}
 		if resp.Error != "" {
-			return sessionPollMsg{err: errors.New(resp.Error)}
+			return sessionPollMsg{snapshotVersion: version, err: errors.New(resp.Error)}
 		}
-		return sessionPollMsg{snapshot: resp.Snapshot}
+		return sessionPollMsg{snapshot: resp.Snapshot, snapshotVersion: version}
 	}
 }
 
 func (m *Model) finishSessionPoll(msg sessionPollMsg) tea.Cmd {
 	m.sessionTicking = false
+	if msg.snapshotVersion != m.sessionSnapshotVersion {
+		// A local focus/resize/input request produced a newer snapshot while
+		// this poll was in flight; never let the older snapshot overwrite it.
+		return m.scheduleSessionPoll()
+	}
 	if msg.err != nil {
 		if m.mode != ModeSession {
 			m.setMessage("Session host unavailable: "+msg.err.Error(), true)
@@ -189,6 +196,7 @@ func (m *Model) sessionRequest(req sessions.Request) sessions.Response {
 	}
 	snapshot := resp.Snapshot
 	m.sessionSnapshot = &snapshot
+	m.sessionSnapshotVersion++
 	if resp.Error != "" {
 		m.setMessage(resp.Error, true)
 	} else if resp.Message != "" {
@@ -647,7 +655,7 @@ func (m *Model) handleSessionPaste(content string) tea.Cmd {
 	if !ok || view.Interrupted || view.Conflict != nil {
 		return nil
 	}
-	m.sessionRequest(sessions.Request{Op: "input", Key: view.Key, Pane: view.Focus, Data: []byte(content)})
+	m.sessionRequest(sessions.Request{Op: "paste", Key: view.Key, Pane: view.Focus, Data: []byte(content)})
 	return nil
 }
 
@@ -679,18 +687,41 @@ func (m *Model) handleSessionHistoryKey(msg tea.KeyPressMsg, view sessions.Sessi
 func (m *Model) detachSessionView() {
 	m.mode = ModeNormal
 	m.sessionHistoryOpen = false
+	m.sessionMousePane = ""
+	m.sessionMouseKey = ""
 	m.setMessage("Returned to the board. The session keeps running in the background.", false)
 }
 
 // --- Size and rendering -----------------------------------------------------
 
+const sessionPaneSeparator = " │ "
+
 type sessionPaneLayout struct {
-	editorCols int
-	editorRows int
-	agentCols  int
-	agentRows  int
-	splitWide  bool
-	width      int
+	editorCols      int
+	editorRows      int
+	editorOriginCol int
+	editorOriginRow int
+	agentCols       int
+	agentRows       int
+	agentOriginCol  int
+	agentOriginRow  int
+	splitWide       bool
+	width           int
+	headerRows      int
+}
+
+func (m *Model) sessionHeaderRows(view sessions.SessionView) int {
+	rows := 3
+	if view.Interrupted {
+		rows++
+	}
+	if view.Conflict != nil {
+		rows++
+	}
+	if m.message != "" {
+		rows++
+	}
+	return rows
 }
 
 func (m *Model) sessionLayout(view sessions.SessionView) sessionPaneLayout {
@@ -698,28 +729,49 @@ func (m *Model) sessionLayout(view sessions.SessionView) sessionPaneLayout {
 	if width <= 0 {
 		width = 100
 	}
-	height := m.bodyHeight()
-	headerRows := 3
-	if view.Conflict != nil {
-		headerRows = 5
+	frameHeight := m.height
+	if frameHeight <= 0 {
+		frameHeight = 30
 	}
-	if view.Interrupted {
-		headerRows = 4
+	bodyHeight := max(1, frameHeight-3)
+	headerRows := m.sessionHeaderRows(view)
+	if view.Conflict != nil || view.Interrupted {
+		return sessionPaneLayout{width: width, headerRows: headerRows}
 	}
-	available := max(4, height-headerRows-2)
+	remaining := max(1, bodyHeight-headerRows)
+	bodyTop := 2 + headerRows
+	paneTop := bodyTop + 1 // the focused pane band occupies one row
 	if view.Mode == sessions.ModeEditorFull {
-		return sessionPaneLayout{editorCols: max(20, width-2), editorRows: max(4, available-1), width: width}
+		rows := max(1, remaining-1)
+		return sessionPaneLayout{
+			editorCols: max(1, width), editorRows: rows,
+			editorOriginCol: 0, editorOriginRow: paneTop,
+			width: width, headerRows: headerRows,
+		}
 	}
 	if width >= 92 {
 		editorCols := max(30, width/2)
 		agentCols := max(20, width-editorCols-3)
-		rows := max(4, available-1)
-		return sessionPaneLayout{editorCols: editorCols, editorRows: rows, agentCols: agentCols, agentRows: rows, splitWide: true, width: width}
+		rows := max(1, remaining-1)
+		return sessionPaneLayout{
+			editorCols: editorCols, editorRows: rows,
+			editorOriginCol: 0, editorOriginRow: paneTop,
+			agentCols: agentCols, agentRows: rows,
+			agentOriginCol: editorCols + 3, agentOriginRow: paneTop,
+			splitWide: true, width: width, headerRows: headerRows,
+		}
 	}
-	editorCols := max(20, width-2)
-	topRows := max(3, (available-2)/2)
-	agentRows := max(2, available-2-topRows)
-	return sessionPaneLayout{editorCols: editorCols, editorRows: topRows, agentCols: editorCols, agentRows: agentRows, width: width}
+	usable := max(2, remaining-2)
+	editorRows := max(1, usable/2)
+	agentRows := max(1, usable-editorRows)
+	editorCols := max(1, width)
+	return sessionPaneLayout{
+		editorCols: editorCols, editorRows: editorRows,
+		editorOriginCol: 0, editorOriginRow: paneTop,
+		agentCols: editorCols, agentRows: agentRows,
+		agentOriginCol: 0, agentOriginRow: paneTop + editorRows + 1,
+		width: width, headerRows: headerRows,
+	}
 }
 
 func (m *Model) syncSessionResize() {
@@ -728,6 +780,9 @@ func (m *Model) syncSessionResize() {
 		return
 	}
 	layout := m.sessionLayout(view)
+	if view.Conflict != nil || view.Interrupted {
+		return
+	}
 	key := fmt.Sprintf("%s|%d|%s|%d,%d,%d,%d", view.Key, m.width, view.Mode, layout.editorCols, layout.editorRows, layout.agentCols, layout.agentRows)
 	if key == m.sessionLastResize {
 		return
@@ -796,15 +851,13 @@ func (m *Model) renderSession() string {
 		body = append(body, m.renderSessionHistoryList(view, width, max(2, m.bodyHeight()-len(header)-1))...)
 	} else if view.Mode == sessions.ModeEditorFull {
 		body = append(body, m.agentPaneBand(" NVIM · "+display.SanitizeLine(filepath.Base(view.NotePath)), width, true))
-		for _, line := range sessionPaneLines(view.EditorLines, view.EditorCursor, layout.editorCols, layout.editorRows, true, m.agentCursorGlyph()) {
-			body = append(body, line)
-		}
+		body = append(body, sessionPaneLines(view.EditorLines, layout.editorCols, layout.editorRows)...)
 	} else if layout.splitWide {
 		editorActive := view.Focus == sessions.PaneEditor
 		agentActive := view.Focus == sessions.PaneAgent
-		body = append(body, m.agentPaneBand(" NVIM", layout.editorCols, editorActive)+" "+m.agentPaneBand(" AGENT · "+display.SanitizeLine(view.Provider), layout.agentCols, agentActive))
-		editorLines := sessionPaneLines(view.EditorLines, view.EditorCursor, layout.editorCols, layout.editorRows, editorActive, m.agentCursorGlyph())
-		agentLines := sessionPaneLines(view.AgentLines, view.AgentCursor, layout.agentCols, layout.agentRows, agentActive, m.agentCursorGlyph())
+		body = append(body, m.agentPaneBand(" NVIM", layout.editorCols, editorActive)+sessionPaneSeparator+m.agentPaneBand(" AGENT · "+display.SanitizeLine(view.Provider), layout.agentCols, agentActive))
+		editorLines := sessionPaneLines(view.EditorLines, layout.editorCols, layout.editorRows)
+		agentLines := sessionPaneLines(view.AgentLines, layout.agentCols, layout.agentRows)
 		for row := 0; row < layout.editorRows; row++ {
 			left := ""
 			if row < len(editorLines) {
@@ -814,15 +867,15 @@ func (m *Model) renderSession() string {
 			if row < len(agentLines) {
 				right = agentLines[row]
 			}
-			body = append(body, fitBlock(left, layout.editorCols)+" │ "+fitBlock(right, layout.agentCols))
+			body = append(body, fitBlock(left, layout.editorCols)+sessionPaneSeparator+fitBlock(right, layout.agentCols))
 		}
 	} else {
 		editorActive := view.Focus == sessions.PaneEditor
 		agentActive := view.Focus == sessions.PaneAgent
 		body = append(body, m.agentPaneBand(" NVIM", width, editorActive))
-		body = append(body, sessionPaneLines(view.EditorLines, view.EditorCursor, layout.editorCols, layout.editorRows, editorActive, m.agentCursorGlyph())...)
+		body = append(body, sessionPaneLines(view.EditorLines, layout.editorCols, layout.editorRows)...)
 		body = append(body, m.agentPaneBand(" AGENT · "+display.SanitizeLine(view.Provider), width, agentActive))
-		body = append(body, sessionPaneLines(view.AgentLines, view.AgentCursor, layout.agentCols, layout.agentRows, agentActive, m.agentCursorGlyph())...)
+		body = append(body, sessionPaneLines(view.AgentLines, layout.agentCols, layout.agentRows)...)
 	}
 	titleText := "Crow · Session · " + display.SanitizeLine(view.Title)
 	if view.Provider != "" {
@@ -874,17 +927,12 @@ func (m *Model) sessionFooter(view sessions.SessionView) string {
 	return strings.Join(parts, " · ")
 }
 
-func sessionPaneLines(lines []string, cursor sessions.Cursor, width, rows int, active bool, glyph string) []string {
+func sessionPaneLines(lines []string, width, rows int) []string {
 	result := make([]string, 0, rows)
-	show := active && cursor.OK && !cursor.Hidden
 	for index := 0; index < rows; index++ {
 		line := ""
 		if index < len(lines) {
-			line = lines[index]
-		}
-		line = truncatePlain(display.SanitizeLine(line), width)
-		if show && index == cursor.Row {
-			line = overlayCursorCell(line, cursor.Col, glyph)
+			line = display.SanitizeStyledLine(lines[index])
 		}
 		result = append(result, fitBlock(line, width))
 	}
@@ -961,6 +1009,203 @@ func (m *Model) renderSessionHistoryList(view sessions.SessionView, width, rows 
 		}
 	}
 	return result
+}
+
+func (m *Model) sessionPaneRect(view sessions.SessionView, layout sessionPaneLayout, pane string) (originX, originY, cols, rows int, ok bool) {
+	if view.Mode == sessions.ModeEditorFull {
+		if pane != sessions.PaneEditor || layout.editorCols <= 0 || layout.editorRows <= 0 {
+			return 0, 0, 0, 0, false
+		}
+		return layout.editorOriginCol, layout.editorOriginRow, layout.editorCols, layout.editorRows, true
+	}
+	switch pane {
+	case sessions.PaneEditor:
+		if layout.editorCols <= 0 || layout.editorRows <= 0 {
+			return 0, 0, 0, 0, false
+		}
+		return layout.editorOriginCol, layout.editorOriginRow, layout.editorCols, layout.editorRows, true
+	case sessions.PaneAgent:
+		if layout.agentCols <= 0 || layout.agentRows <= 0 {
+			return 0, 0, 0, 0, false
+		}
+		return layout.agentOriginCol, layout.agentOriginRow, layout.agentCols, layout.agentRows, true
+	default:
+		return 0, 0, 0, 0, false
+	}
+}
+
+func (m *Model) sessionPaneAt(view sessions.SessionView, layout sessionPaneLayout, x, y int) (pane string, localX, localY int, ok bool) {
+	if ox, oy, cols, rows, found := m.sessionPaneRect(view, layout, sessions.PaneEditor); found &&
+		x >= ox && x < ox+cols && y >= oy && y < oy+rows {
+		return sessions.PaneEditor, x - ox, y - oy, true
+	}
+	if ox, oy, cols, rows, found := m.sessionPaneRect(view, layout, sessions.PaneAgent); found &&
+		x >= ox && x < ox+cols && y >= oy && y < oy+rows {
+		return sessions.PaneAgent, x - ox, y - oy, true
+	}
+	return "", 0, 0, false
+}
+
+func (m *Model) sessionCursor(view sessions.SessionView) *tea.Cursor {
+	if m.sessionHistoryOpen || view.Conflict != nil || view.Interrupted {
+		return nil
+	}
+	pane := view.Focus
+	if view.Mode == sessions.ModeEditorFull {
+		pane = sessions.PaneEditor
+	}
+	cursor := view.EditorCursor
+	if pane == sessions.PaneAgent {
+		cursor = view.AgentCursor
+	}
+	if !cursor.OK || cursor.Hidden {
+		return nil
+	}
+	layout := m.sessionLayout(view)
+	originX, originY, cols, rows, ok := m.sessionPaneRect(view, layout, pane)
+	if !ok || rows <= 0 || cols <= 0 {
+		return nil
+	}
+	if cursor.Row < 0 || cursor.Row >= rows {
+		return nil
+	}
+	column := clamp(cursor.Col, 0, cols-1)
+	shape := tea.CursorBlock
+	switch cursor.Shape {
+	case "bar":
+		shape = tea.CursorBar
+	case "underline":
+		shape = tea.CursorUnderline
+	}
+	return &tea.Cursor{
+		Position: tea.Position{X: originX + column, Y: originY + cursor.Row},
+		Shape:    shape,
+		Blink:    cursor.Blink,
+	}
+}
+
+func (m *Model) sessionUsesMouse(view sessions.SessionView) bool {
+	if m.sessionHistoryOpen || view.Conflict != nil || view.Interrupted {
+		return false
+	}
+	if view.Mode == sessions.ModeEditorFull {
+		return view.EditorLive && view.EditorMouse
+	}
+	return (view.EditorLive && view.EditorMouse) || (view.AgentLive && view.AgentMouse)
+}
+
+func sessionMouseAction(msg tea.MouseMsg) string {
+	switch msg.(type) {
+	case tea.MouseClickMsg:
+		return "press"
+	case tea.MouseReleaseMsg:
+		return "release"
+	case tea.MouseMotionMsg:
+		return "motion"
+	case tea.MouseWheelMsg:
+		return "wheel"
+	default:
+		return ""
+	}
+}
+
+func sessionMouseButton(button tea.MouseButton) string {
+	switch button {
+	case tea.MouseLeft:
+		return "left"
+	case tea.MouseMiddle:
+		return "middle"
+	case tea.MouseRight:
+		return "right"
+	case tea.MouseWheelUp:
+		return "wheel-up"
+	case tea.MouseWheelDown:
+		return "wheel-down"
+	case tea.MouseWheelLeft:
+		return "wheel-left"
+	case tea.MouseWheelRight:
+		return "wheel-right"
+	case tea.MouseBackward:
+		return "backward"
+	case tea.MouseForward:
+		return "forward"
+	case tea.MouseButton10:
+		return "button10"
+	case tea.MouseButton11:
+		return "button11"
+	default:
+		return ""
+	}
+}
+
+func sessionMouseMods(mod tea.KeyMod) []string {
+	var mods []string
+	if mod&tea.ModShift != 0 {
+		mods = append(mods, "shift")
+	}
+	if mod&tea.ModAlt != 0 {
+		mods = append(mods, "alt")
+	}
+	if mod&tea.ModCtrl != 0 {
+		mods = append(mods, "ctrl")
+	}
+	return mods
+}
+
+func (m *Model) handleSessionMouse(msg tea.MouseMsg) {
+	if m.sessionHistoryOpen {
+		return
+	}
+	view, ok := m.currentSessionView()
+	if !ok || view.Interrupted || view.Conflict != nil {
+		return
+	}
+	action := sessionMouseAction(msg)
+	if action == "" {
+		return
+	}
+	mouse := msg.Mouse()
+	layout := m.sessionLayout(view)
+	var pane string
+	var localX, localY int
+	if action == "motion" || action == "release" {
+		if m.sessionMouseKey == view.Key && m.sessionMousePane != "" {
+			if ox, oy, cols, rows, found := m.sessionPaneRect(view, layout, m.sessionMousePane); found {
+				pane = m.sessionMousePane
+				localX = clamp(mouse.X-ox, 0, cols-1)
+				localY = clamp(mouse.Y-oy, 0, rows-1)
+			}
+		}
+	}
+	if pane == "" {
+		pane, localX, localY, ok = m.sessionPaneAt(view, layout, mouse.X, mouse.Y)
+		if !ok {
+			return
+		}
+	}
+	if (pane == sessions.PaneEditor && !view.EditorLive) || (pane == sessions.PaneAgent && !view.AgentLive) {
+		return
+	}
+	if action == "press" {
+		if view.Mode == sessions.ModeSplit && view.Focus != pane {
+			m.sessionRequest(sessions.Request{Op: "focus", Key: view.Key, Pane: pane})
+		}
+		m.sessionMousePane = pane
+		m.sessionMouseKey = view.Key
+	}
+	if action == "release" {
+		m.sessionMousePane = ""
+		m.sessionMouseKey = ""
+	}
+	m.sessionRequest(sessions.Request{
+		Op: "mouse", Key: view.Key, Pane: pane,
+		Mouse: &sessions.MouseInput{
+			X: localX, Y: localY,
+			Button: sessionMouseButton(mouse.Button),
+			Action: action,
+			Mods:   sessionMouseMods(mouse.Mod),
+		},
+	})
 }
 
 // hostAgentIndicator returns the live persistent-host activity cue for a card

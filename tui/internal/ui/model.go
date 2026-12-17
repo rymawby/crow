@@ -398,23 +398,26 @@ type Model struct {
 	agentEditorExec      func(string) bool
 	spinnerFrame         int
 
-	sessionsEnabled      bool
-	sessionClient        *sessions.Client
-	sessionRoot          string
-	sessionSnapshot      *sessions.Snapshot
-	sessionKey           string
-	sessionTicking       bool
-	sessionHistoryOpen   bool
-	sessionLastResize    string
-	sessionWasEditorLive bool
-	sessionWasKey        string
-	sessionHistoryPos    int
-	keybindings          sessions.Keybindings
-	projectsPath         string
-	pendingProjectOpen   *sessionTarget
-	noteCollision        *noteCollisionState
-	mergeResolve         *mergeChoiceState
-	pendingInboxLink     string
+	sessionsEnabled        bool
+	sessionClient          *sessions.Client
+	sessionRoot            string
+	sessionSnapshot        *sessions.Snapshot
+	sessionSnapshotVersion int
+	sessionKey             string
+	sessionTicking         bool
+	sessionHistoryOpen     bool
+	sessionLastResize      string
+	sessionMousePane       string
+	sessionMouseKey        string
+	sessionWasEditorLive   bool
+	sessionWasKey          string
+	sessionHistoryPos      int
+	keybindings            sessions.Keybindings
+	projectsPath           string
+	pendingProjectOpen     *sessionTarget
+	noteCollision          *noteCollisionState
+	mergeResolve           *mergeChoiceState
+	pendingInboxLink       string
 
 	observer                 *observation.Coordinator
 	observationTicking       bool
@@ -703,6 +706,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd := m.handleKey(msg)
 		m.ensureVisible()
 		return m, cmd
+	case tea.MouseMsg:
+		if m.mode == ModeSession {
+			m.handleSessionMouse(msg)
+		}
+		return m, nil
 	case tea.PasteMsg:
 		if m.mode == ModeSession {
 			return m, m.handleSessionPaste(msg.Content)

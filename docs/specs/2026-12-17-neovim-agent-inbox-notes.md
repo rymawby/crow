@@ -51,8 +51,11 @@ while keeping every reference consistent.
   pane focus/resize; reset editor/agent/both; per-card activity cues; project folder mapping;
   unlinked board card conversion; immediate Inbox notes; move/copy/collision/merge/link rewrite;
   concurrent unsaved Neovim/agent conflict preservation.
-- Out of scope: mouse support in panes, ANSI colour fidelity inside Crow's rendered terminals,
-  production lock provider, live Obsidian plugin round trip, Claude adapter verification.
+- Out of scope: mouse support in panes, ANSI colour fidelity inside Crow's rendered terminals
+  (**superseded for persistent session panes by the
+  [terminal session fidelity amendment](2026-12-17-terminal-session-fidelity.md)**; the legacy
+  isolated-draft panel keeps its previous rendering), production lock provider, live Obsidian
+  plugin round trip, Claude adapter verification.
 - Compatibility: existing workspace JSON decodes with empty new fields. Existing Inbox records
   without a note remain readable; the first successful retry/filing creates/links a note.
   Existing legacy agent draft tests continue to use an injected starter path.
@@ -236,7 +239,7 @@ Real-PTY and real-editor coverage (temporary vaults/workspaces only):
 - Only macOS ARM64 was exercised directly in this pass; the code uses Unix sockets and PTYs and compiles/tests on the module but Linux/macOS-specific socket/process behavior was not re-run in a Linux container.
 - Live Codex/OpenCode turns were not driven with authenticated real provider CLIs; provider launch args/context/resume and OSC parsing were verified with a real PTY fixture and unit tests, and existing provider CLI versions were inventoried. Claude remains unavailable until its adapter is installed/verified.
 - Codex conversation ids are discovered from rollout files on reset; when discovery cannot find one (as with the fixture CLI), history is retained and shown as transcript-only rather than claimed resumable. Provider-side history retention/transcript fidelity beyond the captured raw PTY log depends on the provider.
-- The session host renders ANSI-stripped terminal frames with a visible cursor and pane focus cue in Crow; full colour fidelity inside panes and mouse interaction are not reproduced. Cursor overlay indexes runes, not display cells, so wide graphemes remain approximate.
+- ~~The session host renders ANSI-stripped terminal frames with a visible cursor and pane focus cue in Crow; full colour fidelity inside panes and mouse interaction are not reproduced. Cursor overlay indexes runes, not display cells, so wide graphemes remain approximate.~~ Superseded for persistent session full-screen/split panes by the [terminal session fidelity amendment](2026-12-17-terminal-session-fidelity.md) (styled cells/backgrounds, hardware cursor, mouse forwarding, exact pane resize and reconnect); the legacy isolated-draft panel remains ANSI-stripped.
 - Reference rewriting is limited to configured vault roots, supported wiki/embed and Markdown relative/angle/percent-encoded links, and exact old-path matches; symlinks and hidden directories are skipped per vault policy. Bare duplicate basenames across different vaults cannot always be disambiguated without a path and are not silently rewritten to a guessed target.
 - Truly concurrent writers that ignore advisory locks/expected revisions can still win the final atomic rename; Crow preserves snapshots/drafts and rolls back what it can, and records partial failures in the pending journal for explicit review.
 - Existing legacy `newMarkdown=true` without any capture folder keeps the old pending-folder prompt; normal captures now create notes immediately in the configured/default Crow application folder.
