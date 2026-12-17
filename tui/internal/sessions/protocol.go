@@ -97,6 +97,7 @@ type SessionView struct {
 	AgentCursor    Cursor         `json:"agentCursor"`
 	AgentMouse     bool           `json:"agentMouse,omitempty"`
 	Activity       Activity       `json:"activity"`
+	ActivityAt     time.Time      `json:"activityAt,omitempty"`
 	ActivityDetail string         `json:"activityDetail,omitempty"`
 	StatusMessage  string         `json:"statusMessage,omitempty"`
 	Conflict       *Conflict      `json:"conflict,omitempty"`

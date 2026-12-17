@@ -195,7 +195,7 @@ func (m *Model) returnFromBoard() {
 	default:
 		m.screen = ScreenInbox
 		m.inboxReturn = ScreenInbox
-		m.setMessage("Inbox · active and filed captures. Enter opens, Space leader, m actions, tab switches.", false)
+		m.setMessage(inboxHint, false)
 	}
 }
 

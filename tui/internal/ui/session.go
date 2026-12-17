@@ -28,8 +28,15 @@ type sessionTickMsg struct{}
 type sessionPollMsg struct {
 	snapshot        sessions.Snapshot
 	snapshotVersion int
+	client          *sessions.Client
+	noHost          bool
 	err             error
 }
+
+const (
+	sessionActivePollInterval = 120 * time.Millisecond
+	sessionIdlePollInterval   = time.Second
+)
 
 type sessionTarget struct {
 	Key      string
@@ -68,6 +75,20 @@ func (m *Model) configureSessions(opts Options) {
 }
 
 func (m *Model) initialSessionPollCmd() tea.Cmd {
+	if !m.sessionsEnabled {
+		return nil
+	}
+	// Passive Inbox discovery and refreshes only attach to a running host.
+	// Startup rehydration uses startupSessionPollCmd and explicit opens keep
+	// using ensureSessionClient.
+	return m.sessionPollCmd()
+}
+
+// startupSessionPollCmd is Model.Init's one-time recovery path: as in HEAD, an
+// existing sessions/state.json may start the host service so persisted
+// sessions are marked interrupted. The host does not start providers or
+// editors on its own. Periodic and refresh discovery must never call this.
+func (m *Model) startupSessionPollCmd() tea.Cmd {
 	if !m.sessionsEnabled {
 		return nil
 	}
@@ -110,38 +131,57 @@ func (m *Model) ensureSessionClient() (*sessions.Client, error) {
 }
 
 func (m *Model) sessionPollNeeded() bool {
-	if m.sessionClient == nil {
+	if !m.sessionsEnabled {
 		return false
 	}
 	if m.mode == ModeSession {
 		return true
 	}
+	if m.screen == ScreenInbox && m.inboxTab == 0 {
+		return true
+	}
 	return m.sessionSnapshot != nil && len(m.sessionSnapshot.Sessions) > 0
 }
 
+func (m *Model) sessionPollInterval() time.Duration {
+	if m.sessionClient == nil || m.sessionSnapshot == nil || len(m.sessionSnapshot.Sessions) == 0 {
+		return sessionIdlePollInterval
+	}
+	return sessionActivePollInterval
+}
+
 func (m *Model) scheduleSessionPoll() tea.Cmd {
-	if !m.sessionPollNeeded() {
+	if !m.sessionPollNeeded() || m.sessionTickPending || m.sessionTicking {
 		return nil
 	}
-	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return sessionTickMsg{} })
+	m.sessionTickPending = true
+	return tea.Tick(m.sessionPollInterval(), func(time.Time) tea.Msg { return sessionTickMsg{} })
 }
 
 func (m *Model) sessionPollCmd() tea.Cmd {
-	if m.sessionTicking || m.sessionClient == nil {
+	if !m.sessionsEnabled || m.sessionTicking {
 		return nil
 	}
 	m.sessionTicking = true
 	client := m.sessionClient
 	version := m.sessionSnapshotVersion
+	root := m.sessionRoot
 	return func() tea.Msg {
+		if client == nil {
+			attached, ok := sessions.AttachExisting(root)
+			if !ok {
+				return sessionPollMsg{snapshotVersion: version, noHost: true}
+			}
+			client = attached
+		}
 		resp, err := client.Do(sessions.Request{Op: "snapshot"})
 		if err != nil {
-			return sessionPollMsg{snapshotVersion: version, err: err}
+			return sessionPollMsg{snapshotVersion: version, client: client, err: err}
 		}
 		if resp.Error != "" {
-			return sessionPollMsg{snapshotVersion: version, err: errors.New(resp.Error)}
+			return sessionPollMsg{snapshotVersion: version, client: client, err: errors.New(resp.Error)}
 		}
-		return sessionPollMsg{snapshot: resp.Snapshot, snapshotVersion: version}
+		return sessionPollMsg{snapshot: resp.Snapshot, snapshotVersion: version, client: client}
 	}
 }
 
@@ -152,13 +192,35 @@ func (m *Model) finishSessionPoll(msg sessionPollMsg) tea.Cmd {
 		// this poll was in flight; never let the older snapshot overwrite it.
 		return m.scheduleSessionPoll()
 	}
-	if msg.err != nil {
-		if m.mode != ModeSession {
-			m.setMessage("Session host unavailable: "+msg.err.Error(), true)
+	if msg.noHost || msg.err != nil {
+		// A missing or vanished host must not leave stale working rows behind.
+		// Keep idle discovery alive while the Active Inbox remains open so a
+		// host started by another Crow client is picked up without launching
+		// anything passively.
+		hadSessions := m.sessionSnapshot != nil && len(m.sessionSnapshot.Sessions) > 0
+		if msg.err != nil && m.mode == ModeSession {
+			return m.scheduleSessionPoll()
 		}
-		return nil
+		m.updateSessionSnapshot(sessions.Snapshot{})
+		if m.opts.SessionHost == nil {
+			m.sessionClient = nil
+		}
+		if msg.err != nil {
+			m.setMessage("Session host unavailable: "+msg.err.Error(), true)
+		} else if hadSessions {
+			m.setMessage("Session host unavailable: no running host.", true)
+		}
+		return m.scheduleSessionPoll()
 	}
-	m.sessionSnapshot = &msg.snapshot
+	if msg.client != nil && m.sessionClient == nil {
+		m.sessionClient = msg.client
+	}
+	m.updateSessionSnapshot(msg.snapshot)
+	// The host is reachable again; drop only the stale connection error.
+	// Leave unrelated messages (reloads, board notices) untouched.
+	if m.messageError && strings.HasPrefix(m.message, "Session host unavailable:") {
+		m.setMessage("", false)
+	}
 	if m.mode == ModeSession {
 		if view, ok := m.currentSessionView(); !ok {
 			// The session vanished; return to the underlying screen without
@@ -194,8 +256,7 @@ func (m *Model) sessionRequest(req sessions.Request) sessions.Response {
 		m.setMessage("Session host error: "+err.Error(), true)
 		return sessions.Response{Error: err.Error()}
 	}
-	snapshot := resp.Snapshot
-	m.sessionSnapshot = &snapshot
+	m.updateSessionSnapshot(resp.Snapshot)
 	m.sessionSnapshotVersion++
 	if resp.Error != "" {
 		m.setMessage(resp.Error, true)
@@ -203,6 +264,18 @@ func (m *Model) sessionRequest(req sessions.Request) sessions.Response {
 		m.setMessage(resp.Message, false)
 	}
 	return resp
+}
+
+func (m *Model) updateSessionSnapshot(snapshot sessions.Snapshot) {
+	onDashboard := m.screen == ScreenInbox && m.inboxTab == 0
+	var focused string
+	if onDashboard {
+		focused = m.selectedInboxRow().identity()
+	}
+	m.sessionSnapshot = &snapshot
+	if onDashboard {
+		m.restoreInboxFocus(focused)
+	}
 }
 
 func (m *Model) currentSessionView() (sessions.SessionView, bool) {
@@ -689,6 +762,10 @@ func (m *Model) detachSessionView() {
 	m.sessionHistoryOpen = false
 	m.sessionMousePane = ""
 	m.sessionMouseKey = ""
+	if m.screen == ScreenInbox {
+		m.setMessage("Returned to Inbox. Any live session panes keep running.", false)
+		return
+	}
 	m.setMessage("Returned to the board. The session keeps running in the background.", false)
 }
 
@@ -788,20 +865,17 @@ func (m *Model) syncSessionResize() {
 		return
 	}
 	m.sessionLastResize = key
-	resp := m.sessionRequest(sessions.Request{
+	m.sessionRequest(sessions.Request{
 		Op: "resize", Key: view.Key,
 		EditorCols: layout.editorCols, EditorRows: layout.editorRows,
 		AgentCols: layout.agentCols, AgentRows: layout.agentRows,
 	})
-	if resp.Error == "" && len(resp.Snapshot.Sessions) > 0 {
-		m.sessionSnapshot = &resp.Snapshot
-	}
 }
 
 func (m *Model) renderSession() string {
 	view, ok := m.currentSessionView()
 	if !ok {
-		return m.frame("Crow · Session", "No live session selected.", "The session host has no matching card session.", "ctrl+b return to board")
+		return m.frame("Crow · Session", "No live session selected.", "The session host has no matching card session.", m.keybindings.ReturnBoard+" back")
 	}
 	m.syncSessionResize()
 	// Re-read the view after resize refreshed the snapshot.
@@ -913,17 +987,21 @@ func sessionActivityLabel(view sessions.SessionView) string {
 
 func (m *Model) sessionFooter(view sessions.SessionView) string {
 	kb := m.keybindings
+	back := kb.ReturnBoard + " board"
+	if m.screen == ScreenInbox {
+		back = kb.ReturnBoard + " Inbox"
+	}
 	if view.Conflict != nil {
-		return "1 keep Neovim · 2 keep disk · 3 keep both · " + kb.ReturnBoard + " board"
+		return "1 keep Neovim · 2 keep disk · 3 keep both · " + back
 	}
 	if view.Interrupted {
-		return "r start fresh · " + kb.ReturnBoard + " board · " + kb.History + " history"
+		return "r start fresh · " + back + " · " + kb.History + " history"
 	}
 	parts := []string{kb.PaneSwitch + " switch pane"}
 	if view.Mode != sessions.ModeSplit {
 		parts = append(parts, kb.ReturnSplit+" split")
 	}
-	parts = append(parts, kb.ReturnBoard+" board", kb.ResetEditor+" reset editor", kb.ResetAgent+" reset agent", kb.History+" history")
+	parts = append(parts, back, kb.ResetEditor+" reset editor", kb.ResetAgent+" reset agent", kb.History+" history")
 	return strings.Join(parts, " · ")
 }
 

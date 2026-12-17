@@ -202,6 +202,7 @@ type Terminal struct {
 	width      int
 	height     int
 	startedAt  time.Time
+	exitedAt   time.Time
 	now        func() time.Time
 	timeout    time.Duration
 	readyNow   bool
@@ -272,6 +273,7 @@ func (t *Terminal) Start(launch Launch) error {
 	t.lifecycle.BeginStart()
 	generation := t.lifecycle.Generation()
 	t.startedAt = t.now()
+	t.exitedAt = time.Time{}
 	t.width, t.height = normalizeSize(launch.Columns, launch.Rows, t.width, t.height)
 	launch.Columns, launch.Rows = t.width, t.height
 	t.mu.Unlock()
@@ -438,8 +440,17 @@ func relayTerminalResponses(process Process, emulator *vt.SafeEmulator) {
 func (t *Terminal) waitLoop(generation int, process Process) {
 	code, _ := process.Wait()
 	t.mu.Lock()
-	t.lifecycle.End(generation, &code)
+	if t.lifecycle.End(generation, &code) {
+		t.exitedAt = t.now()
+	}
 	t.mu.Unlock()
+}
+
+// ExitedAt reports when the current process exited, even between polls.
+func (t *Terminal) ExitedAt() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.exitedAt
 }
 
 // Check advances the readiness timeout and returns the current state.

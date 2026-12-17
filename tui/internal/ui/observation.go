@@ -374,12 +374,7 @@ func (m *Model) reloadObservedWorkspace() {
 	if card := m.focusedCard(); card != nil && m.screen != ScreenBoard {
 		focused = card.Membership.ID
 	}
-	inboxID := ""
-	if row := m.selectedInboxRow(); row.item != nil {
-		inboxID = row.item.ID
-	} else if row.pending != nil {
-		inboxID = row.pending.ID
-	}
+	inboxID := m.selectedInboxRow().identity()
 	loaded, err := workspace.Load(m.workspacePath)
 	if err != nil {
 		m.setMessage("Workspace refresh failed: "+err.Error(), true)
@@ -390,15 +385,7 @@ func (m *Model) reloadObservedWorkspace() {
 	if focused != "" {
 		m.selectCardByMembership(focused)
 	}
-	if inboxID != "" {
-		for index, row := range m.inboxRows() {
-			if (row.item != nil && row.item.ID == inboxID) || (row.pending != nil && row.pending.ID == inboxID) {
-				m.inboxCursor = index
-				break
-			}
-		}
-	}
-	m.inboxCursor = clamp(m.inboxCursor, 0, max(0, len(m.inboxRows())-1))
+	m.restoreInboxFocus(inboxID)
 	m.workspaceReloadPending = false
 	added := 0
 	for _, item := range m.ws.ActiveInbox() {

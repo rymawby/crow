@@ -15,6 +15,7 @@ import (
 	"crow/tui/internal/ingress"
 	"crow/tui/internal/linkage"
 	"crow/tui/internal/markdown"
+	"crow/tui/internal/sessions"
 	"crow/tui/internal/workspace"
 )
 
@@ -29,6 +30,8 @@ type pendingFileTarget struct {
 type inboxRow struct {
 	pending *pendingCaptureRow
 	item    *capture.Item
+	session *sessions.SessionView
+	board   *workspace.RecentBoard
 }
 
 type pendingCaptureRow struct {
@@ -40,9 +43,9 @@ type pendingCaptureRow struct {
 	Reserved bool
 }
 
-func (m *Model) openInbox() {
+func (m *Model) openInbox() tea.Cmd {
 	if m.mode != ModeNormal {
-		return
+		return nil
 	}
 	if m.screen != ScreenInbox {
 		m.inboxReturn = m.screen
@@ -52,7 +55,8 @@ func (m *Model) openInbox() {
 	m.inboxCursor = 0
 	m.inboxScroll = 0
 	m.inboxTransfer = nil
-	m.setMessage("Inbox · active and filed captures. Enter opens, b jumps to boards, Space leader, m actions, tab switches.", false)
+	m.setMessage(inboxHint, false)
+	return m.initialSessionPollCmd()
 }
 
 func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -76,6 +80,9 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case tea.KeyTab:
 		m.switchInboxTab(1)
+		if m.inboxTab == 0 {
+			return m.initialSessionPollCmd()
+		}
 		return nil
 	case tea.KeyLeft:
 		m.moveInboxFocus(-1, 0)
@@ -90,8 +97,7 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.moveInboxFocus(0, 1)
 		return nil
 	case tea.KeyEnter:
-		m.activateInboxRow()
-		return nil
+		return m.activateInboxRow()
 	}
 	switch msg.Text {
 	case "q":
@@ -114,6 +120,9 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.inboxCursor = max(0, len(m.inboxRows())-1)
 	case "v":
 		m.switchInboxTab(1)
+		if m.inboxTab == 0 {
+			return m.initialSessionPollCmd()
+		}
 	case "f", "m":
 		m.openInboxActions()
 	case "o":
@@ -131,6 +140,7 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "r":
 		m.reloadWorkspaceFromDisk()
 		m.setMessage("Reloaded Inbox from disk.", false)
+		return m.initialSessionPollCmd()
 	case "b":
 		return m.openBoardJump()
 	case "?":
@@ -195,50 +205,41 @@ func inboxTileWidth(width, columns int) int {
 	return max(10, (width-gutter*(columns-1))/columns)
 }
 
-// moveInboxFocus moves focus spatially through the card wall. Horizontal Vim
-// and arrow moves stay within a row; vertical moves keep the same card column
-// where the next row allows it. At narrow widths the single stack only moves
-// vertically.
+// Move horizontally within a capture row, or vertically between capture rows
+// and full-width dashboard entries.
 func (m *Model) moveInboxFocus(dx, dy int) {
-	rows := m.inboxRows()
+	rows, layout := m.inboxLayout()
 	if len(rows) == 0 {
 		m.inboxCursor = 0
 		m.inboxScroll = 0
 		return
 	}
 	cursor := clamp(m.inboxCursor, 0, len(rows)-1)
-	columns := m.inboxWallColumns()
-	if columns <= 1 {
-		if dy != 0 {
-			cursor = clamp(cursor+dy, 0, len(rows)-1)
+	for index, block := range layout {
+		if cursor < block.start || cursor >= block.end {
+			continue
 		}
-		m.inboxCursor = cursor
-		return
-	}
-	row := cursor / columns
-	col := cursor % columns
-	if dx != 0 {
-		rowStart := row * columns
-		rowEnd := min(len(rows), rowStart+columns)
-		next := cursor + dx
-		if next >= rowStart && next < rowEnd {
-			cursor = next
+		m.inboxCursor = clamp(cursor+dx, block.start, block.end-1)
+		for next := index + dy; dy != 0 && next >= 0 && next < len(layout); next += dy {
+			target := layout[next]
+			if target.start < target.end {
+				m.inboxCursor = min(target.start+cursor-block.start, target.end-1)
+				break
+			}
 		}
-		m.inboxCursor = cursor
 		return
-	}
-	if dy != 0 {
-		maxRow := (len(rows) - 1) / columns
-		targetRow := clamp(row+dy, 0, maxRow)
-		rowStart := targetRow * columns
-		rowWidth := min(columns, len(rows)-rowStart)
-		targetCol := min(col, rowWidth-1)
-		cursor = rowStart + targetCol
-		m.inboxCursor = cursor
 	}
 }
 
 func (m *Model) inboxRows() []inboxRow {
+	var rows []inboxRow
+	for _, section := range m.inboxSections() {
+		rows = append(rows, section.rows...)
+	}
+	return rows
+}
+
+func (m *Model) inboxCaptureRows() []inboxRow {
 	var items []capture.Item
 	if m.inboxTab == 0 {
 		items = m.ws.ActiveInbox()
@@ -287,14 +288,23 @@ func (m *Model) selectedInboxRow() inboxRow {
 	return rows[clamp(m.inboxCursor, 0, len(rows)-1)]
 }
 
-func (m *Model) activateInboxRow() {
+func (m *Model) activateInboxRow() tea.Cmd {
 	row := m.selectedInboxRow()
 	switch {
 	case row.pending != nil:
 		m.openPendingPrompt(row.pending)
 	case row.item != nil:
 		m.openInboxDetail(*row.item)
+	case row.session != nil:
+		return m.openInboxSession(row.session.Key)
+	case row.board != nil:
+		if err := m.openBoard(row.board.Path, true); err != nil {
+			m.setMessage("Could not open "+row.board.Title+": "+err.Error(), true)
+		} else {
+			m.restoreInboxFocus(row.identity())
+		}
 	}
+	return nil
 }
 
 func (m *Model) openPendingPrompt(pending *pendingCaptureRow) {
@@ -357,7 +367,9 @@ func (m *Model) removeInboxRow() {
 func (m *Model) openInboxRowLink() {
 	row := m.selectedInboxRow()
 	if row.item == nil {
-		m.setMessage("That incomplete capture has no linked reference yet.", false)
+		if row.pending != nil {
+			m.setMessage("That incomplete capture has no linked reference yet.", false)
+		}
 		return
 	}
 	m.openInboxLink(*row.item)
@@ -717,6 +729,7 @@ func (m *Model) revealInboxAttachment(attachment capture.Attachment) {
 }
 
 func (m *Model) reloadWorkspaceFromDisk() {
+	focused := m.selectedInboxRow().identity()
 	loaded, err := workspace.Load(m.workspacePath)
 	if err != nil {
 		m.setMessage("Workspace reload failed: "+err.Error(), true)
@@ -727,7 +740,7 @@ func (m *Model) reloadWorkspaceFromDisk() {
 		m.view = m.ws.LastView
 	}
 	m.refresh()
-	m.inboxCursor = clamp(m.inboxCursor, 0, max(0, len(m.inboxRows())-1))
+	m.restoreInboxFocus(focused)
 }
 
 func (m *Model) resumePending(id string) {
@@ -815,8 +828,9 @@ func inboxState(item capture.Item) string {
 	return "active"
 }
 
+const inboxHint = "Enter opens · Tab switches Active/Filed · b searches boards · Space opens commands"
+
 func (m *Model) renderInbox() string {
-	rows := m.inboxRows()
 	tab := "Active"
 	if m.inboxTab == 1 {
 		tab = "Filed"
@@ -832,58 +846,7 @@ func (m *Model) renderInbox() string {
 	if m.message != "" {
 		status = m.message
 	}
-	var body strings.Builder
-	if len(rows) == 0 {
-		if m.inboxTab == 0 {
-			body.WriteString("No active Inbox cards.\n\nPress n to add a card. Captures from crow://add-card, the CLI and Alfred land here.\n")
-		} else {
-			body.WriteString("No filed Inbox cards yet.\n")
-		}
-		return m.frame(title, status, body.String(), inboxFooter())
-	}
-	width := m.width
-	if width <= 0 {
-		width = 100
-	}
-	columns := m.inboxWallColumns()
-	tileWidth := inboxTileWidth(width, columns)
-	totalTileRows := (len(rows) + columns - 1) / columns
-	visibleTileRows := max(1, m.bodyHeight()/inboxTileHeight)
-	focus := clamp(m.inboxCursor, 0, len(rows)-1)
-	m.inboxCursor = focus
-	focusRow := focus / columns
-	maxScroll := max(0, totalTileRows-visibleTileRows)
-	if focusRow < m.inboxScroll {
-		m.inboxScroll = focusRow
-	}
-	if focusRow >= m.inboxScroll+visibleTileRows {
-		m.inboxScroll = focusRow - visibleTileRows + 1
-	}
-	m.inboxScroll = clamp(m.inboxScroll, 0, maxScroll)
-	startRow := m.inboxScroll
-	endRow := min(totalTileRows, startRow+visibleTileRows)
-	var renderedRows []string
-	for tileRow := startRow; tileRow < endRow; tileRow++ {
-		cells := make([][]string, 0, columns)
-		for col := 0; col < columns; col++ {
-			index := tileRow*columns + col
-			if index >= len(rows) {
-				cells = append(cells, nil)
-				continue
-			}
-			cells = append(cells, m.inboxCardTile(rows[index], index == focus, tileWidth))
-		}
-		renderedRows = append(renderedRows, joinInboxCardRow(cells, tileWidth, columns))
-	}
-	body.WriteString(strings.Join(renderedRows, "\n"))
-	if startRow > 0 || endRow < totalTileRows {
-		body.WriteString(fmt.Sprintf("\n— cards %d-%d of %d —", startRow*columns+1, min(endRow*columns, len(rows)), len(rows)))
-	}
-	return m.frame(title, status, body.String(), inboxFooter())
-}
-
-func inboxFooter() string {
-	return "n new card   arrows/hjkl move   enter detail   tab active/filed   b boards   space leader   m actions   o link   u source   x remove   ctrl+l Linkage   esc back"
+	return m.frame(title, status, m.renderInboxBody(), "↑↓ navigate   Enter open   n new   Tab filed/active   b boards   Space leader   m actions   o link   u source   x remove   Ctrl+L Linkage   Esc back")
 }
 
 func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {

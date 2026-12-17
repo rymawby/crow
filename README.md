@@ -106,6 +106,8 @@ The destination defaults to Crow Terminal's workspace. Migration refuses to repl
 
 Shift+arrows (or Shift+H/J/K/L) move the selected card; plain arrows only change focus. Command chords are left to the terminal and OS so they do not clash. Shift+Backspace deletes the focused board card using the same guarded board write and lock checks as Remove card. Terminal bracketed paste works in prompt fields, palette and filter search boxes, the split script editor, and hosted terminals.
 
+The Active Inbox shows **Working** agents, sessions that **Need attention** (including completions from the last 24 hours), and **Recent boards** below captures. Navigate with arrows or `hjkl` and press `Enter` to reattach to a session or open a board. `Tab` switches to Filed history and `b` searches for boards. See the [Inbox dashboard spec](docs/specs/2026-12-17-inbox-dashboard.md).
+
 ### Persistent Neovim, agent splits and Inbox notes
 
 The terminal app hosts real Neovim and agent CLI PTYs in a detached background process (`crow host serve`). Press `Space` twice on a standalone board card to open its note in Neovim full-screen. A plain board card is first converted to a Markdown note beside the board (`title`, `description`, `origin`, tags, dates and other `Key: value` metadata in valid YAML front matter; collisions get ` 2`, ` 3` … names) and the task becomes a wiki link while preserving checkbox state and unrelated board content. Linked notes missing or ambiguous in authorized vaults produce a recoverable error and are never created or overwritten.
