@@ -20,6 +20,28 @@ type ScriptRequest struct {
 	ReviewedRevision string
 }
 
+// FrontMatterRequest asks a coordinated file boundary to set one scalar front
+// matter property on the first Markdown or wiki note linked from a board card.
+type FrontMatterRequest struct {
+	SourcePath string
+	CardText   string
+	Property   string
+	Value      string
+}
+
+type FrontMatterResult struct {
+	Succeeded  bool
+	Changed    bool
+	Message    string
+	TargetPath string
+}
+
+// FrontMatterSetter is the only boundary for the safe front matter action. A
+// nil setter fails the action rather than writing a file directly.
+type FrontMatterSetter interface {
+	SetFrontMatter(FrontMatterRequest) FrontMatterResult
+}
+
 type ScriptResult struct {
 	Status int
 	Output string
@@ -212,6 +234,7 @@ type DispatchRequest struct {
 	ActiveRuns       []Run
 	ScriptExecutor   ScriptExecutor
 	T3Launcher       T3Launcher
+	FrontMatter      FrontMatterSetter
 	WorkingDirectory string
 	RuleIDs          []string
 	Now              time.Time
@@ -255,7 +278,7 @@ func Dispatch(request DispatchRequest) Result {
 		if allowed != nil && !allowed[rule.ID] {
 			continue
 		}
-		if !rule.Enabled || rule.Event != request.Event.Kind || rule.ColumnID != request.Event.ColumnID {
+		if !rule.Enabled || rule.Event != request.Event.Kind || !EventMatchesColumn(request.Event, rule) {
 			continue
 		}
 		if !request.Event.Matches(rule) {
@@ -287,11 +310,14 @@ func Dispatch(request DispatchRequest) Result {
 			}))
 			continue
 		}
-		if rule.Action.Kind == ActionScript {
+		switch rule.Action.Kind {
+		case ActionScript:
 			runs = append(runs, dispatchScript(rule, request, now))
-			continue
+		case ActionT3:
+			runs = append(runs, dispatchT3(rule, request, now))
+		case ActionFrontmatter:
+			runs = append(runs, dispatchFrontMatter(rule, request, now))
 		}
-		runs = append(runs, dispatchT3(rule, request, now))
 	}
 	return Result{Runs: runs, PendingChanges: changes}
 }
@@ -413,6 +439,29 @@ func dispatchT3(rule Rule, request DispatchRequest, now time.Time) Run {
 		run.FinishedAt = timePointer(now)
 	}
 	return run
+}
+
+func dispatchFrontMatter(rule Rule, request DispatchRequest, now time.Time) Run {
+	if request.FrontMatter == nil {
+		return newRun(rule, request.Event, RunFailed, now, func(run *Run) {
+			run.Message = "Front matter updates are not configured in this build."
+			run.FinishedAt = timePointer(now)
+		})
+	}
+	result := request.FrontMatter.SetFrontMatter(FrontMatterRequest{
+		SourcePath: request.Event.SourcePath,
+		CardText:   request.Event.CardText,
+		Property:   rule.Action.Property,
+		Value:      rule.Action.Value,
+	})
+	state := RunFailed
+	if result.Succeeded {
+		state = RunSucceeded
+	}
+	return newRun(rule, request.Event, state, now, func(run *Run) {
+		run.Message = result.Message
+		run.FinishedAt = timePointer(now)
+	})
 }
 
 func scriptState(result ScriptResult, completion Completion) RunState {

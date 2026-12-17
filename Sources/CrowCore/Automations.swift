@@ -29,6 +29,7 @@ public struct AutomationMatch: Codable, Equatable, Sendable {
 
 public enum AutomationActionKind: String, Codable, Sendable {
     case script, t3
+    case frontMatter = "frontmatter"
 }
 
 public enum AutomationCompletion: String, Codable, Sendable {
@@ -49,12 +50,16 @@ public struct AutomationAction: Codable, Equatable, Sendable {
     public var provider: String?
     public var promptInput: String?
     public var promptTemplate: String?
-    public init(kind: AutomationActionKind, script: String? = nil, interpreter: String? = nil, projectInput: String? = nil, projectFallback: String? = nil, modelInput: String? = nil, model: String? = nil, providerInput: String? = nil, provider: String? = nil, promptInput: String? = nil, promptTemplate: String? = nil) {
+    /// Front matter action configuration: scalar key and string value.
+    public var property: String?
+    public var value: String?
+    public init(kind: AutomationActionKind, script: String? = nil, interpreter: String? = nil, projectInput: String? = nil, projectFallback: String? = nil, modelInput: String? = nil, model: String? = nil, providerInput: String? = nil, provider: String? = nil, promptInput: String? = nil, promptTemplate: String? = nil, property: String? = nil, value: String? = nil) {
         self.kind = kind; self.script = script; self.interpreter = interpreter
         self.projectInput = projectInput; self.projectFallback = projectFallback
         self.modelInput = modelInput; self.model = model
         self.providerInput = providerInput; self.provider = provider
         self.promptInput = promptInput; self.promptTemplate = promptTemplate
+        self.property = property; self.value = value
     }
 }
 
@@ -67,6 +72,9 @@ public struct AutomationRule: Codable, Identifiable, Equatable, Sendable {
     /// duplicate display name never selects the wrong target.
     public var columnID: String
     public var columnName: String?
+    /// Duplicate-heading occurrence fingerprint for board-column selectors.
+    public var columnOccurrence: Int?
+    public var columnOccurrences: Int?
     public var event: AutomationEventKind
     public var enabled: Bool
     public var order: Int
@@ -74,9 +82,10 @@ public struct AutomationRule: Codable, Identifiable, Equatable, Sendable {
     public var requiredInputs: [String]
     public var action: AutomationAction
     public var completion: AutomationCompletion
-    public init(id: String, name: String, scope: AutomationScope = .workspace, columnID: String, columnName: String? = nil, event: AutomationEventKind, enabled: Bool = true, order: Int = 0, matches: [AutomationMatch] = [], requiredInputs: [String] = [], action: AutomationAction, completion: AutomationCompletion = .manual) {
+    public init(id: String, name: String, scope: AutomationScope = .workspace, columnID: String, columnName: String? = nil, columnOccurrence: Int? = nil, columnOccurrences: Int? = nil, event: AutomationEventKind, enabled: Bool = true, order: Int = 0, matches: [AutomationMatch] = [], requiredInputs: [String] = [], action: AutomationAction, completion: AutomationCompletion = .manual) {
         self.id = id; self.name = name; self.scope = scope
         self.columnID = columnID; self.columnName = columnName
+        self.columnOccurrence = columnOccurrence; self.columnOccurrences = columnOccurrences
         self.event = event; self.enabled = enabled; self.order = order
         self.matches = matches; self.requiredInputs = requiredInputs
         self.action = action; self.completion = completion
@@ -174,6 +183,15 @@ public enum AutomationConfiguration {
                       let op = AutomationMatchOperator(rawValue: ((item["op"] as? String) ?? "present").lowercased()) else { return nil }
                 return AutomationMatch(field: field, op: op, value: item["value"].map { "\($0)" })
             }
+            var actionValue: String?
+            if let rawValue = actionMap["value"] {
+                switch rawValue {
+                case let string as String: actionValue = string
+                case let bool as Bool: actionValue = bool ? "true" : "false"
+                case let number as NSNumber: actionValue = number.stringValue
+                default: actionValue = nil
+                }
+            }
             let action = AutomationAction(
                 kind: kind,
                 script: actionMap["script"] as? String,
@@ -185,10 +203,20 @@ public enum AutomationConfiguration {
                 providerInput: actionMap["providerInput"] as? String,
                 provider: actionMap["provider"] as? String,
                 promptInput: actionMap["promptInput"] as? String,
-                promptTemplate: actionMap["promptTemplate"] as? String
+                promptTemplate: actionMap["promptTemplate"] as? String,
+                property: actionMap["property"] as? String,
+                value: actionValue
             )
             if kind == .script, action.script?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
                 throw AutomationError.invalidConfiguration("Rule \(id) needs a script.")
+            }
+            if kind == .frontMatter {
+                if action.property?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                    throw AutomationError.invalidConfiguration("Rule \(id) needs a property.")
+                }
+                if action.value == nil {
+                    throw AutomationError.invalidConfiguration("Rule \(id) needs a value.")
+                }
             }
             let completionRaw = ((map["completion"] as? String) ?? (kind == .t3 ? "t3Tracked" : "manual")).lowercased()
             let completion: AutomationCompletion = completionRaw == "t3tracked" ? .t3Tracked : .manual
@@ -198,6 +226,8 @@ public enum AutomationConfiguration {
                 scope: scope,
                 columnID: column,
                 columnName: map["columnName"] as? String,
+                columnOccurrence: map["columnOccurrence"] as? Int,
+                columnOccurrences: map["columnOccurrences"] as? Int,
                 event: event,
                 enabled: (map["enabled"] as? Bool) ?? true,
                 order: (map["order"] as? Int) ?? index,
@@ -224,10 +254,21 @@ public struct AutomationEvent: Equatable, Sendable {
     public var linkPlugin: String?
     public var linkType: String?
     public var frontMatter: [String: String]
-    public init(kind: AutomationEventKind, cardKey: String, columnID: String, columnName: String, title: String, origin: String? = nil, tags: [String] = [], linkPlugin: String? = nil, linkType: String? = nil, frontMatter: [String: String] = [:]) {
+    /// Owning board file and complete task/details text for board card events.
+    public var sourcePath: String?
+    public var cardText: String?
+    /// Destination board selector before a committed local move shifted its
+    /// heading line, plus the destination column's duplicate-heading position.
+    public var previousColumnID: String?
+    public var columnOccurrence: Int
+    public var columnOccurrences: Int
+    public init(kind: AutomationEventKind, cardKey: String, columnID: String, columnName: String, title: String, origin: String? = nil, tags: [String] = [], linkPlugin: String? = nil, linkType: String? = nil, frontMatter: [String: String] = [:], sourcePath: String? = nil, cardText: String? = nil, previousColumnID: String? = nil, columnOccurrence: Int = 0, columnOccurrences: Int = 0) {
         self.kind = kind; self.cardKey = cardKey; self.columnID = columnID; self.columnName = columnName
         self.title = title; self.origin = origin; self.tags = tags
         self.linkPlugin = linkPlugin; self.linkType = linkType; self.frontMatter = frontMatter
+        self.sourcePath = sourcePath; self.cardText = cardText
+        self.previousColumnID = previousColumnID
+        self.columnOccurrence = columnOccurrence; self.columnOccurrences = columnOccurrences
     }
 
     public func value(for field: String) -> String? {
@@ -500,12 +541,55 @@ public struct AutomationRun: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public struct FrontMatterUpdateRequest: Equatable, Sendable {
+    public var sourcePath: String
+    public var cardText: String
+    public var property: String
+    public var value: String
+    public init(sourcePath: String, cardText: String, property: String, value: String) {
+        self.sourcePath = sourcePath; self.cardText = cardText
+        self.property = property; self.value = value
+    }
+}
+
+public struct FrontMatterUpdateResult: Equatable, Sendable {
+    public var succeeded: Bool
+    public var changed: Bool
+    public var message: String
+    public var targetPath: String?
+    public init(succeeded: Bool, changed: Bool = false, message: String, targetPath: String? = nil) {
+        self.succeeded = succeeded; self.changed = changed
+        self.message = message; self.targetPath = targetPath
+    }
+}
+
+public typealias FrontMatterUpdater = (FrontMatterUpdateRequest) -> FrontMatterUpdateResult
+
 public struct AutomationDispatchResult: Equatable, Sendable {
     public var runs: [AutomationRun]
     public var maxEvents: Int
     public init(runs: [AutomationRun], maxEvents: Int = 1) {
         self.runs = runs; self.maxEvents = maxEvents
     }
+}
+
+private func eventMatchesColumn(_ event: AutomationEvent, _ rule: AutomationRule) -> Bool {
+    if rule.columnID == event.columnID { return true }
+    guard let previous = event.previousColumnID, !previous.isEmpty, rule.columnID == previous else { return false }
+    let configured = (rule.columnName ?? "").trimmingCharacters(in: .whitespaces)
+    let current = event.columnName.trimmingCharacters(in: .whitespaces)
+    if !configured.isEmpty, configured != current { return false }
+    if configured.isEmpty, event.columnOccurrences == 0 { return false }
+    if event.columnOccurrences > 0 {
+        let ruleOccurrence = rule.columnOccurrence ?? 0
+        let ruleOccurrences = rule.columnOccurrences ?? 0
+        let hasFingerprint = ruleOccurrence > 0 || ruleOccurrences > 0
+        if hasFingerprint {
+            return ruleOccurrence == event.columnOccurrence && ruleOccurrences == event.columnOccurrences
+        }
+        if event.columnOccurrences > 1 { return false }
+    }
+    return true
 }
 
 public enum AutomationDispatcher {
@@ -518,6 +602,7 @@ public enum AutomationDispatcher {
         activeRuns: [AutomationRun] = [],
         scriptExecutor: ScriptExecuting = ProcessScriptExecutor(),
         t3Launcher: T3RunLaunching? = nil,
+        frontMatterUpdater: FrontMatterUpdater? = nil,
         workingDirectory: String? = nil,
         ruleIDs: Set<String>? = nil,
         now: Date = Date()
@@ -526,7 +611,7 @@ public enum AutomationDispatcher {
         let paused = Set(pendingChanges.flatMap(\.affectedRuleIDs))
         for rule in rules.orderedRules() {
             if let ruleIDs, !ruleIDs.contains(rule.id) { continue }
-            guard rule.enabled, rule.event == event.kind, rule.columnID == event.columnID else { continue }
+            guard rule.enabled, rule.event == event.kind, eventMatchesColumn(event, rule) else { continue }
             guard event.matches(rule) else { continue }
             if paused.contains(rule.id) {
                 if let change = pendingChanges.first(where: { $0.affectedRuleIDs.contains(rule.id) }) {
@@ -574,6 +659,23 @@ public enum AutomationDispatcher {
                 case .failed(let message):
                     runs.append(AutomationRun(ruleID: rule.id, ruleName: rule.name, cardKey: event.cardKey, columnID: event.columnID, event: event.kind, state: .failed, message: message, completion: .t3Tracked, startedAt: now, finishedAt: now, model: model, project: project, provider: provider))
                 }
+            case .frontMatter:
+                guard let updater = frontMatterUpdater else {
+                    runs.append(AutomationRun(ruleID: rule.id, ruleName: rule.name, cardKey: event.cardKey, columnID: event.columnID, event: event.kind, state: .failed, message: "Front matter updates are not configured in this build.", completion: rule.completion, startedAt: now, finishedAt: now))
+                    continue
+                }
+                let updated = updater(FrontMatterUpdateRequest(
+                    sourcePath: event.sourcePath ?? "",
+                    cardText: event.cardText ?? "",
+                    property: rule.action.property ?? "",
+                    value: rule.action.value ?? ""
+                ))
+                runs.append(AutomationRun(
+                    ruleID: rule.id, ruleName: rule.name, cardKey: event.cardKey, columnID: event.columnID,
+                    event: event.kind, state: updated.succeeded ? .succeeded : .failed,
+                    message: updated.message, completion: rule.completion,
+                    startedAt: now, finishedAt: now
+                ))
             }
         }
         return AutomationDispatchResult(runs: runs, maxEvents: 1)

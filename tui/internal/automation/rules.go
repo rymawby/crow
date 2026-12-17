@@ -48,8 +48,9 @@ type Match struct {
 type ActionKind string
 
 const (
-	ActionScript ActionKind = "script"
-	ActionT3     ActionKind = "t3"
+	ActionScript      ActionKind = "script"
+	ActionT3          ActionKind = "t3"
+	ActionFrontmatter ActionKind = "frontmatter"
 )
 
 type Completion string
@@ -74,6 +75,10 @@ type Action struct {
 	Provider        string
 	PromptInput     string
 	PromptTemplate  string
+	// Frontmatter action configuration. Property is the scalar top-level front
+	// matter key; Value is the string scalar to set.
+	Property string
+	Value    string
 }
 
 type Rule struct {
@@ -175,18 +180,20 @@ type matchDocument struct {
 }
 
 type actionDocument struct {
-	Type            string `yaml:"type"`
-	Kind            string `yaml:"kind"`
-	Script          string `yaml:"script"`
-	Interpreter     string `yaml:"interpreter"`
-	ProjectInput    string `yaml:"projectInput"`
-	ProjectFallback string `yaml:"projectFallback"`
-	ModelInput      string `yaml:"modelInput"`
-	Model           string `yaml:"model"`
-	ProviderInput   string `yaml:"providerInput"`
-	Provider        string `yaml:"provider"`
-	PromptInput     string `yaml:"promptInput"`
-	PromptTemplate  string `yaml:"promptTemplate"`
+	Type            string  `yaml:"type"`
+	Kind            string  `yaml:"kind"`
+	Script          string  `yaml:"script"`
+	Interpreter     string  `yaml:"interpreter"`
+	ProjectInput    string  `yaml:"projectInput"`
+	ProjectFallback string  `yaml:"projectFallback"`
+	ModelInput      string  `yaml:"modelInput"`
+	Model           string  `yaml:"model"`
+	ProviderInput   string  `yaml:"providerInput"`
+	Provider        string  `yaml:"provider"`
+	PromptInput     string  `yaml:"promptInput"`
+	PromptTemplate  string  `yaml:"promptTemplate"`
+	Property        string  `yaml:"property"`
+	Value           *string `yaml:"value"`
 }
 
 // DecodeRules parses the versioned YAML rule document. Complex mapping keys are
@@ -270,8 +277,12 @@ func DecodeRules(text string) (RuleSet, error) {
 			actionType = "script"
 		}
 		kind := ActionKind(strings.ToLower(actionType))
-		if kind != ActionScript && kind != ActionT3 {
+		if kind != ActionScript && kind != ActionT3 && kind != ActionFrontmatter {
 			return RuleSet{}, &ConfigError{Kind: ConfigInvalid, Reason: fmt.Sprintf("Rule %s has an unknown action type.", raw.ID)}
+		}
+		actionValue := ""
+		if raw.Action.Value != nil {
+			actionValue = *raw.Action.Value
 		}
 		action := Action{
 			Kind: kind, Script: raw.Action.Script, Interpreter: raw.Action.Interpreter,
@@ -279,9 +290,18 @@ func DecodeRules(text string) (RuleSet, error) {
 			ModelInput: raw.Action.ModelInput, Model: raw.Action.Model,
 			ProviderInput: raw.Action.ProviderInput, Provider: raw.Action.Provider,
 			PromptInput: raw.Action.PromptInput, PromptTemplate: raw.Action.PromptTemplate,
+			Property: raw.Action.Property, Value: actionValue,
 		}
 		if kind == ActionScript && strings.TrimSpace(action.Script) == "" {
 			return RuleSet{}, &ConfigError{Kind: ConfigInvalid, Reason: fmt.Sprintf("Rule %s needs a script.", raw.ID)}
+		}
+		if kind == ActionFrontmatter {
+			if strings.TrimSpace(action.Property) == "" {
+				return RuleSet{}, &ConfigError{Kind: ConfigInvalid, Reason: fmt.Sprintf("Rule %s needs a property.", raw.ID)}
+			}
+			if raw.Action.Value == nil {
+				return RuleSet{}, &ConfigError{Kind: ConfigInvalid, Reason: fmt.Sprintf("Rule %s needs a value.", raw.ID)}
+			}
 		}
 		completion := CompletionManual
 		if kind == ActionT3 {

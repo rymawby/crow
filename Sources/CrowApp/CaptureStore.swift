@@ -307,7 +307,7 @@ extension CrowStore {
             } else {
                 taskText = inboxBackingText(item)
             }
-            let outcome = try createTextCard(destination: .board(cardID: boardCard.id, columnID: column.id, expected: snapshot.revision), text: taskText)
+            let outcome = try createTextCard(destination: .board(cardID: boardCard.id, columnID: column.id, expected: snapshot.revision), text: taskText, dispatchAutomation: false)
             let boardPath = boardCard.url.resolvingSymlinksInPath().standardizedFileURL.path
             let savedColumn = card(id: boardCard.id)?.snapshot.map { KanbanBoard(markdown: $0.text) }?.columns.first { $0.cards.contains(where: { $0.id == outcome.itemID }) }
             workspace.markInboxFiled(item.id, destinationLabel: "\(boardCard.projection?.title ?? boardCard.url.lastPathComponent) · \(column.title)", isBoard: true, path: boardPath, cardID: boardCard.id, itemID: outcome.itemID)
@@ -579,6 +579,7 @@ extension CrowStore {
             event: event, rules: rules, pendingChanges: automationPendingChanges,
             activeRuns: workspace.automationRuns,
             t3Launcher: CrowT3Launcher(projects: t3Projects),
+            frontMatterUpdater: frontMatterUpdater(),
             workingDirectory: workspace.automationScriptFolderPath
         )
         guard !result.runs.isEmpty else {
@@ -615,6 +616,7 @@ extension CrowStore {
             event: event, rules: rules, pendingChanges: automationPendingChanges,
             activeRuns: workspace.automationRuns,
             t3Launcher: CrowT3Launcher(projects: t3Projects),
+            frontMatterUpdater: frontMatterUpdater(),
             workingDirectory: workspace.automationScriptFolderPath
         )
         guard !result.runs.isEmpty else { return }
@@ -622,13 +624,13 @@ extension CrowStore {
         persist()
     }
 
-    func automationEvent(cardID: UUID, itemID: Int? = nil, columnID: String, columnName: String, kind: AutomationEventKind) -> AutomationEvent? {
+    func automationEvent(cardID: UUID, itemID: Int? = nil, columnID: String, columnName: String, kind: AutomationEventKind, previousColumnID: String? = nil, columnOccurrence: Int = 0, columnOccurrences: Int = 0) -> AutomationEvent? {
         if let itemID, let card = card(id: cardID), let snapshot = card.snapshot {
             let board = KanbanBoard(markdown: snapshot.text)
             guard let item = board.columns.flatMap(\.cards).first(where: { $0.id == itemID }) else { return nil }
             let text = ([item.text] + item.details).joined(separator: "\n")
             let boardPath = card.url.resolvingSymlinksInPath().standardizedFileURL.path
-            return AutomationEvent(kind: kind, cardKey: "board:\(boardPath)#\(itemID)", columnID: columnID, columnName: columnName, title: LeaderText.rendered(text), origin: nil, tags: [], linkPlugin: nil, linkType: nil, frontMatter: [:])
+            return AutomationEvent(kind: kind, cardKey: "board:\(boardPath)#\(itemID)", columnID: columnID, columnName: columnName, title: LeaderText.rendered(text), origin: nil, tags: [], linkPlugin: nil, linkType: nil, frontMatter: [:], sourcePath: boardPath, cardText: text, previousColumnID: previousColumnID, columnOccurrence: columnOccurrence, columnOccurrences: columnOccurrences)
         }
         guard let card = card(id: cardID) else { return nil }
         let projection = card.projection
@@ -636,13 +638,14 @@ extension CrowStore {
         return AutomationEvent(kind: kind, cardKey: "workspace:\(cardID.uuidString)", columnID: columnID, columnName: columnName, title: projection?.title ?? card.url.lastPathComponent, origin: nil, tags: projection?.tags ?? [], linkPlugin: nil, linkType: nil, frontMatter: front)
     }
 
-    func dispatchDestinationAutomation(cardID: UUID, itemID: Int?, columnID: String, columnName: String, kind: AutomationEventKind) {
-        guard let rules = currentAutomationRuleSet(), let event = automationEvent(cardID: cardID, itemID: itemID, columnID: columnID, columnName: columnName, kind: kind) else { return }
+    func dispatchDestinationAutomation(cardID: UUID, itemID: Int?, columnID: String, columnName: String, kind: AutomationEventKind, previousColumnID: String? = nil, columnOccurrence: Int = 0, columnOccurrences: Int = 0) {
+        guard let rules = currentAutomationRuleSet(), let event = automationEvent(cardID: cardID, itemID: itemID, columnID: columnID, columnName: columnName, kind: kind, previousColumnID: previousColumnID, columnOccurrence: columnOccurrence, columnOccurrences: columnOccurrences) else { return }
         refreshAutomationChanges()
         let result = AutomationDispatcher.dispatch(
             event: event, rules: rules, pendingChanges: automationPendingChanges,
             activeRuns: workspace.automationRuns,
             t3Launcher: CrowT3Launcher(projects: t3Projects),
+            frontMatterUpdater: frontMatterUpdater(),
             workingDirectory: workspace.automationScriptFolderPath
         )
         guard !result.runs.isEmpty else { return }
@@ -823,6 +826,7 @@ extension CrowStore {
             event: event, rules: rules, pendingChanges: automationPendingChanges,
             activeRuns: workspace.automationRuns,
             t3Launcher: CrowT3Launcher(projects: t3Projects),
+            frontMatterUpdater: frontMatterUpdater(),
             workingDirectory: workspace.automationScriptFolderPath,
             ruleIDs: [ruleID]
         )

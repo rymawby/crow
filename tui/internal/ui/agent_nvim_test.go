@@ -488,6 +488,50 @@ func TestAgentRemovalFlushesNvimBeforeStopping(t *testing.T) {
 	_ = record
 }
 
+func TestAgentFlushWaitsForCompleteNvimAcknowledgement(t *testing.T) {
+	dir := t.TempDir()
+	note := writeNote(t, dir, "alpha.md", "# Alpha\nOriginal.\n")
+	m, starter := newAgentEditorTestModel(t, note, true)
+	openAgentKey(t, m)
+	if m.agent == nil {
+		t.Fatalf("agent panel did not open: %q", m.message)
+	}
+	defer m.stopAllAgentRuntimes()
+
+	press(m, tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl})
+	if !m.nvimLive(m.agent) {
+		t.Fatalf("Neovim did not start: %q", m.agent.nvimNote)
+	}
+	runtime := m.agent
+	editor := starter.ProcessAt(1)
+	editor.onWrite = func(data []byte) {
+		match := nvimSyncAckPattern.FindSubmatch(data)
+		if match == nil {
+			return
+		}
+		_ = os.WriteFile(runtime.nvimPath, []byte("# Alpha\nPartially acknowledged edit.\n"), 0o600)
+		ackPath := nvimSyncAckPath(runtime.nvimPath, string(match[1]))
+		// A direct file write exposes the path before its bytes are complete.
+		// The flusher must wait for a complete acknowledgment line rather than
+		// treating the empty/partial observation as a write failure.
+		_ = os.WriteFile(ackPath, []byte(""), 0o600)
+		go func() {
+			time.Sleep(40 * time.Millisecond)
+			_ = os.WriteFile(ackPath, []byte("OK\n"), 0o600)
+		}()
+	}
+
+	if !m.flushAgentNvim(runtime) {
+		t.Fatalf("flush rejected an acknowledgement that was still being written: %q", runtime.nvimNote)
+	}
+	if !strings.Contains(runtime.draft, "Partially acknowledged edit.") {
+		t.Fatalf("confirmed draft = %q", runtime.draft)
+	}
+	if got := readFile(t, note); got != "# Alpha\nOriginal.\n" {
+		t.Fatalf("flush changed the source note: %q", got)
+	}
+}
+
 // setNvimSyncTimeout shrinks the editor-write confirmation deadline for a test
 // and restores it afterwards.
 func setNvimSyncTimeout(t *testing.T, d time.Duration) {

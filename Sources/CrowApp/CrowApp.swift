@@ -750,7 +750,7 @@ struct NewCardRequest: Identifiable {
         return !([item.text] + item.details).joined(separator: "\n").localizedCaseInsensitiveContains(filter)
     }
 
-    func createTextCard(destination: CardDestination, text: String, noteURL: URL? = nil) throws -> CardCreationOutcome {
+    func createTextCard(destination: CardDestination, text: String, noteURL: URL? = nil, dispatchAutomation: Bool = true) throws -> CardCreationOutcome {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CardCreationError.emptyText }
         switch destination {
         case .board(let cardID, let columnID, let expected):
@@ -774,7 +774,9 @@ struct NewCardRequest: Identifiable {
                 guard let column = board.columns.first(where: { $0.id == columnID }), let item = column.cards.first else {
                     throw CardCreationError.rejected("The new card could not be read back from the board.")
                 }
-                return CardCreationOutcome(cardID: cardID, itemID: item.id, noteURL: nil, hidden: hiddenOnBoard(cardID: cardID, item: item))
+                let outcome = CardCreationOutcome(cardID: cardID, itemID: item.id, noteURL: nil, hidden: hiddenOnBoard(cardID: cardID, item: item))
+                if dispatchAutomation { dispatchCreatedCardAutomation(destination: destination, outcome: outcome) }
+                return outcome
             } catch let error as CardCreationError {
                 throw error
             } catch {
@@ -792,8 +794,11 @@ struct NewCardRequest: Identifiable {
             } else {
                 url = try createUniqueNote(base: CardNaming.safeFilename(from: text), in: folder, text: text)
             }
-            do { return try registerWorkspaceNote(url, status: status) }
-            catch let error as CardCreationError {
+            do {
+                let outcome = try registerWorkspaceNote(url, status: status)
+                if dispatchAutomation { dispatchCreatedCardAutomation(destination: destination, outcome: outcome) }
+                return outcome
+            } catch let error as CardCreationError {
                 if case .partiallySaved = error { throw error }
                 throw CardCreationError.partiallySaved(message: error.localizedDescription, noteURL: url)
             }
@@ -834,7 +839,9 @@ struct NewCardRequest: Identifiable {
                 guard let column = board.columns.first(where: { $0.id == columnID }), let item = column.cards.first else {
                     throw CardCreationError.partiallySaved(message: "The board was updated but the new card could not be read back.", noteURL: note)
                 }
-                return CardCreationOutcome(cardID: cardID, itemID: item.id, noteURL: note, hidden: hiddenOnBoard(cardID: cardID, item: item))
+                let outcome = CardCreationOutcome(cardID: cardID, itemID: item.id, noteURL: note, hidden: hiddenOnBoard(cardID: cardID, item: item))
+                dispatchCreatedCardAutomation(destination: destination, outcome: outcome)
+                return outcome
             } catch let error as CardCreationError {
                 throw error
             } catch {
@@ -854,7 +861,9 @@ struct NewCardRequest: Identifiable {
                 _ = try createNoteIfNeeded(target!, text: "", root: directory)
             }
             let note = try unwrapCreatedNote(target)
-            return try registerWorkspaceNote(note, status: status)
+            let outcome = try registerWorkspaceNote(note, status: status)
+            dispatchCreatedCardAutomation(destination: destination, outcome: outcome)
+            return outcome
         }
     }
 
@@ -1711,10 +1720,29 @@ struct NewCardRequest: Identifiable {
             let saved = try FileRepository.save(updated, to: target, expected: expected)
             updateSnapshot(saved, for: source)
             refresh()
-            let afterBoard = card(id: boardID)?.snapshot.map { KanbanBoard(markdown: $0.text) }
-            let movedColumn = afterBoard?.columns.first { $0.cards.contains(where: { $0.id == itemID }) }
-            if let oldColumn { dispatchDestinationAutomation(cardID: boardID, itemID: itemID, columnID: "board:\(boardPath)#\(oldColumn.id)", columnName: oldColumn.title, kind: .removed) }
-            if let movedColumn { dispatchDestinationAutomation(cardID: boardID, itemID: itemID, columnID: "board:\(boardPath)#\(movedColumn.id)", columnName: movedColumn.title, kind: .added) }
+            let afterBoard = KanbanBoard(markdown: saved.text)
+            var movedColumn: KanbanBoard.Column?
+            var newItemID = itemID
+            if let sourceIndex = sourceBoard.columns.firstIndex(where: { $0.id == oldColumn?.id }),
+               let destinationIndex = sourceBoard.columns.firstIndex(where: { $0.id == destinationID }),
+               destinationIndex < afterBoard.columns.count {
+                let column = afterBoard.columns[destinationIndex]
+                movedColumn = column
+                if sourceIndex != destinationIndex {
+                    newItemID = column.cards.first?.id ?? itemID
+                } else if let oldCardIndex = oldColumn?.cards.firstIndex(where: { $0.id == itemID }) {
+                    let newIndex = vertical < 0 ? max(0, oldCardIndex - 1) : (vertical > 0 ? min(column.cards.count - 1, oldCardIndex + 1) : oldCardIndex)
+                    newItemID = column.cards.indices.contains(newIndex) ? column.cards[newIndex].id : itemID
+                }
+            }
+            if let oldColumn { dispatchDestinationAutomation(cardID: boardID, itemID: newItemID, columnID: "board:\(boardPath)#\(oldColumn.id)", columnName: oldColumn.title, kind: .removed) }
+            if let movedColumn {
+                let oldDestinationID = sourceBoard.columns.first(where: { $0.id == destinationID })?.id
+                let previous = oldDestinationID != nil && oldDestinationID != movedColumn.id ? "board:\(boardPath)#\(oldDestinationID!)" : nil
+                let sameTitle = afterBoard.columns.filter { $0.title == movedColumn.title }
+                let occurrence = (sameTitle.firstIndex(where: { $0.id == movedColumn.id }) ?? 0) + 1
+                dispatchDestinationAutomation(cardID: boardID, itemID: newItemID, columnID: "board:\(boardPath)#\(movedColumn.id)", columnName: movedColumn.title, kind: .added, previousColumnID: previous, columnOccurrence: occurrence, columnOccurrences: sameTitle.count)
+            }
             return true
         } catch FileError.changed {
             error = "The board changed on disk. The card was not moved; Crow will reload it."

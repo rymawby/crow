@@ -141,24 +141,34 @@ func (m *Model) boardMoveDestinationCommitted(result filing.BoardMoveResult) err
 		}
 		event = host.CaptureEvent(*result.InboxItem)
 	} else {
+		cardBody := result.SourceCardText
+		if text, ok := boardItemTextAtPath(result.DestinationPath, result.DestinationItemID); ok {
+			cardBody = text
+		}
 		event = automation.Event{
 			Kind:       automation.EventAdded,
 			CardKey:    handoff.BoardKey(result.DestinationPath, result.DestinationItemID),
 			ColumnID:   "board:" + result.DestinationPath + "#" + strconv.Itoa(result.DestinationColumnID),
 			ColumnName: result.DestinationColumnTitle,
 			Title:      result.SourceCardText,
+			SourcePath: result.DestinationPath, CardText: cardBody,
 		}
 	}
 	return m.dispatchBoardMoveEvent(event, "boardmove:"+result.TransferID+":destination")
 }
 
 func (m *Model) boardMoveSourceRemoved(result filing.BoardMoveResult) error {
+	cardBody := result.SourceCardText
+	if text, ok := boardItemTextAtPath(result.SourcePath, result.SourceItemID); ok {
+		cardBody = text
+	}
 	event := automation.Event{
 		Kind:       automation.EventRemoved,
 		CardKey:    handoff.BoardKey(result.SourcePath, result.SourceItemID),
 		ColumnID:   "board:" + result.SourcePath + "#" + strconv.Itoa(result.SourceColumnID),
 		ColumnName: result.SourceColumnTitle,
 		Title:      result.SourceCardText,
+		SourcePath: result.SourcePath, CardText: cardBody,
 	}
 	return m.dispatchBoardMoveEvent(event, "boardmove:"+result.TransferID+":source")
 }

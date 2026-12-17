@@ -135,6 +135,8 @@ func automationDispatch(args []string, env Env, h *host.Host) int {
 	origin := flags.String("origin", "", "self-reported origin")
 	tags := flags.String("tags", "", "comma-separated tags")
 	note := flags.String("note", "", "linked Markdown path for scalar front matter")
+	sourcePath := flags.String("source-path", "", "owning board path for a board card event")
+	cardText := flags.String("card-text", "", "board card task and details text for safe actions")
 	linkPlugin := flags.String("link-plugin", "", "Linkage plugin identifier")
 	linkType := flags.String("link-type", "", "Linkage reference type")
 	revision := flags.String("revision", "", "stable observed-change revision")
@@ -154,6 +156,7 @@ func automationDispatch(args []string, env Env, h *host.Host) int {
 		Kind: eventKind, CardKey: strings.TrimSpace(*card), ColumnID: strings.TrimSpace(*column),
 		ColumnName: columnLabel(*column), Title: *title, Origin: *origin,
 		LinkPlugin: *linkPlugin, LinkType: *linkType,
+		SourcePath: strings.TrimSpace(*sourcePath), CardText: *cardText,
 	}
 	for _, tag := range strings.Split(*tags, ",") {
 		if trimmed := strings.TrimSpace(tag); trimmed != "" {

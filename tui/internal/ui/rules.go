@@ -603,13 +603,17 @@ func (m *Model) renderRuleChooser(state *ruleReviewState) string {
 }
 
 func ruleActionLabel(rule automation.Rule) string {
-	if rule.Action.Kind == automation.ActionT3 {
+	switch rule.Action.Kind {
+	case automation.ActionT3:
 		return "T3 Code action"
+	case automation.ActionFrontmatter:
+		return fmt.Sprintf("front matter %s = %s", rule.Action.Property, rule.Action.Value)
+	default:
+		if strings.TrimSpace(rule.Action.Script) == "" {
+			return "script"
+		}
+		return "script " + filepath.Base(rule.Action.Script)
 	}
-	if strings.TrimSpace(rule.Action.Script) == "" {
-		return "script"
-	}
-	return "script " + filepath.Base(rule.Action.Script)
 }
 
 func (m *Model) ruleDetail(view host.RuleView) string {
@@ -662,6 +666,10 @@ func (m *Model) ruleDetail(view host.RuleView) string {
 		if view.ScriptPending {
 			body.WriteString("  source: changed outside this review; acknowledge it before it can run\n")
 		}
+	} else if rule.Action.Kind == automation.ActionFrontmatter {
+		body.WriteString("  property: " + display.SanitizeLine(rule.Action.Property) + " = " + display.SanitizeLine(rule.Action.Value) + "\n")
+		body.WriteString("  target: first linked Markdown or wiki note on the card\n")
+		body.WriteString("  completion: immediate; a finished or failed update does not block movement\n")
 	} else {
 		if rule.Action.ProjectInput != "" || rule.Action.ProjectFallback != "" {
 			body.WriteString("  project binding: " + display.SanitizeLine(rule.Action.ProjectInput) + " · fallback " + display.SanitizeLine(rule.Action.ProjectFallback) + "\n")

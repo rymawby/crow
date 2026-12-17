@@ -474,6 +474,56 @@ func TestConcurrentDiskEditWithUnsavedNeovimPreservesBothVersions(t *testing.T) 
 	}
 }
 
+func TestEditorStateReportsDetachedNeovimModifiedBufferAndQueryFailures(t *testing.T) {
+	server, _, note, _ := testHost(t)
+	remote := "1"
+	var remoteErr error
+	var mu sync.Mutex
+	calls := 0
+	server.nvimRemote = func(socket, expression string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if remoteErr != nil {
+			return "", remoteErr
+		}
+		return remote, nil
+	}
+	resp := server.Handle(Request{Op: "open-editor", Key: NoteKey(note), NotePath: note, Title: "Card"})
+	if resp.Error != "" {
+		t.Fatal(resp.Error)
+	}
+
+	state := server.Handle(Request{Op: "editor-state", NotePath: note})
+	if state.Error != "" {
+		t.Fatalf("editor-state error = %q", state.Error)
+	}
+	if state.Editor == nil || !state.Editor.Found || !state.Editor.Live || !state.Editor.Modified {
+		t.Fatalf("editor-state = %+v", state.Editor)
+	}
+
+	mu.Lock()
+	remote = "0"
+	mu.Unlock()
+	state = server.Handle(Request{Op: "editor-state", NotePath: note})
+	if state.Error != "" || state.Editor == nil || !state.Editor.Live || state.Editor.Modified {
+		t.Fatalf("clean editor-state = %+v err=%q", state.Editor, state.Error)
+	}
+
+	mu.Lock()
+	remoteErr = io.ErrUnexpectedEOF
+	mu.Unlock()
+	failed := server.Handle(Request{Op: "editor-state", NotePath: note})
+	if failed.Error == "" || !strings.Contains(strings.ToLower(failed.Error), "neovim") {
+		t.Fatalf("failed editor-state = %+v", failed)
+	}
+
+	missing := server.Handle(Request{Op: "editor-state", NotePath: filepath.Join(filepath.Dir(note), "other.md")})
+	if missing.Error != "" || missing.Editor == nil || missing.Editor.Found {
+		t.Fatalf("missing editor-state = %+v err=%q", missing.Editor, missing.Error)
+	}
+}
+
 func TestKeybindingsDefaultsAndOverrideFile(t *testing.T) {
 	defaults := DefaultKeybindings()
 	if defaults.Leader != "space" || defaults.EditCard != "leader leader" || defaults.PaneSwitch != "ctrl+g" ||

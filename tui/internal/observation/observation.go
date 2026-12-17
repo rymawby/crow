@@ -85,6 +85,9 @@ type Change struct {
 	// MoveFrom is the previous card key when this Added change is the
 	// destination half of one observed move.
 	MoveFrom string
+	// CardText carries a board task line and its indented details for safe
+	// actions such as linked-note front matter updates.
+	CardText string
 }
 
 // Suppressed records a source change that was observed but not promoted to an
@@ -516,7 +519,15 @@ func boardChange(path string, kind Kind, located locatedCard, revision, moveFrom
 		Kind: kind, Path: path, CardKey: boardCardKey(path, located.card.ID),
 		ColumnID: BoardColumnID(path, located.columnID), ColumnName: located.columnTitle,
 		Title: located.card.Title, ItemID: located.card.ID, Revision: revision, MoveFrom: moveFrom,
+		CardText: cardBodyText(located.card),
 	}
+}
+
+func cardBodyText(card BoardCard) string {
+	lines := make([]string, 0, 1+len(card.Details))
+	lines = append(lines, card.Title)
+	lines = append(lines, card.Details...)
+	return strings.Join(lines, "\n")
 }
 
 // BoardCardKey is the stable card identity used by board automation events.

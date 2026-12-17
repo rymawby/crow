@@ -142,12 +142,17 @@ func ObservationEvent(change observation.Change) automation.Event {
 	case observation.Edited:
 		kind = automation.EventEdited
 	}
-	return automation.Event{
+	event := automation.Event{
 		Kind: kind, CardKey: change.CardKey, ColumnID: change.ColumnID, ColumnName: change.ColumnName,
 		Title: change.Title, Origin: change.Origin,
 		Tags:        append([]string(nil), change.Tags...),
 		FrontMatter: cloneFrontMatter(change.FrontMatter),
+		CardText:    change.CardText,
 	}
+	if change.CardText != "" {
+		event.SourcePath = change.Path
+	}
+	return event
 }
 
 // DispatchObserved claims and dispatches every unambiguous observed change. A
