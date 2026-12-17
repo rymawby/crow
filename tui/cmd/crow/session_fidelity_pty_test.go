@@ -12,6 +12,41 @@ import (
 	"github.com/charmbracelet/x/vt"
 )
 
+func TestPTYEnvironmentIsolatesFixturesFromAmbientColorSettings(t *testing.T) {
+	t.Setenv("TERM", "dumb")
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("CLICOLOR_FORCE", "1")
+	t.Setenv("COLORTERM", "0")
+	colored := ptyEnvironment(false, "/tmp/workspace.json", "/tmp/sessions", nil)
+	values := map[string]string{}
+	for _, entry := range colored {
+		if index := strings.IndexByte(entry, '='); index >= 0 {
+			values[entry[:index]] = entry[index+1:]
+		}
+	}
+	if values["TERM"] != "xterm-256color" || values["COLORTERM"] != "truecolor" {
+		t.Fatalf("colored fixture environment = TERM=%q COLORTERM=%q", values["TERM"], values["COLORTERM"])
+	}
+	for _, key := range []string{"NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE"} {
+		if _, present := values[key]; present {
+			t.Fatalf("colored fixture environment leaked ambient %s", key)
+		}
+	}
+	noColor := ptyEnvironment(true, "/tmp/workspace.json", "/tmp/sessions", nil)
+	values = map[string]string{}
+	for _, entry := range noColor {
+		if index := strings.IndexByte(entry, '='); index >= 0 {
+			values[entry[:index]] = entry[index+1:]
+		}
+	}
+	if values["TERM"] != "xterm-256color" || values["NO_COLOR"] != "1" {
+		t.Fatalf("NO_COLOR fixture environment = TERM=%q NO_COLOR=%q", values["TERM"], values["NO_COLOR"])
+	}
+	if _, present := values["COLORTERM"]; present {
+		t.Fatal("NO_COLOR fixture should not force COLORTERM")
+	}
+}
+
 func writeFidelityNvimConfig(t *testing.T, dir string) string {
 	t.Helper()
 	config := filepath.Join(dir, "xdg-config")
@@ -28,9 +63,14 @@ vim.opt.guicursor = 'n-v-c:ver25-blinkon0'
 vim.api.nvim_set_hl(0, 'Normal', { fg = '#d0e0f0', bg = '#102030' })
 vim.api.nvim_set_hl(0, 'LineNr', { fg = '#ff9900', bg = '#102030' })
 if vim.env.CROW_TEST_NVIM_SIZE then
-  vim.api.nvim_create_autocmd({'VimEnter', 'VimResized'}, {
+  local function record_size()
+    vim.fn.writefile({vim.o.columns .. ':' .. vim.o.lines}, vim.env.CROW_TEST_NVIM_SIZE)
+  end
+  vim.api.nvim_create_autocmd('VimEnter', { callback = record_size })
+  vim.api.nvim_create_autocmd('VimResized', {
     callback = function()
-      vim.fn.writefile({vim.o.columns .. ':' .. vim.o.lines}, vim.env.CROW_TEST_NVIM_SIZE)
+      record_size()
+      vim.o.rulerformat = 'RZ' .. vim.o.columns .. 'x' .. vim.o.lines
     end,
   })
 end
@@ -44,7 +84,6 @@ end
 func fidelityEnv(t *testing.T, dir, config string, extra ...string) []string {
 	t.Helper()
 	return append([]string{
-		"COLORTERM=truecolor",
 		"XDG_CONFIG_HOME=" + config,
 		"XDG_DATA_HOME=" + filepath.Join(dir, "xdg-data"),
 		"XDG_STATE_HOME=" + filepath.Join(dir, "xdg-state"),
@@ -62,6 +101,19 @@ func waitForPTYText(h *ptyHarness, fragment string, timeout time.Duration) (int,
 		time.Sleep(25 * time.Millisecond)
 	}
 	h.t.Fatalf("screen never rendered %q:\n%s", fragment, h.screen())
+	return 0, 0
+}
+
+func waitForPTYTextAt(h *ptyHarness, fragment string, wantX int, timeout time.Duration) (int, int) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if x, y, ok := h.findText(fragment); ok && x == wantX {
+			return x, y
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	h.t.Fatalf("screen never rendered %q at x=%d:\n%s", fragment, wantX, h.screen())
 	return 0, 0
 }
 
@@ -209,6 +261,7 @@ func TestRealNeovimFullScreenSessionFidelityInARealPTY(t *testing.T) {
 	// styles/background/cursor intact.
 	h.resize(100, 26)
 	waitForPTYFile(t, sizePath, "100:18", 10*time.Second)
+	waitForPTYText(h, "RZ100x18", 10*time.Second)
 	x, y = waitForPTYText(h, "UNIQUE_BODY_LINE", 5*time.Second)
 	requirePTYCellColors(t, h, x, y, 208, 224, 240, 16, 32, 48)
 	requirePTYBackground(t, h, 99, y, 16, 32, 48)
@@ -266,7 +319,6 @@ func TestRealConfiguredNeovimSessionFidelityInARealPTY(t *testing.T) {
 	workspacePath := filepath.Join(dir, "workspace.json")
 	sessionRoot := filepath.Join(dir, "sessions")
 	env := []string{
-		"COLORTERM=truecolor",
 		"XDG_STATE_HOME=" + filepath.Join(dir, "xdg-state"),
 	}
 	h := startCrowPTYColored(t, binary, workspacePath, sessionRoot, env, boardPath)
@@ -458,10 +510,8 @@ done
 	h.resize(100, 24)
 	// The board status message occupies one header row in this launched split.
 	waitForPTYFile(t, sizePath, "50:16", 10*time.Second)
-	ax, ay = waitForPTYText(h, "AGENT_COLOURED", 10*time.Second)
-	if ax != 53 {
-		t.Fatalf("resized agent pane text starts at x=%d, want split origin 53", ax)
-	}
+	waitForPTYText(h, "RZ50x16", 10*time.Second)
+	ax, ay = waitForPTYTextAt(h, "AGENT_COLOURED", 53, 10*time.Second)
 	requirePTYCellColors(t, h, ax, ay, 30, 200, 60, 5, 15, 25)
 	requirePTYBackground(t, h, ax+30, ay, 5, 15, 25)
 	bx, by = waitForPTYText(h, "BODY", 5*time.Second)

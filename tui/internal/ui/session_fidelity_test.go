@@ -372,6 +372,30 @@ func TestSessionControlKeyEncodingsForInteractiveEditor(t *testing.T) {
 	}
 }
 
+func TestStaleSessionPollDoesNotOverwriteNewerPaneFocus(t *testing.T) {
+	dir := t.TempDir()
+	starter := &fakeAgentStarter{}
+	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
+	m, _ := openSplitSessionModel(t, dir, starter, client)
+	view, ok := m.currentSessionView()
+	if !ok || view.Focus != sessions.PaneAgent {
+		t.Fatalf("initial focus = %q ok=%v, want agent", view.Focus, ok)
+	}
+	staleSnapshot := *m.sessionSnapshot
+	// A local focus request (for example ctrl+g on the way to typing "again")
+	// updates the snapshot; a snapshot poll started earlier must not replace it.
+	m.sessionRequest(sessions.Request{Op: "focus", Key: view.Key, Pane: sessions.PaneEditor})
+	fresh, _ := m.currentSessionView()
+	if fresh.Focus != sessions.PaneEditor {
+		t.Fatalf("focus after local request = %q, want editor", fresh.Focus)
+	}
+	m.finishSessionPoll(sessionPollMsg{snapshot: staleSnapshot})
+	after, _ := m.currentSessionView()
+	if after.Focus != sessions.PaneEditor {
+		t.Fatalf("stale session poll reverted pane focus to %q", after.Focus)
+	}
+}
+
 func TestSessionLayoutResizesBothPanesToExactFrameCells(t *testing.T) {
 	dir := t.TempDir()
 	starter := &fakeAgentStarter{}

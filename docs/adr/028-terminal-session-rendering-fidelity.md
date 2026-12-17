@@ -46,6 +46,9 @@ header count (including status messages) and body height. The same geometry is
 used for rendering, PTY resize requests, cursor placement and mouse hit-testing
 in full-screen, wide split and stacked split layouts. Snapshots therefore retain
 style, cursor and mouse state when a TUI reconnects to a still-live host.
+Snapshot polling is versioned against local session requests so a late poll
+started before a focus/resize/input request cannot overwrite the newer pane
+focus or send a following keystroke to the wrong pane.
 
 ## Consequences
 

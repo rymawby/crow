@@ -26,8 +26,9 @@ import (
 type sessionTickMsg struct{}
 
 type sessionPollMsg struct {
-	snapshot sessions.Snapshot
-	err      error
+	snapshot        sessions.Snapshot
+	snapshotVersion int
+	err             error
 }
 
 type sessionTarget struct {
@@ -131,20 +132,26 @@ func (m *Model) sessionPollCmd() tea.Cmd {
 	}
 	m.sessionTicking = true
 	client := m.sessionClient
+	version := m.sessionSnapshotVersion
 	return func() tea.Msg {
 		resp, err := client.Do(sessions.Request{Op: "snapshot"})
 		if err != nil {
-			return sessionPollMsg{err: err}
+			return sessionPollMsg{snapshotVersion: version, err: err}
 		}
 		if resp.Error != "" {
-			return sessionPollMsg{err: errors.New(resp.Error)}
+			return sessionPollMsg{snapshotVersion: version, err: errors.New(resp.Error)}
 		}
-		return sessionPollMsg{snapshot: resp.Snapshot}
+		return sessionPollMsg{snapshot: resp.Snapshot, snapshotVersion: version}
 	}
 }
 
 func (m *Model) finishSessionPoll(msg sessionPollMsg) tea.Cmd {
 	m.sessionTicking = false
+	if msg.snapshotVersion != m.sessionSnapshotVersion {
+		// A local focus/resize/input request produced a newer snapshot while
+		// this poll was in flight; never let the older snapshot overwrite it.
+		return m.scheduleSessionPoll()
+	}
 	if msg.err != nil {
 		if m.mode != ModeSession {
 			m.setMessage("Session host unavailable: "+msg.err.Error(), true)
@@ -189,6 +196,7 @@ func (m *Model) sessionRequest(req sessions.Request) sessions.Response {
 	}
 	snapshot := resp.Snapshot
 	m.sessionSnapshot = &snapshot
+	m.sessionSnapshotVersion++
 	if resp.Error != "" {
 		m.setMessage(resp.Error, true)
 	} else if resp.Message != "" {

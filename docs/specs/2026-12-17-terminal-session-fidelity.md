@@ -225,7 +225,11 @@ fixtures only; no real notes written):
   configured-Neovim runs (right-edge background `34,36,54` on the token line).
 - `internal/display/styled_test.go`: SGR and safe OSC 8 preserved while OSC 52,
   CSI erase, BEL, NUL and bidi controls are stripped.
-- `cmd/crow/session_fidelity_pty_test.go`: macOS PTY harness drives the built
+- `cmd/crow/session_fidelity_pty_test.go`:
+  `TestPTYEnvironmentIsolatesFixturesFromAmbientColorSettings` pins the fixture
+  environment: colored PTY runs strip ambient `NO_COLOR`/`CLICOLOR*` and set
+  `TERM=xterm-256color`, `COLORTERM=truecolor`; NO_COLOR fixtures set
+  `NO_COLOR=1` without `COLORTERM`. macOS PTY harness drives the built
   `crow` binary with outer terminal emulation:
   - Isolated-config real Neovim full-screen: exact `#d0e0f0` on `#102030` body
     cells, `#102030` background to the right edge, `#ff9900` line numbers,
@@ -251,6 +255,48 @@ fixtures only; no real notes written):
   - Resize to 100x26 kept the clicked line colors and right-edge background;
     cursor stayed visible. Detach/relaunch reconnect kept the same styling and
     cursor.
+
+### Follow-up verification fixes (observed 2026-12-17)
+
+Independent verification ran under an ambient noninteractive environment with
+`NO_COLOR=1` and `TERM=dumb`:
+
+- Reproduced red before the fix: `NO_COLOR=1 go test ./cmd/crow -run 'TestRealNeovim(FullScreenSessionFidelity|AgentSplitFidelity)'`
+  failed with `cell 4,9 fg = 0,0,0, want 208,224,240` / `bg = 0,0,0` and
+  `cell 63,7 fg = 0,0,0, want 30,200,60`; the configured-Neovim opt-in failed
+  `configured Neovim did not paint full-row background` showing Neovim's
+  attribute-only output (raw escapes in the diagnostic). Root cause: the
+  colored PTY helpers inherited the verifier's `NO_COLOR=1`, so both Crow's
+  color profile and child Neovim suppressed color. The helpers now explicitly
+  filter controlled variables (`TERM`, `COLORTERM`, `NO_COLOR`, `CLICOLOR*`)
+  and set them per fixture; `TestPTYEnvironmentIsolatesFixturesFromAmbientColorSettings`
+  covers this. This is test-fixture isolation, not a weakening of color
+  assertions; a user who intentionally sets `NO_COLOR=1` still makes Neovim
+  suppress its own color.
+- Reproduced red for the intermittent lost first character after reconnect:
+  added `TestStaleSessionPollDoesNotOverwriteNewerPaneFocus`, which failed with
+  `stale session poll reverted pane focus to "agent"` before the fix. Root
+  cause: an asynchronous snapshot poll started before a local focus request
+  could return after it and overwrite the newer `Focus: AGENT` snapshot with
+  the old `Focus: EDITOR` state; the first key of `again\r` could then be sent
+  to the editor (insert mode) while the rest reached the agent (`gain`). The
+  UI now versions snapshots on every local request and ignores poll responses
+  from an older version (`Model.sessionSnapshotVersion`), scheduling the next
+  poll instead.
+- Resize PTY assertions were synchronized through the isolated Neovim config's
+  `VimResized` ruler marker (`RZ100x18`, `RZ50x16`) and an exact resized agent
+  origin (`x=53`), so the test waits for Crow's redrawn frame after the PTY
+  size file changes instead of accepting a pre-resize frame.
+
+Final verification after these fixes (macOS ARM64, nvim 0.12.5):
+
+```text
+NO_COLOR=1 TERM=dumb go test ./... -count=1                                  # all packages pass
+env -i PATH="$PATH" HOME="$HOME" TERM=dumb NO_COLOR=1 go test ./cmd/crow -run 'TestRealNeovim(FullScreenSessionFidelity|AgentSplitFidelity)' -count=5  # pass
+env -i PATH="$PATH" HOME="$HOME" TERM=dumb NO_COLOR=1 CROW_TEST_REAL_NVIM_CONFIG=1 go test ./cmd/crow -run '^TestRealConfiguredNeovimSessionFidelityInARealPTY$' -count=2 -v  # pass
+go test ./... -count=1                                                        # all packages pass
+go test -race ./internal/ui ./internal/sessions ./internal/agents ./internal/display -count=1  # pass
+```
 
 ### Limitations and remaining work
 

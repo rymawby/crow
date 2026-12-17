@@ -65,19 +65,58 @@ func startCrowPTYColored(t *testing.T, binary, workspacePath, sessionRoot string
 	return startCrowPTYMode(t, false, binary, workspacePath, sessionRoot, env, args...)
 }
 
-func startCrowPTYMode(t *testing.T, noColor bool, binary, workspacePath, sessionRoot string, env []string, args ...string) *ptyHarness {
-	t.Helper()
-	command := exec.Command(binary, args...)
-	command.Env = append(os.Environ(), env...)
-	command.Env = append(command.Env,
+func ptyEnvironment(noColor bool, workspacePath, sessionRoot string, extra []string) []string {
+	// Keep the terminal under test deterministic regardless of the ambient
+	// noninteractive environment (TERM=dumb, NO_COLOR=1, CLICOLOR* inherited
+	// from the verifier). Colored fixtures explicitly emulate a truecolor TTY;
+	// NO_COLOR fixtures explicitly set NO_COLOR=1.
+	controlled := map[string]bool{
+		"CROW_WORKSPACE_PATH": true, "CROW_SESSION_ROOT": true, "CROW_DISABLE_CAPTURE_URL": true,
+		"TERM": true, "COLORTERM": true, "NO_COLOR": true, "CLICOLOR": true, "CLICOLOR_FORCE": true,
+	}
+	values := map[string]string{}
+	var keys []string
+	add := func(entry string) {
+		name := entry
+		if index := strings.IndexByte(entry, '='); index >= 0 {
+			name = entry[:index]
+		}
+		if controlled[name] {
+			return
+		}
+		if _, exists := values[name]; !exists {
+			keys = append(keys, name)
+		}
+		values[name] = entry
+	}
+	for _, entry := range os.Environ() {
+		add(entry)
+	}
+	for _, entry := range extra {
+		add(entry)
+	}
+	result := make([]string, 0, len(keys)+6)
+	for _, key := range keys {
+		result = append(result, values[key])
+	}
+	result = append(result,
 		"CROW_WORKSPACE_PATH="+workspacePath,
 		"CROW_SESSION_ROOT="+sessionRoot,
 		"CROW_DISABLE_CAPTURE_URL=1",
 		"TERM=xterm-256color",
 	)
 	if noColor {
-		command.Env = append(command.Env, "NO_COLOR=1")
+		result = append(result, "NO_COLOR=1")
+	} else {
+		result = append(result, "COLORTERM=truecolor")
 	}
+	return result
+}
+
+func startCrowPTYMode(t *testing.T, noColor bool, binary, workspacePath, sessionRoot string, env []string, args ...string) *ptyHarness {
+	t.Helper()
+	command := exec.Command(binary, args...)
+	command.Env = ptyEnvironment(noColor, workspacePath, sessionRoot, env)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)
