@@ -846,14 +846,17 @@ func (m *Model) renderInbox() string {
 	if m.message != "" {
 		status = m.message
 	}
-	return m.frame(title, status, m.renderInboxBody(), "↑↓ navigate   Enter open   n new   Tab filed/active   b boards   Space leader   m actions   o link   u source   x remove   Ctrl+L Linkage   Esc back")
+	return m.frame(title, status, m.renderInboxBody(), "←↑↓→ move   Enter open   n new   Tab filed/active   b boards   Space leader   m actions   o link   u source   x remove   Ctrl+L Linkage   Esc back")
 }
 
 func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {
-	marker := "  "
-	if selected {
-		marker = "▶ "
+	if row.session != nil {
+		return m.inboxSessionCardTile(row.session, selected, width)
 	}
+	if row.board != nil {
+		return m.inboxBoardCardTile(row.board.Path, row.board.Title, selected, width)
+	}
+	marker := inboxCardMarker(selected)
 	contentWidth := max(8, width-1)
 	var lines []string
 	if row.pending != nil {
