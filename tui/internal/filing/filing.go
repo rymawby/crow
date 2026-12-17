@@ -82,42 +82,60 @@ func ToWorkflowWithHook(ws *workspace.Workspace, workspacePath, itemID string, w
 // ToBoardAtRevisionWithHook files an active Inbox card at a captured board
 // revision and then invokes the optional committed hook.
 func ToBoardAtRevisionWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, hook Hook) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, hook, "move")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, hook, "move", MoveOptions{})
 }
 
 // ToBoardAtRevisionGuardedWithHook adds an authorization check immediately
 // before the journaled destination write.
 func ToBoardAtRevisionGuardedWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, guard Guard, hook Hook) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, guard, hook, "move")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, guard, hook, "move", MoveOptions{})
+}
+
+// ToBoardWithOptions moves an Inbox card to a board with explicit collision
+// handling for a Crow-owned note.
+func ToBoardWithOptions(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, options MoveOptions) (Result, error) {
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, nil, "move", options)
+}
+
+// ToBoardAtRevisionWithOptions binds a move with collision handling to the
+// reviewed board revision.
+func ToBoardAtRevisionWithOptions(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, options MoveOptions) (Result, error) {
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, nil, "move", options)
+}
+
+// ToBoardAtRevisionGuardedWithOptions adds a pre-write guard and collision
+// handling for the terminal UI/CLI.
+func ToBoardAtRevisionGuardedWithOptions(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, guard Guard, hook Hook, options MoveOptions) (Result, error) {
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, guard, hook, "move", options)
 }
 
 // CopyToBoard copies an active Inbox capture into a board column without
 // filing or removing the capture.
 func CopyToBoard(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, nil, "copy")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, nil, "copy", MoveOptions{})
 }
 
 // CopyToBoardWithHook copies into a board and invokes the optional committed
 // hook after a durable destination write.
 func CopyToBoardWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, hook Hook) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, hook, "copy")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, hook, "copy", MoveOptions{})
 }
 
 // CopyToBoardAtRevision binds the copy to the reviewed board revision.
 func CopyToBoardAtRevision(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, nil, "copy")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, nil, "copy", MoveOptions{})
 }
 
 // CopyToBoardAtRevisionWithHook binds the copy to the reviewed revision and
 // invokes the optional committed hook only after a durable destination write.
 func CopyToBoardAtRevisionWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, hook Hook) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, hook, "copy")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, hook, "copy", MoveOptions{})
 }
 
 // CopyToBoardAtRevisionGuardedWithHook adds an authorization check immediately
 // before the journaled destination write.
 func CopyToBoardAtRevisionGuardedWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision, guard Guard, hook Hook) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, guard, hook, "copy")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, guard, hook, "copy", MoveOptions{})
 }
 
 // ToWorkflow files an active Inbox card into a workflow destination.
@@ -168,20 +186,20 @@ func toWorkflow(ws *workspace.Workspace, workspacePath, itemID string, workflow 
 // board. The board path identifies one source file; columnIndex is its
 // positional identity in the current revision.
 func ToBoard(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, nil, "move")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, nil, "move", MoveOptions{})
 }
 
 // ToBoardWithHook files into a board and then invokes the optional committed
 // hook. The caller that already displayed a revision should use
 // ToBoardAtRevisionWithHook instead.
 func ToBoardWithHook(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, hook Hook) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, hook, "move")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, nil, nil, hook, "move", MoveOptions{})
 }
 
 // ToBoardAtRevision requires the column index to belong to the same board
 // revision the user saw when choosing their destination.
 func ToBoardAtRevision(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected safeio.Revision) (Result, error) {
-	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, nil, "move")
+	return performTransfer(ws, workspacePath, itemID, boardPath, columnIndex, folder, now, &expected, nil, nil, "move", MoveOptions{})
 }
 
 func canonicalBoardPath(raw string) (string, error) {
@@ -275,6 +293,15 @@ func reconcileInboxTransfer(ws *workspace.Workspace, workspacePath, itemID strin
 	default:
 		return false, Result{}, fmt.Errorf("the board at %s changed after an interrupted transfer; Crow cannot verify whether it committed. The capture and transfer record were kept for review", pending.BoardPath)
 	}
+	if pending.NoteMove != nil {
+		if committed {
+			if err := finalizePlannedNoteMoveCommitted(pending.NoteMove); err != nil {
+				return false, Result{}, fmt.Errorf("the committed move needs review before it can be finalized: %w", err)
+			}
+		} else if err := rollbackPlannedNoteMove(pending.NoteMove); err != nil {
+			return false, Result{}, fmt.Errorf("the interrupted note move could not be rolled back safely; the transfer was kept for review: %w", err)
+		}
+	}
 	previous := item
 	record, hadRecord := ws.InboxRequests[item.RequestID]
 	if !committed {
@@ -353,7 +380,7 @@ func reconcileInboxTransfer(ws *workspace.Workspace, workspacePath, itemID strin
 	return true, result, nil
 }
 
-func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected *safeio.Revision, guard Guard, hook Hook, kind string) (Result, error) {
+func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath string, columnIndex int, folder string, now time.Time, expected *safeio.Revision, guard Guard, hook Hook, kind string, options MoveOptions) (Result, error) {
 	item, ok := ws.InboxItem(itemID)
 	if !ok {
 		return Result{}, ErrNotActive
@@ -416,9 +443,26 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 	if err := checkPendingTransferForBoard(ws, canonical, "transfer"); err != nil {
 		return Result{}, err
 	}
-	taskText, err := boardTaskText(item)
-	if err != nil {
+	if err := materializeNote(item); err != nil {
 		return Result{}, err
+	}
+	item, _ = ws.InboxItem(itemID)
+	var notePlan *capture.PendingNoteMove
+	taskText := ""
+	if kind == "move" {
+		planned, plannedText, planErr := planInboxNoteMove(ws, item, canonical, options)
+		if planErr != nil {
+			return Result{}, planErr
+		}
+		notePlan = planned
+		taskText = plannedText
+	}
+	if taskText == "" {
+		var taskErr error
+		taskText, taskErr = boardTaskText(item)
+		if taskErr != nil {
+			return Result{}, taskErr
+		}
 	}
 	var updated string
 	if item.TaskSource != nil {
@@ -429,11 +473,13 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 	if err != nil {
 		return Result{}, fmt.Errorf("the card could not be inserted: %w", err)
 	}
+	if notePlan != nil {
+		if rewritten, changed := RewriteReferencesInFile(updated, canonical, notePlan.OldPath, notePlan.NewPath); changed {
+			updated = rewritten
+		}
+	}
 	insertedLines := markdown.LineCount(updated) - markdown.LineCount(snapshot.Text)
 	if err := validateInboxBoardInsertState(ws, canonical, board, column, insertedLines); err != nil {
-		return Result{}, err
-	}
-	if err := materializeNote(item); err != nil {
 		return Result{}, err
 	}
 	plannedSum := sha256.Sum256([]byte(updated))
@@ -442,7 +488,7 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 		ID: capture.NewID(), Kind: kind, BoardPath: canonical,
 		ColumnTitle: column.Title, ColumnOccurrence: occurrence, ColumnID: column.ID,
 		ReviewedRevision: snapshot.Revision.String(), PlannedRevision: plannedRevision,
-		TaskText: taskText, InsertedLines: insertedLines,
+		TaskText: taskText, InsertedLines: insertedLines, NoteMove: notePlan,
 		CreatedAt: linkage.Time{Time: now.UTC()},
 	}
 	previous := item
@@ -461,11 +507,54 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 			return Result{}, fmt.Errorf("the destination is blocked: %w", err)
 		}
 	}
+	var appliedNoteMove *appliedNoteMove
+	if pending.NoteMove != nil {
+		var rollbackFailed bool
+		appliedNoteMove, rollbackFailed, err = applyNoteMove(pending.NoteMove, options)
+		if err != nil {
+			if rollbackFailed {
+				ws.SetInboxPendingTransfer(itemID, pending)
+			} else {
+				ws.SetInboxPendingTransfer(itemID, nil)
+			}
+			if saveErr := ws.Save(workspacePath); saveErr != nil {
+				restoreItem(ws, previous, record, hadRecord)
+			}
+			return Result{}, err
+		}
+	}
+	rollbackApplied := func() error {
+		if appliedNoteMove == nil {
+			return nil
+		}
+		return rollbackAppliedNoteMove(appliedNoteMove)
+	}
+	if options.BeforeBoardSave != nil {
+		if hookErr := options.BeforeBoardSave(); hookErr != nil {
+			rollbackErr := rollbackApplied()
+			ws.SetInboxPendingTransfer(itemID, nil)
+			if saveErr := ws.Save(workspacePath); saveErr != nil {
+				restoreItem(ws, previous, record, hadRecord)
+			}
+			if rollbackErr != nil {
+				ws.SetInboxPendingTransfer(itemID, pending)
+				_ = ws.Save(workspacePath)
+				return Result{}, fmt.Errorf("%v; rollback failed: %v", hookErr, rollbackErr)
+			}
+			return Result{}, hookErr
+		}
+	}
 	written, err := safeio.Save(canonical, updated, snapshot.Revision)
 	if err != nil {
+		rollbackErr := rollbackApplied()
 		ws.SetInboxPendingTransfer(itemID, nil)
 		if saveErr := ws.Save(workspacePath); saveErr != nil {
 			restoreItem(ws, previous, record, hadRecord)
+		}
+		if rollbackErr != nil {
+			ws.SetInboxPendingTransfer(itemID, pending)
+			_ = ws.Save(workspacePath)
+			return Result{}, fmt.Errorf("the board could not be saved (%v), and the note move rollback failed: %w", err, rollbackErr)
 		}
 		if errors.Is(err, safeio.ErrChanged) {
 			return Result{}, fmt.Errorf("the board changed on disk; the Inbox card was kept: %w", err)
@@ -491,6 +580,11 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 				restoreItem(ws, previous, record, hadRecord)
 			}
 			return Result{}, fmt.Errorf("task-scoped automation history could not be shifted safely (%v); the board was updated and a retry will recover without duplicating the task: %v", err, rollbackErr)
+		}
+		if noteRollbackErr := rollbackApplied(); noteRollbackErr != nil {
+			ws.SetInboxPendingTransfer(itemID, pending)
+			_ = ws.Save(workspacePath)
+			return Result{}, fmt.Errorf("task-scoped automation history could not be shifted safely (%v); the board was restored but the note rollback needs review: %w", err, noteRollbackErr)
 		}
 		return Result{}, fmt.Errorf("task-scoped automation history could not be shifted safely; the board was restored: %w", err)
 	}
@@ -531,6 +625,23 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 		}
 		return result, nil
 	}
+	if appliedNoteMove != nil {
+		if removeErr := removeMovedSource(appliedNoteMove); removeErr != nil {
+			rollbackErr := rollbackBoard(canonical, snapshot.Text, written.Revision)
+			noteRollbackErr := rollbackApplied()
+			if rollbackErr == nil && noteRollbackErr == nil {
+				ws.SetInboxPendingTransfer(itemID, nil)
+				if saveErr := ws.Save(workspacePath); saveErr != nil {
+					restoreRuns()
+					restoreItem(ws, previous, record, hadRecord)
+				}
+				return Result{}, fmt.Errorf("the note move could not be completed; the board and notes were restored: %w", removeErr)
+			}
+			ws.SetInboxPendingTransfer(itemID, pending)
+			_ = ws.Save(workspacePath)
+			return Result{}, fmt.Errorf("the note move could not be completed (%v); board rollback=%v note rollback=%v; the transfer was kept for review", removeErr, rollbackErr, noteRollbackErr)
+		}
+	}
 	ws.MarkInboxFiled(itemID, label, true, canonical, "", newItemID, "", currentRevision, now)
 	ws.SetInboxPendingTransfer(itemID, nil)
 	if err := ws.Save(workspacePath); err != nil {
@@ -539,7 +650,17 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 		rollbackErr := rollbackBoard(canonical, snapshot.Text, written.Revision)
 		if rollbackErr != nil {
 			ws.SetInboxPendingTransfer(itemID, pending)
+			if saveErr := ws.Save(workspacePath); saveErr != nil {
+				restoreItem(ws, previous, record, hadRecord)
+			}
 			return Result{}, fmt.Errorf("the Inbox could not be saved: %v; the board was updated and a retry will recover without duplicating the task: %v", err, rollbackErr)
+		}
+		if noteRollbackErr := rollbackApplied(); noteRollbackErr != nil {
+			ws.SetInboxPendingTransfer(itemID, pending)
+			if saveErr := ws.Save(workspacePath); saveErr != nil {
+				restoreItem(ws, previous, record, hadRecord)
+			}
+			return Result{}, fmt.Errorf("the Inbox could not be saved: %v; the board was restored but the note rollback needs review: %w", err, noteRollbackErr)
 		}
 		return Result{}, fmt.Errorf("the Inbox could not be saved; the board was restored: %w", err)
 	}

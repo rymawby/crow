@@ -97,17 +97,47 @@ type TransferRecord struct {
 // an interrupted or partially failed transfer can report its actual outcome
 // and retry without writing a duplicate task.
 type PendingTransfer struct {
-	ID               string       `json:"id"`
-	Kind             string       `json:"kind"` // copy or move
-	BoardPath        string       `json:"boardPath"`
-	ColumnTitle      string       `json:"columnTitle"`
-	ColumnOccurrence int          `json:"columnOccurrence"`
-	ColumnID         int          `json:"columnID"`
-	ReviewedRevision string       `json:"reviewedRevision"`
-	PlannedRevision  string       `json:"plannedRevision"`
-	TaskText         string       `json:"taskText"`
-	InsertedLines    int          `json:"insertedLines,omitempty"`
-	CreatedAt        linkage.Time `json:"createdAt"`
+	ID               string           `json:"id"`
+	Kind             string           `json:"kind"` // copy or move
+	BoardPath        string           `json:"boardPath"`
+	ColumnTitle      string           `json:"columnTitle"`
+	ColumnOccurrence int              `json:"columnOccurrence"`
+	ColumnID         int              `json:"columnID"`
+	ReviewedRevision string           `json:"reviewedRevision"`
+	PlannedRevision  string           `json:"plannedRevision"`
+	TaskText         string           `json:"taskText"`
+	InsertedLines    int              `json:"insertedLines,omitempty"`
+	NoteMove         *PendingNoteMove `json:"noteMove,omitempty"`
+	CreatedAt        linkage.Time     `json:"createdAt"`
+}
+
+// PendingNoteLink journals one Markdown reference file update performed by a
+// Crow-owned note move so it can be rechecked against concurrent Obsidian
+// changes and rolled back on failure.
+type PendingNoteLink struct {
+	Path           string `json:"path"`
+	BeforeRevision string `json:"beforeRevision"`
+	BeforeText     string `json:"beforeText"`
+	AfterText      string `json:"afterText,omitempty"`
+}
+
+// PendingNoteMove is the durable plan for moving a Crow-owned Inbox note into
+// a board folder and rewriting vault references. It keeps both sides of every
+// planned write so recovery can verify, finish or roll back without silently
+// overwriting concurrent changes.
+type PendingNoteMove struct {
+	OldPath             string            `json:"oldPath"`
+	SourcePath          string            `json:"sourcePath"`
+	SourceRevision      string            `json:"sourceRevision"`
+	SourceContent       string            `json:"sourceContent"`
+	SourceMode          uint32            `json:"sourceMode,omitempty"`
+	DestinationPath     string            `json:"destinationPath"`
+	NewPath             string            `json:"newPath"`
+	DestinationExisted  bool              `json:"destinationExisted,omitempty"`
+	DestinationRevision string            `json:"destinationRevision,omitempty"`
+	DestinationBefore   string            `json:"destinationBefore,omitempty"`
+	DestinationContent  string            `json:"destinationContent"`
+	Links               []PendingNoteLink `json:"links,omitempty"`
 }
 
 // Item is one persistent Inbox arrival.
@@ -123,6 +153,8 @@ type Item struct {
 	SourceURL           string             `json:"sourceURL,omitempty"`
 	Attachments         []Attachment       `json:"attachments,omitempty"`
 	NotePath            string             `json:"notePath,omitempty"`
+	NoteKind            string             `json:"noteKind,omitempty"` // "crow" owned or "existing" vault note
+	NoteError           string             `json:"noteError,omitempty"`
 	NoteBookmark        string             `json:"noteBookmark,omitempty"`
 	CapturedAt          linkage.Time       `json:"capturedAt"`
 	RequestID           string             `json:"requestID,omitempty"`

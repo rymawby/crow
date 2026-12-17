@@ -1,6 +1,7 @@
 # Architecture decision records
 
 - [026 — Cross-file board card transfers with a durable move journal](026-board-card-transfers.md)
+- [027 — Detached session host, direct-note Neovim and Inbox-owned notes](027-persistent-session-host-and-inbox-notes.md)
 - [025 — Board vault destinations](025-board-vault-destinations.md)
 
 These records document current decisions and their consequences; they do not establish that all acceptance tests have passed. Dates describe when the record was written, not necessarily when the original decision was made. When changing a decision, add a new numbered record, link the old one, and mark it superseded rather than erasing history.

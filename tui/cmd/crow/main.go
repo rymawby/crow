@@ -27,7 +27,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, "crow terminal "+version)
 			return 0
 		case "capture", "capture-url", "handle-url", "inbox", "link", "linkage", "migrate-native",
-			"automation", "settings", "t3":
+			"automation", "settings", "t3", "host":
 			return cli.Run(args, cli.Env{Stdout: stdout, Stderr: stderr, Stdin: os.Stdin})
 		}
 	}
@@ -70,6 +70,7 @@ Usage:
   crow automation status|acknowledge|dispatch|poll|complete
   crow settings show|set       automation rules, T3 project locations and default agent provider
   crow t3 draft|start|status|complete|poll   manual T3 Code handoff
+  crow host serve|status|snapshot|stop      persistent Neovim/agent session host
 
 The terminal starts in Inbox unless an explicit marked Kanban board or a
 resumable standalone board applies. A Markdown file path joins the workspace as
@@ -84,6 +85,10 @@ Environment:
   CROW_LINKAGE_PLIST           Linkage preferences plist for an explicit import
   CROW_LOCK_FIXTURE            development-only advisory lock JSON
   CROW_OBSIDIAN_APP            installed Obsidian app used only for availability checks
+  CROW_INBOX_FOLDER            Crow application folder for owned Inbox notes (default: Inbox beside workspace)
+  CROW_SESSION_ROOT            session host state/transcripts root (default: sessions beside workspace)
+  CROW_KEYBINDINGS_PATH        session keybindings JSON (default: keybindings.json beside workspace)
+  CROW_PROJECT_FOLDERS_PATH    project-name-to-folder JSON (default: project-folders.json beside workspace)
   VISUAL / EDITOR              editor used for explicit card editing (default vi)
 
 Keys in the TUI:
@@ -93,6 +98,8 @@ Keys in the TUI:
   shift+arrows or shift+h j k l  move a card left/down/up/right
   shift+backspace                delete the focused board card
   space                        leader popup
+  space space                  edit the selected card note in Neovim full-screen
+  space shift+A                open Neovim + agent CLI split (persistent)
   m                            full contextual action list
   i                            Inbox (default home; active and filed)
   ctrl+l                       Linkage history

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -371,6 +372,10 @@ func (m *Model) selectInboxTransferColumn(index int) tea.Cmd {
 }
 
 func (m *Model) commitInboxTransfer(kind, itemID, boardPath string, columnIndex int, reviewed safeio.Revision) {
+	m.commitInboxTransferWithOptions(kind, itemID, boardPath, columnIndex, reviewed, filing.MoveOptions{})
+}
+
+func (m *Model) commitInboxTransferWithOptions(kind, itemID, boardPath string, columnIndex int, reviewed safeio.Revision, options filing.MoveOptions) {
 	guard := func(path string) error { return m.checkWriteLock(path) }
 	var result filing.Result
 	var err error
@@ -378,7 +383,7 @@ func (m *Model) commitInboxTransfer(kind, itemID, boardPath string, columnIndex 
 	case "copy":
 		result, err = filing.CopyToBoardAtRevisionGuardedWithHook(m.ws, m.workspacePath, itemID, boardPath, columnIndex, m.ws.CaptureFolder, m.now(), reviewed, guard, m.automationFilingCommitted)
 	case "move":
-		result, err = filing.ToBoardAtRevisionGuardedWithHook(m.ws, m.workspacePath, itemID, boardPath, columnIndex, m.ws.CaptureFolder, m.now(), reviewed, guard, m.automationFilingCommitted)
+		result, err = filing.ToBoardAtRevisionGuardedWithOptions(m.ws, m.workspacePath, itemID, boardPath, columnIndex, m.ws.CaptureFolder, m.now(), reviewed, guard, m.automationFilingCommitted, options)
 	default:
 		err = fmt.Errorf("unknown transfer %q", kind)
 	}
@@ -386,6 +391,14 @@ func (m *Model) commitInboxTransfer(kind, itemID, boardPath string, columnIndex 
 	m.detail = nil
 	m.inboxTarget = nil
 	if err != nil {
+		var collision *filing.NoteCollisionError
+		if errors.As(err, &collision) {
+			m.noteCollision = &noteCollisionState{kind: kind, itemID: itemID, boardPath: boardPath, columnIndex: columnIndex, reviewed: reviewed, collision: collision}
+			m.mode = ModeNoteCollision
+			m.screen = ScreenInbox
+			m.setMessage("A note already exists at the destination. Choose Replace, Merge, Create new or cancel; nothing was changed yet.", false)
+			return
+		}
 		m.reloadWorkspaceFromDisk()
 		m.screen = ScreenInbox
 		m.setMessage(inboxTransferErrorMessage(err), true)

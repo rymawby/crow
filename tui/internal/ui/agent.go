@@ -2469,6 +2469,21 @@ func (m *Model) renderAgentCardState(state agentCardState) string {
 }
 
 func (m *Model) agentCardIndicator(cardID string, itemID *int) string {
+	if itemID == nil {
+		if file, ok := m.ws.File(cardID); ok {
+			if indicator := m.hostAgentIndicator(file.Path, cardID); indicator != "" {
+				return indicator
+			}
+		} else {
+			for _, card := range m.cards {
+				if card.Membership.ID == cardID {
+					if indicator := m.hostAgentIndicator(card.Path, cardID); indicator != "" {
+						return indicator
+					}
+				}
+			}
+		}
+	}
 	return m.renderAgentCardState(m.agentCardState(cardID, itemID))
 }
 
@@ -2493,6 +2508,12 @@ func (m *Model) agentJoinedLine(target agents.Target, width int) string {
 }
 
 func (m *Model) agentBoardItemIndicator(item markdown.Item) string {
+	if path, linked, err := m.boardTaskLinkedNote(item); err == nil && linked {
+		target := m.agentTargetForBoardItem(item)
+		if indicator := m.hostAgentIndicator(path, target.CardID); indicator != "" {
+			return indicator
+		}
+	}
 	target := m.agentTargetForBoardItem(item)
 	return m.agentCardIndicator(target.CardID, target.ItemID)
 }
@@ -2841,6 +2862,9 @@ func (m *Model) runAgentAction(id string) (bool, tea.Cmd) {
 	targetErr := func() error { _, err := m.agentTarget(); return err }()
 	switch id {
 	case "agent-open":
+		if m.sessionsEnabled {
+			return true, m.openHostAgentSession()
+		}
 		return true, m.agentOpen()
 	case "join-prompt":
 		if targetErr != nil {

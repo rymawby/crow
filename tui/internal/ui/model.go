@@ -26,6 +26,7 @@ import (
 	"crow/tui/internal/markdown"
 	"crow/tui/internal/observation"
 	"crow/tui/internal/safeio"
+	"crow/tui/internal/sessions"
 	"crow/tui/internal/vaults"
 	"crow/tui/internal/workspace"
 	"crow/tui/platform/bookmarks"
@@ -61,6 +62,8 @@ const (
 	ModeBindings
 	ModeRules
 	ModeScriptSplit
+	ModeSession
+	ModeNoteCollision
 )
 
 type Options struct {
@@ -105,6 +108,15 @@ type Options struct {
 	AutomationScripts   automation.ScriptExecutor
 	AutomationLauncher  automation.T3Launcher
 	ObservationDebounce time.Duration
+
+	// Persistent interactive session host boundaries. Tests may inject a host
+	// client/keybindings/project mapping path; production defaults use the
+	// detached crow host and files beside the workspace.
+	SessionHost      *sessions.Client
+	SessionRoot      string
+	SessionInProcess bool
+	KeybindingsPath  string
+	ProjectsPath     string
 }
 
 type position struct {
@@ -386,6 +398,24 @@ type Model struct {
 	agentEditorExec      func(string) bool
 	spinnerFrame         int
 
+	sessionsEnabled      bool
+	sessionClient        *sessions.Client
+	sessionRoot          string
+	sessionSnapshot      *sessions.Snapshot
+	sessionKey           string
+	sessionTicking       bool
+	sessionHistoryOpen   bool
+	sessionLastResize    string
+	sessionWasEditorLive bool
+	sessionWasKey        string
+	sessionHistoryPos    int
+	keybindings          sessions.Keybindings
+	projectsPath         string
+	pendingProjectOpen   *sessionTarget
+	noteCollision        *noteCollisionState
+	mergeResolve         *mergeChoiceState
+	pendingInboxLink     string
+
 	observer                 *observation.Coordinator
 	observationTicking       bool
 	observationScanning      bool
@@ -532,6 +562,7 @@ func New(opts Options) (*Model, error) {
 		}
 	}
 	m.configureAgent(opts)
+	m.configureSessions(opts)
 	if err := m.validateAgentDrafts(); err != nil {
 		return nil, err
 	}
@@ -653,7 +684,11 @@ func (m *Model) applyInitialPaths(paths []string) (changed, explicitBoard bool) 
 }
 
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(m.observationTickCmd(), m.t3StatusTickCmd())
+	cmds := []tea.Cmd{m.observationTickCmd(), m.t3StatusTickCmd()}
+	if cmd := m.initialSessionPollCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -669,6 +704,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ensureVisible()
 		return m, cmd
 	case tea.PasteMsg:
+		if m.mode == ModeSession {
+			return m, m.handleSessionPaste(msg.Content)
+		}
 		cmd := m.handlePaste(msg.Content)
 		m.ensureVisible()
 		return m, cmd
@@ -741,6 +779,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.finishT3Status(msg)
 	case paletteDiscoveryMsg:
 		return m, m.finishPaletteDiscovery(msg)
+	case sessionPollMsg:
+		return m, m.finishSessionPoll(msg)
+	case sessionTickMsg:
+		return m, m.sessionPollCmd()
 	}
 	return m, nil
 }
@@ -813,6 +855,10 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.handleRuleKey(msg)
 	case ModeScriptSplit:
 		return m.handleScriptKey(msg)
+	case ModeSession:
+		return m.handleSessionKey(msg)
+	case ModeNoteCollision:
+		return m.handleNoteCollisionKey(msg)
 	case ModeDetail:
 		return m.handleDetailKey(msg)
 	default:
@@ -882,6 +928,10 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.mode = ModeHelp
 		return nil
 	}
+	if m.isLeaderKey(msg) {
+		m.openLeader()
+		return nil
+	}
 	switch key {
 	case "q":
 		return m.quitModel()
@@ -926,9 +976,6 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 			return m.startEdit()
 		}
 		return nil
-	case " ":
-		m.openLeader()
-		return nil
 	case "enter":
 		m.openSelectedDetail()
 		return nil
@@ -938,10 +985,6 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if msg.Code == tea.KeyEnter {
 		m.openSelectedDetail()
-		return nil
-	}
-	if msg.Code == tea.KeySpace {
-		m.openLeader()
 		return nil
 	}
 	if msg.Code == tea.KeyEscape {

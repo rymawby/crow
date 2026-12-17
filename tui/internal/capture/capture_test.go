@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"crow/tui/internal/linkage"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestParseURLDecodesOnceAndPreservesPlusAndNestedLinkageURL(t *testing.T) {
@@ -286,4 +289,42 @@ func digest(value string) string {
 
 func pct(value string) string {
 	return strings.NewReplacer("%", "%25", ":", "%3A", "/", "%2F", "?", "%3F", "&", "%26", "=", "%3D").Replace(value)
+}
+
+func TestNoteContentWritesAllAvailableMetadataAsValidFrontMatter(t *testing.T) {
+	item := Item{
+		Title: "Plan: launch / follow-up", Origin: "Alfred", Body: "Selected text #launch #screens",
+		SourceURL: "https://example.test/a", RawLink: "linkage://open?id=53BAE4F1-3F1A-446A-85B3-865CB83DA928",
+		RequestID: "req-1", CapturedAt: linkage.Time{Time: time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)},
+		Attachments: []Attachment{{ID: "a", Name: "a.png", Path: "/tmp/a.png", ByteCount: 3, IsImage: true}},
+	}
+	content, err := NoteContent(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(content, "---\n") || !strings.Contains(content, "\n---\n") {
+		t.Fatalf("missing frontmatter:\n%s", content)
+	}
+	var parsed map[string]any
+	end := strings.Index(content[4:], "\n---")
+	if err := yaml.Unmarshal([]byte(content[4:4+end]), &parsed); err != nil {
+		t.Fatalf("frontmatter is not valid YAML: %v\n%s", err, content)
+	}
+	if parsed["title"] != item.Title || parsed["origin"] != "Alfred" || parsed["source_url"] != item.SourceURL || parsed["link"] != item.RawLink || parsed["request_id"] != "req-1" {
+		t.Fatalf("frontmatter = %#v", parsed)
+	}
+	if parsed["captured"] != "2026-12-17T09:30:00Z" {
+		t.Fatalf("captured = %#v", parsed["captured"])
+	}
+	tags, ok := parsed["tags"].([]any)
+	if !ok || len(tags) != 2 || tags[0] != "launch" || tags[1] != "screens" {
+		t.Fatalf("tags = %#v", parsed["tags"])
+	}
+	attachments, ok := parsed["attachments"].([]any)
+	if !ok || len(attachments) != 1 {
+		t.Fatalf("attachments = %#v", parsed["attachments"])
+	}
+	if !strings.Contains(content, "# Plan: launch / follow-up") || !strings.Contains(content, "Selected text") {
+		t.Fatalf("body lost title or description:\n%s", content)
+	}
 }

@@ -66,6 +66,10 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 	}
+	if m.isLeaderKey(msg) {
+		m.openLeader()
+		return nil
+	}
 	switch msg.Code {
 	case tea.KeyEscape:
 		m.returnFromInbox()
@@ -84,9 +88,6 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case tea.KeyDown:
 		m.moveInboxFocus(0, 1)
-		return nil
-	case tea.KeySpace:
-		m.openLeader()
 		return nil
 	case tea.KeyEnter:
 		m.activateInboxRow()
@@ -115,8 +116,6 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.switchInboxTab(1)
 	case "f", "m":
 		m.openInboxActions()
-	case " ":
-		m.openLeader()
 	case "o":
 		m.openInboxRowLink()
 	case "u":
@@ -416,7 +415,18 @@ func (m *Model) inboxActionsFor(item capture.Item) []actionItem {
 		)
 	}
 	if !item.IsFiled() {
+		if item.NotePath == "" && item.NoteError != "" {
+			items = append(items, actionItem{ID: "inbox-retry-note", Title: "Retry note creation", Detail: item.NoteError, Enabled: true})
+		}
+		if item.NotePath != "" {
+			kind := "Crow-owned note"
+			if item.NoteKind == "existing" {
+				kind = "existing vault note (edit in place)"
+			}
+			items = append(items, actionItem{ID: "inbox-edit-note", Title: "Edit note in Neovim", Detail: kind + " · " + item.NotePath, Enabled: true})
+		}
 		items = append(items,
+			actionItem{ID: "inbox-link-note", Title: "Link existing vault note…", Detail: "Edit that original in place; moving the card leaves it where it is", Enabled: true},
 			actionItem{ID: "inbox-copy-board", Title: "Copy to board…", Detail: "Keep this capture Active and add a card to an open or recent board", Enabled: true},
 			actionItem{ID: "inbox-move-board", Title: "Move to board…", Detail: "File this capture into an open or recent board column", Enabled: true},
 			actionItem{ID: "inbox-remove", Title: "Remove from Inbox…", Detail: "Files are kept", Enabled: true},
@@ -487,6 +497,26 @@ func (m *Model) runInboxAction(id string) tea.Cmd {
 		var index int
 		if _, err := fmt.Sscanf(strings.TrimPrefix(id, "inbox-reveal:"), "%d", &index); err == nil && index >= 0 && index < len(item.Attachments) {
 			m.revealInboxAttachment(item.Attachments[index])
+		}
+	case id == "inbox-retry-note":
+		if item == nil {
+			return nil
+		}
+		result, err := m.inboxService().RetryNote(item.ID)
+		if err != nil {
+			m.setMessage("The Inbox note could not be created: "+err.Error()+". The capture was kept; retry when the folder is available.", true)
+			return nil
+		}
+		m.reloadWorkspaceFromDisk()
+		m.setMessage(result.Message, false)
+	case id == "inbox-edit-note":
+		if item != nil {
+			return m.startHostEditItem(item.NotePath, item.Title, item.ID)
+		}
+	case id == "inbox-link-note":
+		if item != nil {
+			m.prompt = &promptState{kind: "inbox-link-note", title: "Link existing vault note", pendingID: item.ID, hint: "Enter an existing Markdown note inside an authorized vault. Moving its card leaves the note in place."}
+			m.mode = ModePrompt
 		}
 	case strings.HasPrefix(id, "inbox-resume:"):
 		m.resumePending(strings.TrimPrefix(id, "inbox-resume:"))
@@ -742,6 +772,15 @@ func (m *Model) openInboxDetail(item capture.Item) {
 	if item.SourceURL != "" {
 		header = append(header, "Source: "+item.SourceURL)
 	}
+	if item.NotePath != "" {
+		kind := "Crow-owned note"
+		if item.NoteKind == "existing" {
+			kind = "existing vault note"
+		}
+		header = append(header, "Note: "+item.NotePath+" ("+kind+")")
+	} else if item.NoteError != "" {
+		header = append(header, "Note creation failed: "+item.NoteError+" (retry from Inbox)")
+	}
 	if item.IsFiled() {
 		header = append(header, "Filed: "+item.DestinationLabel)
 	}
@@ -898,6 +937,15 @@ func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {
 	}
 	if len(item.Copies) > 0 {
 		meta = append(meta, fmt.Sprintf("copied %d", len(item.Copies)))
+	}
+	if item.NotePath != "" {
+		if item.NoteKind == "existing" {
+			meta = append(meta, "existing note")
+		} else {
+			meta = append(meta, "note linked")
+		}
+	} else if item.NoteError != "" {
+		meta = append(meta, "note not created · retry")
 	}
 	if item.PendingTransfer != nil {
 		meta = append(meta, "transfer pending · retry")

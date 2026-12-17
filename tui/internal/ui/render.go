@@ -87,6 +87,10 @@ func (m *Model) render() string {
 		return m.renderRules()
 	case ModeScriptSplit:
 		return m.renderScriptSplit()
+	case ModeSession:
+		return m.renderSession()
+	case ModeNoteCollision:
+		return m.renderNoteCollision()
 	case ModeDetail:
 		return m.renderDetail()
 	}

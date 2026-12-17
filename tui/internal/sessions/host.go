@@ -1,0 +1,1279 @@
+package sessions
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"crow/tui/internal/agents"
+	"crow/tui/internal/display"
+	"crow/tui/internal/safeio"
+)
+
+// Options configures a session host. Production uses the zero-valued
+// boundaries; tests inject a deterministic starter, launcher and remote query.
+type Options struct {
+	Root               string
+	WorkspacePath      string
+	Starter            agents.Starter
+	Launcher           func(provider agents.ProviderID, conversationID string, resume bool, notePath, workingFolder string, debug bool) agents.Launch
+	ExecutableExists   func(string) bool
+	Now                func() time.Time
+	NvimExecutable     string
+	NvimRemote         func(socket, expression string) (string, error)
+	ConversationFinder func(cwd string, since time.Time) string
+	InProcess          bool
+}
+
+type persistedSession struct {
+	Key            string         `json:"key"`
+	CardKey        string         `json:"cardKey,omitempty"`
+	Title          string         `json:"title,omitempty"`
+	NotePath       string         `json:"notePath"`
+	WorkingFolder  string         `json:"workingFolder,omitempty"`
+	Project        string         `json:"project,omitempty"`
+	Provider       string         `json:"provider,omitempty"`
+	ConversationID string         `json:"conversationID,omitempty"`
+	History        []Conversation `json:"history,omitempty"`
+	Mode           string         `json:"mode"`
+	Focus          string         `json:"focus"`
+	State          string         `json:"state"` // running, interrupted, stopped
+	Activity       Activity       `json:"activity"`
+	ActivityDetail string         `json:"activityDetail,omitempty"`
+	StatusMessage  string         `json:"statusMessage,omitempty"`
+	UpdatedAt      time.Time      `json:"updatedAt"`
+	Conflict       *Conflict      `json:"conflict,omitempty"`
+	EditorExitCode *int32         `json:"editorExitCode,omitempty"`
+	AgentExitCode  *int32         `json:"agentExitCode,omitempty"`
+	Transcript     string         `json:"transcript,omitempty"`
+	AgentStartedAt time.Time      `json:"agentStartedAt,omitempty"`
+}
+
+type persistedState struct {
+	Version  int                          `json:"version"`
+	Sessions map[string]*persistedSession `json:"sessions"`
+}
+
+type session struct {
+	mu sync.Mutex
+
+	Key            string
+	CardKey        string
+	Title          string
+	NotePath       string
+	WorkingFolder  string
+	Project        string
+	Provider       agents.ProviderID
+	ConversationID string
+	History        []Conversation
+	Mode           string
+	Focus          string
+	Interrupted    bool
+	State          string
+
+	editor     *agents.Terminal
+	agent      *agents.Terminal
+	editorSock string
+	editorNote string
+	nvimPath   string
+	editorExit *int32
+	agentExit  *int32
+
+	activity       Activity
+	activityDetail string
+	sawWorking     bool
+	agentTail      []byte
+	statusMessage  string
+
+	editorCols int
+	editorRows int
+	agentCols  int
+	agentRows  int
+
+	// Disk revision baseline for concurrent-edit detection.
+	diskRevision string
+	conflict     *Conflict
+
+	// Agent transcript log and generation for history.
+	transcript       string
+	agentStartedAt   time.Time
+	agentGeneration  int
+	agentExitSeen    bool
+	editorExitSeen   bool
+	editorGeneration int
+
+	UpdatedAt time.Time
+}
+
+type Server struct {
+	mu                 sync.Mutex
+	opts               Options
+	root               string
+	sessions           map[string]*session
+	shutdown           bool
+	now                func() time.Time
+	starter            agents.Starter
+	launcher           func(provider agents.ProviderID, conversationID string, resume bool, notePath, workingFolder string, debug bool) agents.Launch
+	executable         func(string) bool
+	nvimRemote         func(socket, expression string) (string, error)
+	conversationFinder func(cwd string, since time.Time) string
+	listener           interface{ Close() error }
+}
+
+func NewServer(opts Options) *Server {
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	if opts.Starter == nil {
+		opts.Starter = agents.PTYStarter{}
+	}
+	if opts.NvimExecutable == "" {
+		opts.NvimExecutable = agents.NvimExecutableName
+	}
+	if opts.ExecutableExists == nil {
+		opts.ExecutableExists = func(name string) bool {
+			_, err := exec.LookPath(name)
+			return err == nil
+		}
+	}
+	if opts.ConversationFinder == nil {
+		home, _ := os.UserHomeDir()
+		root := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+		if root == "" {
+			root = filepath.Join(home, ".codex")
+		}
+		root = filepath.Join(root, "sessions")
+		opts.ConversationFinder = func(cwd string, since time.Time) string {
+			found, _ := agents.NewestCodexConversation(root, since, cwd)
+			return found
+		}
+	}
+	if opts.Launcher == nil {
+		opts.Launcher = defaultAgentLauncher
+	}
+	if opts.NvimRemote == nil {
+		nvim := opts.NvimExecutable
+		opts.NvimRemote = func(socket, expression string) (string, error) {
+			command := exec.Command(nvim, "--server", socket, "--remote-expr", expression)
+			var stdout, stderr bytes.Buffer
+			command.Stdout = &stdout
+			command.Stderr = &stderr
+			done := make(chan error, 1)
+			if err := command.Start(); err != nil {
+				return "", err
+			}
+			go func() { done <- command.Wait() }()
+			select {
+			case err := <-done:
+				if err != nil {
+					return "", fmt.Errorf("%v: %s", err, strings.TrimSpace(stderr.String()))
+				}
+				return strings.TrimSpace(stdout.String()), nil
+			case <-time.After(2 * time.Second):
+				_ = command.Process.Kill()
+				return "", errors.New("timed out querying Neovim")
+			}
+		}
+	}
+	s := &Server{
+		opts: opts, root: opts.Root, sessions: map[string]*session{},
+		now: opts.Now, starter: opts.Starter, launcher: opts.Launcher,
+		executable: opts.ExecutableExists, nvimRemote: opts.NvimRemote,
+		conversationFinder: opts.ConversationFinder,
+	}
+	s.loadState()
+	return s
+}
+
+func (s *Server) statePath() string {
+	return filepath.Join(s.root, "state.json")
+}
+
+func (s *Server) loadState() {
+	data, err := os.ReadFile(s.statePath())
+	if err != nil {
+		return
+	}
+	var state persistedState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return
+	}
+	for key, stored := range state.Sessions {
+		if stored == nil {
+			continue
+		}
+		sess := &session{
+			Key: stored.Key, CardKey: stored.CardKey, Title: stored.Title,
+			NotePath: stored.NotePath, WorkingFolder: stored.WorkingFolder,
+			Project: stored.Project, Provider: agents.ProviderID(stored.Provider),
+			ConversationID: stored.ConversationID, History: append([]Conversation(nil), stored.History...),
+			Mode: normalizeMode(stored.Mode), Focus: normalizePane(stored.Focus),
+			State: stored.State, activity: stored.Activity, activityDetail: stored.ActivityDetail,
+			statusMessage: stored.StatusMessage, UpdatedAt: stored.UpdatedAt,
+			conflict: stored.Conflict, editorExit: stored.EditorExitCode, agentExit: stored.AgentExitCode,
+			transcript: stored.Transcript, agentStartedAt: stored.AgentStartedAt,
+		}
+		if sess.Key == "" {
+			sess.Key = key
+		}
+		if sess.State == "running" {
+			// The previous host did not survive; never claim live processes or
+			// unsaved state, but keep saved files, history and pane state.
+			sess.Interrupted = true
+			sess.State = "interrupted"
+			sess.activity = ActivityNeutral
+			sess.activityDetail = "interrupted: the session host did not survive; saved files and history remain"
+			sess.statusMessage = "The previous session host was interrupted. Start a fresh session."
+		}
+		s.sessions[sess.Key] = sess
+	}
+}
+
+func (s *Server) persistLocked() {
+	state := persistedState{Version: 1, Sessions: map[string]*persistedSession{}}
+	for key, sess := range s.sessions {
+		sess.mu.Lock()
+		entry := &persistedSession{
+			Key: sess.Key, CardKey: sess.CardKey, Title: sess.Title, NotePath: sess.NotePath,
+			WorkingFolder: sess.WorkingFolder, Project: sess.Project, Provider: string(sess.Provider),
+			ConversationID: sess.ConversationID, History: append([]Conversation(nil), sess.History...),
+			Mode: sess.Mode, Focus: sess.Focus, State: sess.State,
+			Activity: sess.activity, ActivityDetail: sess.activityDetail,
+			StatusMessage: sess.statusMessage, UpdatedAt: sess.UpdatedAt,
+			Conflict: sess.conflict, EditorExitCode: sess.editorExit, AgentExitCode: sess.agentExit,
+			Transcript: sess.transcript, AgentStartedAt: sess.agentStartedAt,
+		}
+		sess.mu.Unlock()
+		state.Sessions[key] = entry
+	}
+	_ = os.MkdirAll(s.root, 0o700)
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return
+	}
+	temp, err := os.CreateTemp(s.root, ".state-*.tmp")
+	if err != nil {
+		return
+	}
+	name := temp.Name()
+	defer os.Remove(name)
+	_ = temp.Chmod(0o600)
+	if _, err := temp.Write(data); err == nil {
+		_ = temp.Sync()
+		_ = temp.Close()
+		_ = os.Rename(name, s.statePath())
+	}
+}
+
+func (s *Server) Shutdown() {
+	s.mu.Lock()
+	if s.shutdown {
+		s.mu.Unlock()
+		return
+	}
+	s.shutdown = true
+	listener := s.listener
+	s.listener = nil
+	sessions := make([]*session, 0, len(s.sessions))
+	for _, sess := range s.sessions {
+		sessions = append(sessions, sess)
+	}
+	s.mu.Unlock()
+	if listener != nil {
+		_ = listener.Close()
+	}
+	for _, sess := range sessions {
+		sess.mu.Lock()
+		if sess.editor != nil {
+			sess.editor.Stop()
+			sess.editor = nil
+		}
+		if sess.agent != nil {
+			sess.agent.Stop()
+			sess.agent = nil
+		}
+		removeQuiet(sess.editorSock)
+		sess.State = "stopped"
+		sess.Interrupted = false
+		sess.mu.Unlock()
+	}
+	s.mu.Lock()
+	s.persistLocked()
+	s.mu.Unlock()
+}
+
+func (s *Server) Handle(req Request) Response {
+	s.mu.Lock()
+	if s.shutdown {
+		s.mu.Unlock()
+		return Response{Error: "the session host is shut down"}
+	}
+	switch req.Op {
+	case "snapshot":
+		resp := Response{Snapshot: s.snapshotLocked()}
+		s.persistLockedIfDirty()
+		s.mu.Unlock()
+		return resp
+	case "shutdown":
+		s.mu.Unlock()
+		s.Shutdown()
+		return Response{}
+	}
+	resp := s.handleLocked(req)
+	if resp.Snapshot.Sessions == nil {
+		resp.Snapshot = s.snapshotLocked()
+	}
+	s.persistLocked()
+	s.mu.Unlock()
+	return resp
+}
+
+func (s *Server) persistLockedIfDirty() {
+	// Persist lightweight session transitions observed during snapshot (exit
+	// codes/activity). Always cheap enough for a small session count.
+	s.persistLocked()
+}
+
+func (s *Server) ensureSessionLocked(req Request) (*session, string) {
+	key := strings.TrimSpace(req.Key)
+	if key == "" && strings.TrimSpace(req.NotePath) != "" {
+		key = NoteKey(req.NotePath)
+	}
+	if key == "" {
+		return nil, "a card note identity is required"
+	}
+	if sess, ok := s.sessions[key]; ok && sess != nil {
+		sess.mu.Lock()
+		if req.CardKey != "" {
+			sess.CardKey = req.CardKey
+		}
+		if req.Title != "" {
+			sess.Title = req.Title
+		}
+		sess.mu.Unlock()
+		return sess, ""
+	}
+	notePath := strings.TrimSpace(req.NotePath)
+	if notePath == "" {
+		notePath = strings.TrimPrefix(key, "note:")
+	}
+	sess := &session{
+		Key: key, CardKey: req.CardKey, Title: req.Title, NotePath: notePath,
+		WorkingFolder: req.WorkingFolder, Project: req.Project,
+		Provider: req.Provider, Mode: ModeEditorFull, Focus: PaneEditor,
+		State: "running", activity: ActivityNeutral, UpdatedAt: s.now(),
+		editorCols: 80, editorRows: 24, agentCols: 40, agentRows: 24,
+	}
+	s.sessions[key] = sess
+	return sess, ""
+}
+
+func (s *Server) handleLocked(req Request) Response {
+	switch req.Op {
+	case "open-editor", "open-agent", "set-mode", "focus", "input", "resize", "reset-editor",
+		"reset-agent", "reset-both", "fresh-start", "resume-history", "resolve-conflict":
+	default:
+		return Response{Error: "unknown session request " + req.Op}
+	}
+	sess, errText := s.ensureSessionLocked(req)
+	if errText != "" {
+		return Response{Error: errText}
+	}
+	sess.mu.Lock()
+	if sess.Interrupted {
+		message := "Session interrupted: the previous host did not survive. Press r to start a fresh session; saved files and history were preserved."
+		if req.Op == "fresh-start" {
+			sess.Interrupted = false
+			sess.State = "running"
+			sess.conflict = nil
+			sess.mu.Unlock()
+			return s.freshStart(sess, req)
+		}
+		if req.Op == "open-editor" {
+			sess.Mode = ModeEditorFull
+			sess.Focus = PaneEditor
+		} else if req.Op == "open-agent" {
+			sess.Mode = ModeSplit
+		}
+		sess.mu.Unlock()
+		return Response{Message: message}
+	}
+	sess.mu.Unlock()
+	switch req.Op {
+	case "open-editor":
+		return s.openEditor(sess, req)
+	case "open-agent":
+		return s.openAgent(sess, req)
+	case "fresh-start":
+		return s.freshStart(sess, req)
+	case "set-mode":
+		sess.mu.Lock()
+		sess.Mode = normalizeMode(req.Mode)
+		if sess.Mode == ModeEditorFull {
+			sess.Focus = PaneEditor
+		}
+		sess.UpdatedAt = s.now()
+		sess.mu.Unlock()
+		return Response{}
+	case "focus":
+		sess.mu.Lock()
+		sess.Focus = normalizePane(req.Pane)
+		sess.UpdatedAt = s.now()
+		sess.mu.Unlock()
+		return Response{}
+	case "input":
+		return s.input(sess, req)
+	case "resize":
+		s.resize(sess, req)
+		return Response{}
+	case "reset-editor":
+		if err := s.startEditor(sess, true); err != nil {
+			return Response{Error: err.Error()}
+		}
+		sess.mu.Lock()
+		sess.editorExit = nil
+		sess.mu.Unlock()
+		return Response{Message: "Editor reset."}
+	case "reset-agent":
+		if err := s.resetAgent(sess); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{Message: "Agent reset; the previous conversation is in history."}
+	case "reset-both":
+		if err := s.startEditor(sess, true); err != nil {
+			return Response{Error: err.Error()}
+		}
+		if err := s.resetAgent(sess); err != nil {
+			return Response{Error: err.Error()}
+		}
+		sess.mu.Lock()
+		sess.editorExit = nil
+		sess.mu.Unlock()
+		return Response{Message: "Editor and agent reset."}
+	case "resume-history":
+		if err := s.resumeHistory(sess, req.HistoryID); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{Message: "Resumed history conversation."}
+	case "resolve-conflict":
+		if err := s.resolveConflict(sess, req.Resolution); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{Message: "Conflict resolved."}
+	}
+	return Response{Error: "unsupported request"}
+}
+
+func (s *Server) freshStart(sess *session, req Request) Response {
+	sess.mu.Lock()
+	mode := sess.Mode
+	focus := sess.Focus
+	hasAgent := sess.Provider != ""
+	sess.mu.Unlock()
+	if err := s.startEditor(sess, true); err != nil {
+		return Response{Error: err.Error()}
+	}
+	if hasAgent {
+		// A fresh start after an interrupted host records the previous provider
+		// conversation in history before starting a new one.
+		if err := s.resetAgent(sess); err != nil {
+			return Response{Error: err.Error()}
+		}
+	}
+	sess.mu.Lock()
+	sess.Mode = normalizeMode(mode)
+	sess.Focus = normalizePane(focus)
+	sess.State = "running"
+	sess.UpdatedAt = s.now()
+	sess.mu.Unlock()
+	return Response{Message: "Started a fresh session."}
+}
+
+func (s *Server) openEditor(sess *session, req Request) Response {
+	sess.mu.Lock()
+	if req.Title != "" {
+		sess.Title = req.Title
+	}
+	if req.NotePath != "" {
+		sess.NotePath = req.NotePath
+	}
+	sess.Mode = ModeEditorFull
+	sess.Focus = PaneEditor
+	sess.UpdatedAt = s.now()
+	live := sess.editor != nil && sess.editor.State().Live()
+	sess.mu.Unlock()
+	if !live {
+		if err := s.startEditor(sess, false); err != nil {
+			return Response{Error: err.Error()}
+		}
+	}
+	return Response{}
+}
+
+func (s *Server) openAgent(sess *session, req Request) Response {
+	working := strings.TrimSpace(req.WorkingFolder)
+	if working == "" {
+		working = filepath.Dir(req.NotePath)
+	}
+	info, err := os.Stat(working)
+	if err != nil || !info.IsDir() {
+		return Response{Error: "the agent working folder is missing or unavailable: " + working}
+	}
+	if req.Provider == "" {
+		req.Provider = agents.ProviderCodex
+	}
+	if !s.executable(req.Provider.ExecutableName()) {
+		return Response{Error: req.Provider.Title() + " CLI is not installed."}
+	}
+	sess.mu.Lock()
+	if req.Title != "" {
+		sess.Title = req.Title
+	}
+	if req.NotePath != "" {
+		sess.NotePath = req.NotePath
+	}
+	sess.WorkingFolder = working
+	sess.Project = req.Project
+	sess.Provider = req.Provider
+	editorLive := sess.editor != nil && sess.editor.State().Live()
+	agentLive := sess.agent != nil && sess.agent.State().Live()
+	if !(editorLive && agentLive) {
+		// A new split starts on the agent pane; reattaching an existing split
+		// restores the pane the user last focused.
+		sess.Focus = PaneAgent
+	}
+	sess.Mode = ModeSplit
+	sess.UpdatedAt = s.now()
+	sess.mu.Unlock()
+	if !editorLive {
+		if err := s.startEditor(sess, false); err != nil {
+			return Response{Error: err.Error()}
+		}
+	}
+	if !agentLive {
+		if err := s.startAgent(sess, false); err != nil {
+			return Response{Error: err.Error()}
+		}
+	}
+	return Response{}
+}
+
+func (s *Server) input(sess *session, req Request) Response {
+	sess.mu.Lock()
+	focus := sess.Focus
+	if req.Pane != "" {
+		focus = normalizePane(req.Pane)
+	}
+	var terminal *agents.Terminal
+	if focus == PaneEditor {
+		terminal = sess.editor
+	} else {
+		terminal = sess.agent
+	}
+	sess.mu.Unlock()
+	if terminal == nil || !terminal.State().Live() {
+		return Response{Error: focus + " is not running"}
+	}
+	if _, err := terminal.Write(req.Data); err != nil {
+		return Response{Error: err.Error()}
+	}
+	return Response{}
+}
+
+func (s *Server) resize(sess *session, req Request) {
+	sess.mu.Lock()
+	if req.EditorCols > 0 {
+		sess.editorCols = req.EditorCols
+	}
+	if req.EditorRows > 0 {
+		sess.editorRows = req.EditorRows
+	}
+	if req.AgentCols > 0 {
+		sess.agentCols = req.AgentCols
+	}
+	if req.AgentRows > 0 {
+		sess.agentRows = req.AgentRows
+	}
+	editor, agent := sess.editor, sess.agent
+	ec, er, ac, ar := sess.editorCols, sess.editorRows, sess.agentCols, sess.agentRows
+	sess.mu.Unlock()
+	if editor != nil {
+		_ = editor.Resize(ec, er)
+	}
+	if agent != nil {
+		_ = agent.Resize(ac, ar)
+	}
+}
+
+func (s *Server) startEditor(sess *session, reset bool) error {
+	sess.mu.Lock()
+	notePath := sess.NotePath
+	if sess.editor != nil {
+		sess.editor.Stop()
+		sess.editor = nil
+	}
+	if sess.editorSock != "" {
+		removeQuiet(sess.editorSock)
+	}
+	sess.editorGeneration++
+	generation := sess.editorGeneration
+	edCols, edRows := sess.editorCols, sess.editorRows
+	sess.mu.Unlock()
+	if !s.executable(s.opts.NvimExecutable) {
+		return errors.New("Neovim is not installed. Install nvim to edit cards in Neovim.")
+	}
+	info, err := os.Stat(notePath)
+	if err != nil || info.IsDir() {
+		return fmt.Errorf("the card note is missing or inaccessible: %s", notePath)
+	}
+	sock := s.nvimSocketPath(sess.Key, generation)
+	removeQuiet(sock)
+	launch := agents.Launch{
+		Executable: s.opts.NvimExecutable,
+		Args:       []string{"--listen", sock, notePath},
+		Dir:        filepath.Dir(notePath),
+		Env:        append([]string{}, os.Environ()...),
+		Columns:    edCols, Rows: edRows,
+	}
+	terminal := agents.NewTerminal(agents.TerminalOptions{
+		Starter: s.starter, Width: edCols, Height: edRows, Now: s.now, ReadyImmediately: true,
+	})
+	if err := terminal.Start(launch); err != nil {
+		return fmt.Errorf("Neovim could not start: %w", err)
+	}
+	revision := ""
+	if snapshot, readErr := safeio.Read(notePath); readErr == nil {
+		revision = snapshot.Revision.String()
+	}
+	sess.mu.Lock()
+	sess.editor = terminal
+	sess.editorSock = sock
+	sess.editorExit = nil
+	sess.editorExitSeen = false
+	sess.editorNote = "Neovim edits " + filepath.Base(notePath) + " directly. ctrl+b returns to the board without quitting it."
+	sess.statusMessage = sess.editorNote
+	if revision != "" && (sess.conflict == nil) {
+		sess.diskRevision = revision
+	}
+	sess.UpdatedAt = s.now()
+	sess.mu.Unlock()
+	return nil
+}
+
+func (s *Server) startAgent(sess *session, resume bool) error {
+	sess.mu.Lock()
+	provider := sess.Provider
+	if provider == "" {
+		provider = agents.ProviderCodex
+	}
+	notePath := sess.NotePath
+	working := sess.WorkingFolder
+	if working == "" {
+		working = filepath.Dir(notePath)
+	}
+	conversationID := sess.ConversationID
+	if !resume || conversationID == "" {
+		if provider == agents.ProviderOpenCode {
+			conversationID = "ses_" + randomID()
+		} else {
+			conversationID = ""
+		}
+		sess.ConversationID = conversationID
+	}
+	if sess.agent != nil {
+		sess.agent.Stop()
+		sess.agent = nil
+	}
+	sess.agentGeneration++
+	generation := sess.agentGeneration
+	agCols, agRows := sess.agentCols, sess.agentRows
+	transcript := filepath.Join(s.root, "transcripts", shortHash(sess.Key)+fmt.Sprintf("-agent-%d-%d.log", generation, s.now().UnixNano()))
+	sess.transcript = transcript
+	sess.agentStartedAt = s.now()
+	sess.agentExitSeen = false
+	sess.sawWorking = false
+	sess.activity = ActivityNeutral
+	sess.activityDetail = "session active · activity unknown"
+	sess.agentExit = nil
+	sess.Provider = provider
+	sess.mu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o700); err != nil {
+		return err
+	}
+	logFile, err := os.OpenFile(transcript, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("the agent transcript could not be opened: %w", err)
+	}
+	sess.mu.Lock()
+	if sess.agentGeneration != generation {
+		sess.mu.Unlock()
+		_ = logFile.Close()
+		return nil
+	}
+	sess.mu.Unlock()
+	launch := s.launcher(provider, conversationID, resume, notePath, working, false)
+	launch.Columns, launch.Rows = agCols, agRows
+	launch.Dir = working
+	if len(launch.Env) == 0 {
+		launch.Env = append([]string{}, os.Environ()...)
+	}
+	launch.Env = append(launch.Env,
+		"CROW_CARD_NOTE="+notePath,
+		"CROW_SESSION_KEY="+sess.Key,
+		"CROW_SESSION_ROOT="+s.root,
+	)
+	onChunk := func(chunk []byte) {
+		sess.mu.Lock()
+		if sess.agentGeneration != generation {
+			sess.mu.Unlock()
+			return
+		}
+		_, _ = logFile.Write(chunk)
+		s.observeAgentChunkLocked(sess, chunk)
+		sess.mu.Unlock()
+	}
+	terminal := agents.NewTerminal(agents.TerminalOptions{
+		Starter: &capturingStarter{inner: s.starter, onChunk: onChunk},
+		Width:   agCols, Height: agRows, Now: s.now,
+	})
+	if err := terminal.Start(launch); err != nil {
+		_ = logFile.Close()
+		sess.mu.Lock()
+		sess.activity = ActivityError
+		sess.activityDetail = "agent could not start: " + err.Error()
+		sess.statusMessage = sess.activityDetail
+		sess.UpdatedAt = s.now()
+		sess.mu.Unlock()
+		return fmt.Errorf("the agent could not start: %w", err)
+	}
+	sess.mu.Lock()
+	sess.agent = terminal
+	sess.statusMessage = "Agent running in " + working + ". ctrl+g switches panes."
+	sess.UpdatedAt = s.now()
+	sess.mu.Unlock()
+	return nil
+}
+
+var oscStatePattern = regexp.MustCompile(`state=(working|idle|blocked|clear|waiting|error)`)
+
+func (s *Server) observeAgentChunkLocked(sess *session, chunk []byte) {
+	// Keep a small tail separately? OSC reports are short and usually in one
+	// read; replaying the tail avoids losing a split write.
+	priorLength := len(sess.agentTail)
+	sess.agentTail = append(sess.agentTail, chunk...)
+	combined := sess.agentTail
+	indexes := oscStatePattern.FindAllSubmatchIndex(combined, -1)
+	latest := ""
+	for _, index := range indexes {
+		if index[1] > priorLength {
+			latest = string(combined[index[2]:index[3]])
+		}
+	}
+	if len(sess.agentTail) > 4096 {
+		sess.agentTail = append([]byte(nil), sess.agentTail[len(sess.agentTail)-4096:]...)
+	}
+	if latest == "" {
+		return
+	}
+	// Only react to the newest state signal delivered by this chunk.
+	last := latest
+	switch last {
+	case "working":
+		sess.sawWorking = true
+		sess.activity = ActivityWorking
+		sess.activityDetail = "working"
+	case "idle":
+		if sess.sawWorking {
+			sess.activity = ActivityCompleted
+			sess.activityDetail = "completed"
+			sess.sawWorking = false
+		} else {
+			sess.activity = ActivityWaiting
+			sess.activityDetail = "waiting for input"
+		}
+	case "blocked", "waiting", "clear":
+		sess.activity = ActivityWaiting
+		sess.activityDetail = "waiting for input"
+		sess.sawWorking = false
+	case "error":
+		sess.activity = ActivityError
+		sess.activityDetail = "error"
+		sess.sawWorking = false
+	}
+	sess.UpdatedAt = s.now()
+}
+
+func (s *Server) resetAgent(sess *session) error {
+	sess.mu.Lock()
+	if sess.agent != nil {
+		// Capture a discoverable Codex conversation id before stopping.
+		if sess.Provider == agents.ProviderCodex && sess.ConversationID == "" {
+			if found := s.conversationFinder(sess.WorkingFolder, sess.agentStartedAt); found != "" {
+				sess.ConversationID = found
+			}
+		}
+		sess.agent.Stop()
+		sess.agent = nil
+	}
+	provider := sess.Provider
+	if provider == "" {
+		provider = agents.ProviderCodex
+	}
+	conversationID := sess.ConversationID
+	restorable := conversationID != ""
+	note := "transcript only; no resumable conversation id was captured"
+	if restorable {
+		note = "resumes conversation " + conversationID
+	}
+	if provider == agents.ProviderOpenCode && conversationID == "" {
+		restorable = false
+		note = "transcript only; no OpenCode session id was captured"
+	}
+	entry := Conversation{
+		ID: randomID(), Provider: string(provider), ConversationID: conversationID,
+		StartedAt: sess.agentStartedAt, EndedAt: s.now(), TranscriptPath: sess.transcript,
+		Restorable: restorable, Note: note,
+	}
+	sess.History = append(sess.History, entry)
+	sess.ConversationID = ""
+	sess.mu.Unlock()
+	return s.startAgent(sess, false)
+}
+
+func (s *Server) resumeHistory(sess *session, historyID string) error {
+	sess.mu.Lock()
+	var selected *Conversation
+	for index := range sess.History {
+		if sess.History[index].ID == historyID {
+			copy := sess.History[index]
+			selected = &copy
+			break
+		}
+	}
+	if selected == nil {
+		sess.mu.Unlock()
+		return errors.New("that conversation is not in this card's history")
+	}
+	if !selected.Restorable || selected.ConversationID == "" {
+		sess.mu.Unlock()
+		return errors.New("this conversation has a transcript only; it cannot be resumed because its provider conversation id was not captured")
+	}
+	if !s.executable(agents.ProviderID(selected.Provider).ExecutableName()) {
+		provider := agents.ProviderID(selected.Provider)
+		sess.mu.Unlock()
+		return errors.New(provider.Title() + " CLI is not installed.")
+	}
+	if sess.agent != nil {
+		sess.agent.Stop()
+		sess.agent = nil
+	}
+	sess.Provider = agents.ProviderID(selected.Provider)
+	sess.ConversationID = selected.ConversationID
+	sess.mu.Unlock()
+	return s.startAgent(sess, true)
+}
+
+func (s *Server) resolveConflict(sess *session, resolution string) error {
+	sess.mu.Lock()
+	conflict := sess.conflict
+	if conflict == nil {
+		sess.mu.Unlock()
+		return errors.New("there is no conflict to resolve")
+	}
+	notePath := sess.NotePath
+	sess.mu.Unlock()
+	switch resolution {
+	case "keep-disk":
+		s.reloadEditor(sess, notePath)
+	case "keep-editor":
+		snapshot, err := safeio.Read(notePath)
+		if err != nil {
+			return err
+		}
+		if snapshot.Revision.String() != conflict.DiskRevision {
+			return errors.New("the disk file changed again; both versions were kept")
+		}
+		if _, err := safeio.Save(notePath, conflict.LocalText, snapshot.Revision); err != nil {
+			return err
+		}
+		if revision, err := fileRevision(notePath); err == nil {
+			sess.mu.Lock()
+			sess.diskRevision = revision
+			sess.mu.Unlock()
+		}
+		s.reloadEditor(sess, notePath)
+	case "keep-both":
+		localCopy := filepath.Join(filepath.Dir(notePath), conflictCopyName(notePath, "conflict"))
+		if err := os.WriteFile(localCopy, []byte(conflict.LocalText), 0o600); err != nil {
+			return fmt.Errorf("the local conflict copy could not be saved: %w", err)
+		}
+		s.reloadEditor(sess, notePath)
+	default:
+		return errors.New("unknown conflict resolution")
+	}
+	sess.mu.Lock()
+	sess.conflict = nil
+	sess.UpdatedAt = s.now()
+	sess.mu.Unlock()
+	return nil
+}
+
+func conflictCopyName(notePath, suffix string) string {
+	ext := filepath.Ext(notePath)
+	base := strings.TrimSuffix(filepath.Base(notePath), ext)
+	return base + " (" + suffix + " " + time.Now().Format("20060102-150405") + ")" + ext
+}
+
+func (s *Server) reloadEditor(sess *session, notePath string) {
+	sess.mu.Lock()
+	editor := sess.editor
+	sess.mu.Unlock()
+	if editor != nil && editor.State().Live() {
+		_, _ = editor.Write([]byte("\x1b:edit!\r"))
+	}
+	if revision, err := fileRevision(notePath); err == nil {
+		sess.mu.Lock()
+		sess.diskRevision = revision
+		sess.mu.Unlock()
+	}
+}
+
+func (s *Server) snapshotLocked() Snapshot {
+	snap := Snapshot{}
+	keys := make([]string, 0, len(s.sessions))
+	for key := range s.sessions {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	now := s.now()
+	for _, key := range keys {
+		sess := s.sessions[key]
+		if sess == nil {
+			continue
+		}
+		view := s.viewLocked(sess, now)
+		snap.Sessions = append(snap.Sessions, view)
+	}
+	return snap
+}
+
+func (s *Server) viewLocked(sess *session, now time.Time) SessionView {
+	// Examine disk changes for conflicts before holding the session lock.
+	sess.mu.Lock()
+	hasConflict := sess.conflict != nil
+	sess.mu.Unlock()
+	if !hasConflict && sess.NotePath != "" {
+		s.detectConflict(sess, now)
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	view := SessionView{
+		Key: sess.Key, CardKey: sess.CardKey, Title: sess.Title, NotePath: sess.NotePath,
+		WorkingFolder: sess.WorkingFolder, Project: sess.Project,
+		Provider: string(sess.Provider), ConversationID: sess.ConversationID,
+		History: append([]Conversation(nil), sess.History...),
+		Mode:    normalizeMode(sess.Mode), Focus: normalizePane(sess.Focus),
+		Interrupted: sess.Interrupted, Activity: sess.activity,
+		ActivityDetail: sess.activityDetail, StatusMessage: sess.statusMessage,
+		Conflict: cloneConflict(sess.conflict), UpdatedAt: sess.UpdatedAt,
+	}
+	if sess.interruptedSession() {
+		view.ActivityDetail = "interrupted"
+	}
+	if sess.editor != nil {
+		state := sess.editor.Check(now)
+		view.EditorLive = state.Live()
+		if state.Kind == agents.ProcessExited || state.Kind == agents.ProcessFailed {
+			if state.ExitCode != nil && sess.editorExit == nil {
+				code := *state.ExitCode
+				sess.editorExit = &code
+			}
+			view.EditorLive = false
+		}
+		if sess.editorExit != nil {
+			code := *sess.editorExit
+			view.EditorExitCode = &code
+		}
+		if view.EditorLive {
+			_ = sess.editor.Resize(sess.editorCols, sess.editorRows)
+			plain := strings.TrimRight(sess.editor.Render(), "\n")
+			view.EditorLines = strings.Split(plain, "\n")
+			col, row, hidden, ok := sess.editor.Cursor()
+			view.EditorCursor = Cursor{Col: col, Row: row, Hidden: hidden, OK: ok}
+		}
+	}
+	if sess.agent != nil {
+		state := sess.agent.Check(now)
+		view.AgentLive = state.Live()
+		if state.Kind == agents.ProcessExited || state.Kind == agents.ProcessFailed {
+			if state.ExitCode != nil && sess.agentExit == nil {
+				code := *state.ExitCode
+				sess.agentExit = &code
+				if code != 0 {
+					sess.activity = ActivityError
+					sess.activityDetail = fmt.Sprintf("provider exited with code %d", code)
+				} else if sess.activity == ActivityNeutral || sess.activity == ActivityWorking {
+					sess.activity = ActivityCompleted
+					sess.activityDetail = "provider exited cleanly"
+				}
+			} else if state.Kind == agents.ProcessFailed && sess.activity != ActivityError {
+				sess.agentExit = nil
+				sess.activity = ActivityError
+				sess.activityDetail = state.Reason
+			}
+			view.AgentLive = false
+		}
+		if sess.agentExit != nil {
+			code := *sess.agentExit
+			view.AgentExitCode = &code
+		}
+		if view.AgentLive {
+			_ = sess.agent.Resize(sess.agentCols, sess.agentRows)
+			plain := strings.TrimRight(sess.agent.Render(), "\n")
+			view.AgentLines = strings.Split(plain, "\n")
+			col, row, hidden, ok := sess.agent.Cursor()
+			view.AgentCursor = Cursor{Col: col, Row: row, Hidden: hidden, OK: ok}
+		}
+	}
+	view.Conflict = cloneConflict(sess.conflict)
+	view.Activity = sess.activity
+	view.ActivityDetail = sess.activityDetail
+	view.StatusMessage = sess.statusMessage
+	return view
+}
+
+func cloneConflict(conflict *Conflict) *Conflict {
+	if conflict == nil {
+		return nil
+	}
+	copy := *conflict
+	return &copy
+}
+
+func (s *Server) detectConflict(sess *session, now time.Time) {
+	sess.mu.Lock()
+	notePath := sess.NotePath
+	baseline := sess.diskRevision
+	editor := sess.editor
+	editorSock := sess.editorSock
+	sess.mu.Unlock()
+	if notePath == "" {
+		return
+	}
+	snapshot, err := safeio.Read(notePath)
+	if err != nil {
+		return
+	}
+	revision := snapshot.Revision.String()
+	if revision == baseline {
+		return
+	}
+	if editor == nil || !editor.State().Live() || editorSock == "" {
+		sess.mu.Lock()
+		sess.diskRevision = revision
+		sess.mu.Unlock()
+		return
+	}
+	modifiedRaw, queryErr := s.retryRemoteQuery(editor, editorSock, "&modified")
+	if queryErr != nil {
+		if !editor.State().Live() {
+			// Neovim saved and exited; the disk revision is the new baseline.
+			sess.mu.Lock()
+			sess.diskRevision = revision
+			sess.mu.Unlock()
+			return
+		}
+		// Cannot verify the editor buffer; treat as conflict rather than
+		// overwriting either version without proof.
+		local := snapshot.Text
+		s.createConflict(sess, notePath, snapshot, local, revision, now, queryErr.Error())
+		return
+	}
+	localText, bufferErr := s.retryBufferQuery(editor, editorSock)
+	if bufferErr != nil {
+		if !editor.State().Live() {
+			sess.mu.Lock()
+			sess.diskRevision = revision
+			sess.mu.Unlock()
+			return
+		}
+		s.createConflict(sess, notePath, snapshot, localText, revision, now, "")
+		return
+	}
+	// A matching buffer means this change is Neovim's own save.
+	if strings.TrimRight(normalizeEndings(localText), "\n") == strings.TrimRight(normalizeEndings(snapshot.Text), "\n") {
+		sess.mu.Lock()
+		sess.diskRevision = revision
+		sess.mu.Unlock()
+		return
+	}
+	modified := strings.TrimSpace(modifiedRaw) == "1" || strings.TrimSpace(modifiedRaw) == "true"
+	if !modified {
+		// External edit while the editor buffer is clean: advance baseline and
+		// tell Neovim to check/reload the file.
+		if editor != nil && editor.State().Live() {
+			_, _ = editor.Write([]byte("\x1b:checktime\r"))
+		}
+		sess.mu.Lock()
+		sess.diskRevision = revision
+		sess.mu.Unlock()
+		return
+	}
+	s.createConflict(sess, notePath, snapshot, localText, revision, now, "")
+}
+
+func (s *Server) retryRemoteQuery(editor *agents.Terminal, socket, expression string) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		value, err := s.nvimRemote(socket, expression)
+		if err == nil {
+			return value, nil
+		}
+		lastErr = err
+		if editor != nil && !editor.State().Live() {
+			break
+		}
+		time.Sleep(35 * time.Millisecond)
+	}
+	return "", lastErr
+}
+
+func (s *Server) retryBufferQuery(editor *agents.Terminal, socket string) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		value, err := s.queryBuffer(socket)
+		if err == nil {
+			return value, nil
+		}
+		lastErr = err
+		if editor != nil && !editor.State().Live() {
+			break
+		}
+		time.Sleep(35 * time.Millisecond)
+	}
+	return "", lastErr
+}
+
+func (s *Server) queryBuffer(socket string) (string, error) {
+	expr := `join(getline(1, '$'), "\n")`
+	value, err := s.nvimRemote(socket, expr)
+	if err != nil {
+		return "", err
+	}
+	value = strings.TrimSuffix(value, "\r")
+	if !strings.HasSuffix(value, "\n") {
+		value += "\n"
+	}
+	return value, nil
+}
+
+func (s *Server) createConflict(sess *session, notePath string, snapshot safeio.Snapshot, localText, revision string, now time.Time, queryError string) {
+	dir := filepath.Join(s.root, "conflicts")
+	_ = os.MkdirAll(dir, 0o700)
+	base := shortHash(sess.Key) + "-" + now.Format("20060102-150405")
+	diskPath := filepath.Join(dir, base+"-disk.md")
+	localPath := filepath.Join(dir, base+"-local.md")
+	_ = os.WriteFile(diskPath, []byte(snapshot.Text), 0o600)
+	if localText == "" {
+		localText = snapshot.Text
+	}
+	_ = os.WriteFile(localPath, []byte(localText), 0o600)
+	sess.mu.Lock()
+	sess.conflict = &Conflict{
+		Path: notePath, DiskRevision: revision, DiskText: snapshot.Text, LocalText: localText,
+		DiskSnapshotPath: diskPath, LocalSnapshotPath: localPath, DetectedAt: now, QueryError: queryError,
+	}
+	sess.statusMessage = "Conflict: the note changed on disk while Neovim has unsaved edits. Both versions were preserved; choose keep editor (1), keep disk (2), or keep both (3)."
+	sess.activityDetail = "conflict waiting for resolution"
+	sess.UpdatedAt = now
+	sess.mu.Unlock()
+}
+
+func (s *Server) nvimSocketPath(key string, generation int) string {
+	dir := os.TempDir()
+	return filepath.Join(dir, "crow-nvim-"+shortHash(fmt.Sprintf("%s\x00%s\x00%d", s.root, key, generation))+".sock")
+}
+
+func (sess *session) interruptedSession() bool {
+	return sess.Interrupted
+}
+
+func fileRevision(path string) (string, error) {
+	snapshot, err := safeio.Read(path)
+	if err != nil {
+		return "", err
+	}
+	return snapshot.Revision.String(), nil
+}
+
+func normalizeEndings(value string) string {
+	value = strings.ReplaceAll(value, "\r\n", "\n")
+	return strings.ReplaceAll(value, "\r", "\n")
+}
+
+func removeQuiet(path string) {
+	if path != "" {
+		_ = os.Remove(path)
+	}
+}
+
+func randomID() string {
+	data := make([]byte, 16)
+	if file, err := os.Open("/dev/urandom"); err == nil {
+		_, _ = file.Read(data)
+		_ = file.Close()
+	}
+	sum := sha256.Sum256(append(data, []byte(fmt.Sprintf("%d", time.Now().UnixNano()))...))
+	return hex.EncodeToString(sum[:12])
+}
+
+// capturingStarter wraps a starter's process so host read loops can observe raw
+// output for activity signals and transcript history without changing the
+// terminal emulator contract.
+type capturingStarter struct {
+	inner   agents.Starter
+	onChunk func([]byte)
+}
+
+func (c *capturingStarter) Start(launch agents.Launch) (agents.Process, error) {
+	process, err := c.inner.Start(launch)
+	if err != nil {
+		return nil, err
+	}
+	return &observingProcess{Process: process, onChunk: c.onChunk}, nil
+}
+
+type observingProcess struct {
+	agents.Process
+	onChunk func([]byte)
+}
+
+func (p *observingProcess) Read(buffer []byte) (int, error) {
+	count, err := p.Process.Read(buffer)
+	if count > 0 && p.onChunk != nil {
+		chunk := make([]byte, count)
+		copy(chunk, buffer[:count])
+		p.onChunk(chunk)
+	}
+	return count, err
+}
+
+// display-safe trim helper used by clients of Host.
+func SanitizeLines(lines []string) []string {
+	result := make([]string, len(lines))
+	for index, line := range lines {
+		result[index] = display.SanitizeLine(line)
+	}
+	return result
+}
