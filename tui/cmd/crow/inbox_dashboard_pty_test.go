@@ -68,27 +68,32 @@ done
 	h.send("\x02")
 	h.expect("Crow · Board · Roadmap", 5*time.Second)
 	h.send("\x1b")
-	h.expect("waiting for input · Draft plan", 5*time.Second)
+	h.expect("▶ Draft plan", 5*time.Second)
+	h.expect("◆ waiting for input", 5*time.Second)
 	h.send("\r")
 	h.expect("Crow · Session", 5*time.Second)
 	h.expect("ctrl+b Inbox", 5*time.Second)
 	h.send("work\r")
 	h.expect("working", 5*time.Second)
 	h.send("\x02")
-	h.expect("working · Draft plan", 5*time.Second)
+	h.expect("Draft plan", 5*time.Second)
+	h.expect("● working", 5*time.Second)
 	h.quitUI()
 
 	h = startCrowPTY(t, binary, workspacePath, sessionRoot, env)
-	h.expect("working · Draft plan", 10*time.Second)
+	h.expect("Draft plan", 10*time.Second)
+	h.expect("● working", 5*time.Second)
 	h.resize(32, 14)
 	h.expect("Recent boards", 5*time.Second)
 	h.send("g")
-	h.expect("▶ working · Draft plan", 5*time.Second)
+	h.expect("▶ Draft plan", 5*time.Second)
+	h.expect("● working", 5*time.Second)
 	if err := os.WriteFile(finish, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h.expect("▶ completed · Draft plan", 5*time.Second)
 	h.expect("Needs attention", 5*time.Second)
+	h.expect("▶ Draft plan", 5*time.Second)
+	h.expect("✓ completed", 5*time.Second)
 	h.send("\r")
 	h.expect("Crow · Session", 5*time.Second)
 	h.resize(120, 30)
@@ -177,7 +182,8 @@ done
 	second.expect("DASHBOARD_READY", 10*time.Second)
 	second.send("work\r")
 	second.expect("working", 5*time.Second)
-	first.expect("working · Draft plan", 8*time.Second)
+	first.expect("Draft plan", 8*time.Second)
+	first.expect("● working", 5*time.Second)
 	log, err := os.ReadFile(launches)
 	if err != nil || strings.Count(string(log), "launched") != 1 {
 		t.Fatalf("expected one agent launch from the second client; launches = %q, error = %v", log, err)
@@ -189,7 +195,7 @@ done
 	}
 	first.expect("No active agents", 8*time.Second)
 	first.expect("Session host unavailable:", 5*time.Second)
-	if strings.Contains(first.screen(), "working · Draft plan") {
+	if strings.Contains(first.screen(), "Draft plan") || strings.Contains(first.screen(), "● working") {
 		t.Fatalf("host loss left a stale working row:\n%s", first.screen())
 	}
 	_ = second.terminal.Close()
@@ -207,7 +213,8 @@ done
 	third.expect("DASHBOARD_READY", 10*time.Second)
 	third.send("work\r")
 	third.expect("working", 5*time.Second)
-	first.expect("working · Recovery plan", 8*time.Second)
+	first.expect("Recovery plan", 8*time.Second)
+	first.expect("● working", 5*time.Second)
 	if strings.Contains(first.screen(), "Session host unavailable:") {
 		t.Fatalf("reattached dashboard retained the previous connection error:\n%s", first.screen())
 	}

@@ -24,7 +24,7 @@ From the Crow Terminal Inbox, see which cards have agents running, find sessions
 
 ## Design and decisions
 
-Keep the responsive capture card wall. Use compact rows for activity and boards so more of the dashboard fits on screen. Completion recency is based on the agent activity timestamp.
+Completion recency is based on the agent activity timestamp. The [card boards amendment](2026-12-18-inbox-dashboard-card-boards.md) replaces the original compact rows with separate responsive card grids.
 
 ## Test plan
 

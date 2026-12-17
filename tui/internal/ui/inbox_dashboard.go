@@ -2,11 +2,13 @@ package ui
 
 import (
 	"cmp"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/mattn/go-runewidth"
 
 	"crow/tui/internal/display"
 	"crow/tui/internal/sessions"
@@ -117,14 +119,13 @@ func (m *Model) openInboxSession(key string) tea.Cmd {
 	return m.sessionPollCmd()
 }
 
-// Each visual row is either a row of capture tiles, one dashboard entry, or
-// an empty section. The first row carries the section heading when present.
+// Each visual row is either a row of section cards or an empty section. The
+// first row of a section carries its heading when present.
 type inboxBlock struct {
 	start, end int
 	height     int
 	heading    string
 	empty      string
-	tiles      bool
 }
 
 func (m *Model) inboxLayout() ([]inboxRow, []inboxBlock) {
@@ -139,13 +140,10 @@ func (m *Model) inboxLayout() ([]inboxRow, []inboxBlock) {
 			layout = append(layout, inboxBlock{height: 1, empty: label})
 			continue
 		}
-		columns, height := 1, 1
-		if i == 0 {
-			columns, height = m.inboxWallColumns(), inboxTileHeight
-		}
+		columns := m.inboxWallColumns()
 		for start := 0; start < len(section.rows); start += columns {
 			end := min(start+columns, len(section.rows))
-			block := inboxBlock{start: len(rows), end: len(rows) + end - start, height: height, tiles: i == 0}
+			block := inboxBlock{start: len(rows), end: len(rows) + end - start, height: inboxTileHeight}
 			if start == 0 && section.title != "" {
 				block.heading = section.title
 				block.height++
@@ -194,41 +192,116 @@ func (m *Model) renderInboxBlock(block inboxBlock, rows []inboxRow, width int) [
 	if block.heading != "" {
 		lines = append(lines, m.band(prismLane, " "+block.heading, width))
 	}
-	if block.tiles {
-		columns := m.inboxWallColumns()
-		tileWidth := inboxTileWidth(width, columns)
-		var cells [][]string
-		for i, row := range rows {
-			cells = append(cells, m.inboxCardTile(row, block.start+i == m.inboxCursor, tileWidth))
-		}
-		return append(lines, strings.Split(joinInboxCardRow(cells, tileWidth, columns), "\n")...)
+	columns := m.inboxWallColumns()
+	tileWidth := inboxTileWidth(width, columns)
+	var cells [][]string
+	for i, row := range rows {
+		cells = append(cells, m.inboxCardTile(row, block.start+i == m.inboxCursor, tileWidth))
 	}
-	return append(lines, m.renderInboxDashboardRow(rows[0], block.start == m.inboxCursor, width))
+	return append(lines, strings.Split(joinInboxCardRow(cells, tileWidth, columns), "\n")...)
 }
 
-func (m *Model) renderInboxDashboardRow(row inboxRow, selected bool, width int) string {
-	var label string
-	if row.session != nil {
-		view := row.session
-		title := view.Title
-		if strings.TrimSpace(title) == "" {
-			title = titleFor(view.NotePath)
-		}
-		status := sessionActivityLabel(*view)
-		if view.Conflict != nil {
-			status = "edit conflict"
-		}
-		label = status + " · " + title
-	} else {
-		title := row.board.Title
-		if strings.TrimSpace(title) == "" {
-			title = titleFor(row.board.Path)
-		}
-		label = title + " · " + row.board.Path
-	}
-	label = display.SanitizeLine(label)
+func inboxCardMarker(selected bool) string {
 	if selected {
-		return m.band(prismSelectedCard, "▶ "+label, width)
+		return "▶ "
 	}
-	return truncatePlain("  "+label, width)
+	return "  "
+}
+
+func inboxCardContentWidth(width int) int {
+	return max(1, width-1)
+}
+
+func (m *Model) inboxSessionCardTile(view *sessions.SessionView, selected bool, width int) []string {
+	contentWidth := inboxCardContentWidth(width)
+	title := view.Title
+	if strings.TrimSpace(title) == "" {
+		title = titleFor(view.NotePath)
+	}
+	status := sessionActivityLabel(*view)
+	if view.Conflict != nil {
+		status = "edit conflict"
+	}
+	var meta []string
+	if view.Provider != "" {
+		meta = append(meta, display.SanitizeLine(view.Provider))
+	}
+	if view.Project != "" {
+		meta = append(meta, display.SanitizeLine(view.Project))
+	}
+	lines := []string{
+		truncatePlain(inboxCardMarker(selected)+display.SanitizeLine(title), contentWidth),
+		truncatePlain("   "+inboxSessionGlyph(view)+" "+display.SanitizeLine(status), contentWidth),
+		truncatePlain("   "+strings.Join(meta, " · "), contentWidth),
+		"",
+	}
+	return m.cardSurface(lines, selected, width)
+}
+
+func inboxSessionGlyph(view *sessions.SessionView) string {
+	if view.Conflict != nil {
+		return "!"
+	}
+	if view.Interrupted {
+		return "!"
+	}
+	switch view.Activity {
+	case sessions.ActivityWorking:
+		return "●"
+	case sessions.ActivityWaiting:
+		return "◆"
+	case sessions.ActivityCompleted:
+		return "✓"
+	case sessions.ActivityError:
+		return "!"
+	default:
+		if view.AgentLive {
+			return "○"
+		}
+		return "·"
+	}
+}
+
+func (m *Model) inboxBoardCardTile(boardPath, boardTitle string, selected bool, width int) []string {
+	contentWidth := inboxCardContentWidth(width)
+	title := boardTitle
+	if strings.TrimSpace(title) == "" {
+		title = titleFor(boardPath)
+	}
+	location := truncateInboxPathSuffix(display.SanitizeLine(filepath.Dir(boardPath)), max(1, contentWidth-3))
+	lines := []string{
+		truncatePlain(inboxCardMarker(selected)+display.SanitizeLine(title), contentWidth),
+		truncatePlain("   "+location, contentWidth),
+		"",
+		"",
+	}
+	return m.cardSurface(lines, selected, width)
+}
+
+func truncateInboxPathSuffix(value string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if runewidth.StringWidth(value) <= width {
+		return value
+	}
+	if width == 1 {
+		return "…"
+	}
+	budget := width - runewidth.StringWidth("…")
+	runes := []rune(value)
+	start := len(runes)
+	used := 0
+	for index := len(runes) - 1; index >= 0; index-- {
+		runeWidth := runewidth.RuneWidth(runes[index])
+		if runeWidth < 0 {
+			runeWidth = 0
+		}
+		if used+runeWidth > budget {
+			break
+		}
+		used += runeWidth
+		start = index
+	}
+	return "…" + string(runes[start:])
 }
