@@ -896,7 +896,7 @@ func (m *Model) dispatchPalette(id string) tea.Cmd {
 		case "cmd:new-markdown":
 			m.beginNewMarkdownCard()
 		case "cmd:inbox":
-			m.openInbox()
+			return m.openInbox()
 		case "cmd:linkage":
 			m.openLinkage()
 		case "cmd:link-import":

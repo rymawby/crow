@@ -311,6 +311,26 @@ func TestFocusInputResizeAndIndependentResetsRetainHistory(t *testing.T) {
 	}
 }
 
+func TestAgentActivityRecordsCompletionFromCoalescedReports(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	server := NewServer(Options{Root: t.TempDir(), Now: func() time.Time { return now }})
+	sess := &session{activity: ActivityNeutral}
+	server.observeAgentChunkLocked(sess, []byte("plain state=working\r\n\x1b]7501;state=wor"))
+	if sess.activity != ActivityNeutral {
+		t.Fatalf("plain text or incomplete report set activity to %q", sess.activity)
+	}
+	server.observeAgentChunkLocked(sess, []byte("king\x07\x1b]7501;state=idle\x07"))
+	if sess.activity != ActivityCompleted || !sess.activityAt.Equal(now) {
+		t.Fatalf("coalesced reports gave %q at %s", sess.activity, sess.activityAt)
+	}
+	completed := now
+	now = now.Add(time.Hour)
+	server.observeAgentChunkLocked(sess, []byte("\x1b]7501;state=idle\x07"))
+	if sess.activity != ActivityCompleted || !sess.activityAt.Equal(completed) {
+		t.Fatalf("repeated idle changed completion to %q at %s", sess.activity, sess.activityAt)
+	}
+}
+
 func TestActivityUsesReliableOSCSignalsAndIsPerCard(t *testing.T) {
 	server, starter, note, dir := testHost(t)
 	key := NoteKey(note)

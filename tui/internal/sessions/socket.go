@@ -236,6 +236,21 @@ func QueryNoteEditorState(root, notePath string) (NoteEditorState, error) {
 	return *resp.Editor, nil
 }
 
+// AttachExisting returns a client for an already-running session host at
+// root without starting one. Passive UI discovery uses this so polling never
+// launches a host, provider, or editor.
+func AttachExisting(root string) (*Client, bool) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, false
+	}
+	socket := HostSocketPath(root)
+	if !tryExisting(socket) {
+		return nil, false
+	}
+	return &Client{root: root, socket: socket}, true
+}
+
 func tryExisting(socket string) bool {
 	conn, err := net.DialTimeout("unix", socket, 150*time.Millisecond)
 	if err != nil {

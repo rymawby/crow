@@ -405,6 +405,7 @@ type Model struct {
 	sessionSnapshotVersion int
 	sessionKey             string
 	sessionTicking         bool
+	sessionTickPending     bool
 	sessionHistoryOpen     bool
 	sessionLastResize      string
 	sessionMousePane       string
@@ -597,7 +598,7 @@ func New(opts Options) (*Model, error) {
 		m.setMessage(fmt.Sprintf("Recovered %d unsaved agent draft(s). Open the palette (Ctrl+P) and choose Recover agent draft; no provider was started.", pending), false)
 	}
 	if m.screen == ScreenInbox && m.message == "" {
-		m.setMessage("Inbox · active and filed captures. Enter opens, b jumps to boards, Space leader, m actions, tab switches.", false)
+		m.setMessage(inboxHint, false)
 	}
 	return m, nil
 }
@@ -688,7 +689,7 @@ func (m *Model) applyInitialPaths(paths []string) (changed, explicitBoard bool) 
 
 func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.observationTickCmd(), m.t3StatusTickCmd()}
-	if cmd := m.initialSessionPollCmd(); cmd != nil {
+	if cmd := m.startupSessionPollCmd(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
 	return tea.Batch(cmds...)
@@ -752,6 +753,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.observationScanCmd(); cmd != nil {
 			commands = append(commands, cmd)
 		}
+		// Escape from a board can land on the Active Inbox without any session
+		// tick scheduled. Use the slower observation tick as a fallback kick
+		// so discovery never depends on the entry route.
+		if m.screen == ScreenInbox && m.inboxTab == 0 && !m.sessionTickPending && !m.sessionTicking {
+			if cmd := m.sessionPollCmd(); cmd != nil {
+				commands = append(commands, cmd)
+			}
+		}
 		if cmd := m.observationTickCmd(); cmd != nil {
 			commands = append(commands, cmd)
 		}
@@ -790,6 +799,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case sessionPollMsg:
 		return m, m.finishSessionPoll(msg)
 	case sessionTickMsg:
+		m.sessionTickPending = false
+		if !m.sessionPollNeeded() {
+			return m, nil
+		}
 		return m, m.sessionPollCmd()
 	}
 	return m, nil
@@ -969,8 +982,7 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.beginNewCard()
 		return nil
 	case "i":
-		m.openInbox()
-		return nil
+		return m.openInbox()
 	case "m":
 		m.openActions()
 		return nil

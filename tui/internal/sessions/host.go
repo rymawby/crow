@@ -52,6 +52,7 @@ type persistedSession struct {
 	Focus          string         `json:"focus"`
 	State          string         `json:"state"` // running, interrupted, stopped
 	Activity       Activity       `json:"activity"`
+	ActivityAt     time.Time      `json:"activityAt,omitempty"`
 	ActivityDetail string         `json:"activityDetail,omitempty"`
 	StatusMessage  string         `json:"statusMessage,omitempty"`
 	UpdatedAt      time.Time      `json:"updatedAt"`
@@ -93,6 +94,7 @@ type session struct {
 	agentExit  *int32
 
 	activity       Activity
+	activityAt     time.Time
 	activityDetail string
 	sawWorking     bool
 	agentTail      []byte
@@ -221,7 +223,7 @@ func (s *Server) loadState() {
 			Project: stored.Project, Provider: agents.ProviderID(stored.Provider),
 			ConversationID: stored.ConversationID, History: append([]Conversation(nil), stored.History...),
 			Mode: normalizeMode(stored.Mode), Focus: normalizePane(stored.Focus),
-			State: stored.State, activity: stored.Activity, activityDetail: stored.ActivityDetail,
+			State: stored.State, activity: stored.Activity, activityAt: stored.ActivityAt, activityDetail: stored.ActivityDetail,
 			statusMessage: stored.StatusMessage, UpdatedAt: stored.UpdatedAt,
 			conflict: stored.Conflict, editorExit: stored.EditorExitCode, agentExit: stored.AgentExitCode,
 			transcript: stored.Transcript, agentStartedAt: stored.AgentStartedAt,
@@ -251,7 +253,7 @@ func (s *Server) persistLocked() {
 			WorkingFolder: sess.WorkingFolder, Project: sess.Project, Provider: string(sess.Provider),
 			ConversationID: sess.ConversationID, History: append([]Conversation(nil), sess.History...),
 			Mode: sess.Mode, Focus: sess.Focus, State: sess.State,
-			Activity: sess.activity, ActivityDetail: sess.activityDetail,
+			Activity: sess.activity, ActivityAt: sess.activityAt, ActivityDetail: sess.activityDetail,
 			StatusMessage: sess.statusMessage, UpdatedAt: sess.UpdatedAt,
 			Conflict: sess.conflict, EditorExitCode: sess.editorExit, AgentExitCode: sess.agentExit,
 			Transcript: sess.transcript, AgentStartedAt: sess.agentStartedAt,
@@ -812,6 +814,7 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 	transcript := filepath.Join(s.root, "transcripts", shortHash(sess.Key)+fmt.Sprintf("-agent-%d-%d.log", generation, s.now().UnixNano()))
 	sess.transcript = transcript
 	sess.agentStartedAt = s.now()
+	sess.activityAt = sess.agentStartedAt
 	sess.agentExitSeen = false
 	sess.sawWorking = false
 	sess.activity = ActivityNeutral
@@ -865,6 +868,7 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 		sess.activityDetail = "agent could not start: " + err.Error()
 		sess.statusMessage = sess.activityDetail
 		sess.UpdatedAt = s.now()
+		sess.activityAt = sess.UpdatedAt
 		sess.mu.Unlock()
 		return fmt.Errorf("the agent could not start: %w", err)
 	}
@@ -876,30 +880,27 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 	return nil
 }
 
-var oscStatePattern = regexp.MustCompile(`state=(working|idle|blocked|clear|waiting|error)`)
+var oscStatePattern = regexp.MustCompile(`\x1b\]7501;state=(working|idle|blocked|clear|waiting|error)(?:[:;][^\x07\x1b\r\n]*)?(?:\x07|\x1b\\)`)
 
 func (s *Server) observeAgentChunkLocked(sess *session, chunk []byte) {
-	// Keep a small tail separately? OSC reports are short and usually in one
-	// read; replaying the tail avoids losing a split write.
+	// Replay the tail to capture reports split across reads, and process
+	// multiple reports in order so a coalesced working/idle pair still settles.
 	priorLength := len(sess.agentTail)
 	sess.agentTail = append(sess.agentTail, chunk...)
 	combined := sess.agentTail
 	indexes := oscStatePattern.FindAllSubmatchIndex(combined, -1)
-	latest := ""
 	for _, index := range indexes {
 		if index[1] > priorLength {
-			latest = string(combined[index[2]:index[3]])
+			s.applyAgentActivityLocked(sess, string(combined[index[2]:index[3]]))
 		}
 	}
 	if len(sess.agentTail) > 4096 {
 		sess.agentTail = append([]byte(nil), sess.agentTail[len(sess.agentTail)-4096:]...)
 	}
-	if latest == "" {
-		return
-	}
-	// Only react to the newest state signal delivered by this chunk.
-	last := latest
-	switch last {
+}
+
+func (s *Server) applyAgentActivityLocked(sess *session, state string) {
+	switch state {
 	case "working":
 		sess.sawWorking = true
 		sess.activity = ActivityWorking
@@ -909,9 +910,11 @@ func (s *Server) observeAgentChunkLocked(sess *session, chunk []byte) {
 			sess.activity = ActivityCompleted
 			sess.activityDetail = "completed"
 			sess.sawWorking = false
-		} else {
+		} else if sess.activity != ActivityCompleted {
 			sess.activity = ActivityWaiting
 			sess.activityDetail = "waiting for input"
+		} else {
+			return // A repeated idle report does not represent a new completion.
 		}
 	case "blocked", "waiting", "clear":
 		sess.activity = ActivityWaiting
@@ -923,6 +926,7 @@ func (s *Server) observeAgentChunkLocked(sess *session, chunk []byte) {
 		sess.sawWorking = false
 	}
 	sess.UpdatedAt = s.now()
+	sess.activityAt = sess.UpdatedAt
 }
 
 func (s *Server) resetAgent(sess *session) error {
@@ -1138,14 +1142,17 @@ func (s *Server) viewLocked(sess *session, now time.Time) SessionView {
 				if code != 0 {
 					sess.activity = ActivityError
 					sess.activityDetail = fmt.Sprintf("provider exited with code %d", code)
-				} else if sess.activity == ActivityNeutral || sess.activity == ActivityWorking {
+					sess.activityAt = sess.agent.ExitedAt()
+				} else if sess.activity != ActivityCompleted && sess.activity != ActivityError {
 					sess.activity = ActivityCompleted
 					sess.activityDetail = "provider exited cleanly"
+					sess.activityAt = sess.agent.ExitedAt()
 				}
 			} else if state.Kind == agents.ProcessFailed && sess.activity != ActivityError {
 				sess.agentExit = nil
 				sess.activity = ActivityError
 				sess.activityDetail = state.Reason
+				sess.activityAt = now
 			}
 			view.AgentLive = false
 		}
@@ -1167,6 +1174,7 @@ func (s *Server) viewLocked(sess *session, now time.Time) SessionView {
 	}
 	view.Conflict = cloneConflict(sess.conflict)
 	view.Activity = sess.activity
+	view.ActivityAt = sess.activityAt
 	view.ActivityDetail = sess.activityDetail
 	view.StatusMessage = sess.statusMessage
 	return view
