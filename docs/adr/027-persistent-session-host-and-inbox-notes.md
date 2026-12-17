@@ -48,3 +48,5 @@ move, and copies only add a board task pointing at the original note.
 - Link rewrite limited to configured vaults and supported wiki/Markdown link forms; inaccessible
   roots stop instead of being skipped. Cross-file writes are recoverable through the Inbox pending
   journal rather than claimed atomic.
+- Rendering fidelity, hardware cursor shape/visibility, pane-accurate resize/mouse forwarding and
+  bracketed paste for session panes are extended by [ADR 028](028-terminal-session-rendering-fidelity.md).

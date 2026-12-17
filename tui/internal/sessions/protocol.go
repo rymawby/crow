@@ -36,10 +36,21 @@ const (
 )
 
 type Cursor struct {
-	Col    int  `json:"col"`
-	Row    int  `json:"row"`
-	Hidden bool `json:"hidden"`
-	OK     bool `json:"ok"`
+	Col    int    `json:"col"`
+	Row    int    `json:"row"`
+	Hidden bool   `json:"hidden"`
+	OK     bool   `json:"ok"`
+	Shape  string `json:"shape,omitempty"`
+	Blink  bool   `json:"blink,omitempty"`
+}
+
+// MouseInput is a pane-local pointer event forwarded to the focused child.
+type MouseInput struct {
+	X      int      `json:"x"`
+	Y      int      `json:"y"`
+	Button string   `json:"button,omitempty"`
+	Action string   `json:"action"`
+	Mods   []string `json:"mods,omitempty"`
 }
 
 type Conversation struct {
@@ -81,8 +92,10 @@ type SessionView struct {
 	AgentLive      bool           `json:"agentLive"`
 	EditorLines    []string       `json:"editorLines,omitempty"`
 	EditorCursor   Cursor         `json:"editorCursor"`
+	EditorMouse    bool           `json:"editorMouse,omitempty"`
 	AgentLines     []string       `json:"agentLines,omitempty"`
 	AgentCursor    Cursor         `json:"agentCursor"`
+	AgentMouse     bool           `json:"agentMouse,omitempty"`
 	Activity       Activity       `json:"activity"`
 	ActivityDetail string         `json:"activityDetail,omitempty"`
 	StatusMessage  string         `json:"statusMessage,omitempty"`
@@ -115,6 +128,7 @@ type Request struct {
 	AgentRows     int               `json:"agentRows,omitempty"`
 	HistoryID     string            `json:"historyID,omitempty"`
 	Resolution    string            `json:"resolution,omitempty"`
+	Mouse         *MouseInput       `json:"mouse,omitempty"`
 }
 
 type Response struct {

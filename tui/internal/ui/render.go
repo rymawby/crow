@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
 	"crow/tui/internal/agents"
@@ -25,13 +26,19 @@ var (
 	prismCursor       = lipgloss.NewStyle().Background(lipgloss.Color("#A9DED3")).Foreground(lipgloss.Color("#172D43"))
 )
 
-// fitBlock wraps a possibly ANSI-styled string to an exact cell width so a
-// cursor overlay never disturbs column alignment across a split pane.
+// fitBlock fits a possibly ANSI-styled single line to an exact cell width
+// without breaking escape sequences, preserving styles across split panes.
 func fitBlock(value string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	return lipgloss.NewStyle().Width(width).MaxWidth(width).Render(value)
+	if ansi.StringWidth(value) > width {
+		value = ansi.Truncate(value, width, "")
+	}
+	if current := ansi.StringWidth(value); current < width {
+		value += strings.Repeat(" ", width-current)
+	}
+	return value
 }
 
 // overlayCursorCell replaces the cell at col with a visible cursor glyph. The
@@ -56,6 +63,14 @@ func (m *Model) View() tea.View {
 	view := tea.NewView(content)
 	view.AltScreen = true
 	view.WindowTitle = "Crow"
+	if m.mode == ModeSession {
+		if current, ok := m.currentSessionView(); ok {
+			view.Cursor = m.sessionCursor(current)
+			if m.sessionUsesMouse(current) {
+				view.MouseMode = tea.MouseModeCellMotion
+			}
+		}
+	}
 	return view
 }
 
@@ -211,7 +226,15 @@ func (m *Model) frame(title, status, body, footer string) string {
 		if index < len(bodyLines) {
 			line = bodyLines[index]
 			// Board rows contain only sanitized text and trusted Lip Gloss styles.
-			if m.mode != ModeNormal && m.mode != ModeFilter && m.mode != ModeLeader {
+			if m.mode == ModeSession {
+				// Session pane lines come from the host emulator and are
+				// allowlist-sanitized before styling; preserve SGR/OSC8 styles.
+				if strings.ContainsRune(line, '\x1b') {
+					line = ansi.Truncate(line, width, "")
+				} else {
+					line = truncatePlain(display.SanitizeLine(line), width)
+				}
+			} else if m.mode != ModeNormal && m.mode != ModeFilter && m.mode != ModeLeader {
 				line = truncatePlain(display.SanitizeLine(line), width)
 				if strings.HasPrefix(line, "▶ ") {
 					line = m.band(prismSelectedCard, line, width)

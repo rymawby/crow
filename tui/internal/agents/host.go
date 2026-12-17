@@ -12,8 +12,11 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 	"github.com/creack/pty"
 )
@@ -176,20 +179,61 @@ type TerminalOptions struct {
 	ReadyImmediately bool
 }
 
+// CursorState is the emulator cursor position and requested appearance. Shape
+// is "block", "underline" or "bar"; Blink reflects the child's DECSCUSR
+// setting.
+type CursorState struct {
+	Col    int
+	Row    int
+	Hidden bool
+	OK     bool
+	Shape  string
+	Blink  bool
+}
+
 // Terminal owns exactly one PTY process and its terminal state. Closing the UI
 // panel detaches; only Stop terminates the process.
 type Terminal struct {
-	mu        sync.Mutex
-	starter   Starter
-	process   Process
-	lifecycle Lifecycle
-	emulator  *vt.SafeEmulator
-	width     int
-	height    int
-	startedAt time.Time
-	now       func() time.Time
-	timeout   time.Duration
-	readyNow  bool
+	mu         sync.Mutex
+	starter    Starter
+	process    Process
+	lifecycle  Lifecycle
+	emulator   *vt.SafeEmulator
+	width      int
+	height     int
+	startedAt  time.Time
+	now        func() time.Time
+	timeout    time.Duration
+	readyNow   bool
+	mouseModes atomic.Uint32
+}
+
+const (
+	mouseBitX10 uint32 = 1 << iota
+	mouseBitNormal
+	mouseBitHighlight
+	mouseBitButton
+	mouseBitAny
+)
+
+func mouseModeBit(mode ansi.Mode) uint32 {
+	if mode == nil {
+		return 0
+	}
+	switch mode.Mode() {
+	case ansi.ModeMouseX10.Mode():
+		return mouseBitX10
+	case ansi.ModeMouseNormal.Mode():
+		return mouseBitNormal
+	case ansi.ModeMouseHighlight.Mode():
+		return mouseBitHighlight
+	case ansi.ModeMouseButtonEvent.Mode():
+		return mouseBitButton
+	case ansi.ModeMouseAnyEvent.Mode():
+		return mouseBitAny
+	default:
+		return 0
+	}
 }
 
 func NewTerminal(options TerminalOptions) *Terminal {
@@ -248,6 +292,19 @@ func (t *Terminal) Start(launch Launch) error {
 	}
 	t.process = process
 	emulator := vt.NewSafeEmulator(t.width, t.height)
+	emulator.SetCallbacks(vt.Callbacks{
+		EnableMode: func(mode ansi.Mode) {
+			if bit := mouseModeBit(mode); bit != 0 {
+				t.mouseModes.Or(bit)
+			}
+		},
+		DisableMode: func(mode ansi.Mode) {
+			if bit := mouseModeBit(mode); bit != 0 {
+				t.mouseModes.And(^bit)
+			}
+		},
+	})
+	t.mouseModes.Store(0)
 	t.emulator = emulator
 	if t.readyNow {
 		t.lifecycle.MarkReady(generation)
@@ -276,6 +333,62 @@ func normalizeSize(columns, rows, fallbackColumns, fallbackRows int) (int, int) 
 	return columns, rows
 }
 
+// backgroundEraseRewriter rewrites CSI 2 J (erase display) into save-cursor,
+// home, CSI 0 J, restore-cursor. The underlying emulator clears ED 2 with
+// default empty cells, discarding the active SGR background, while Neovim sets
+// the Normal background, sends ED 2 and relies on background-color erase for
+// the full screen. CSI 0 J from the home position fills with the current pen
+// background and keeps the cursor position. It handles sequences split across
+// PTY reads.
+type backgroundEraseRewriter struct {
+	pending []byte
+}
+
+var (
+	eraseDisplaySequences   = [][]byte{[]byte("\x1b[2J"), []byte("\x1b[02J")}
+	eraseDisplayReplacement = []byte("\x1b7\x1b[1;1H\x1b[0J\x1b8")
+)
+
+func (r *backgroundEraseRewriter) Feed(chunk []byte) []byte {
+	if len(r.pending) == 0 {
+		if !bytes.Contains(chunk, []byte("\x1b[")) {
+			return chunk
+		}
+	}
+	data := append(r.pending, chunk...)
+	r.pending = nil
+	out := make([]byte, 0, len(data))
+	for i := 0; i < len(data); {
+		if data[i] == 0x1b {
+			held := false
+			matched := false
+			for _, sequence := range eraseDisplaySequences {
+				if i+len(sequence) <= len(data) {
+					if bytes.Equal(data[i:i+len(sequence)], sequence) {
+						out = append(out, eraseDisplayReplacement...)
+						i += len(sequence)
+						matched = true
+						break
+					}
+				} else if bytes.HasPrefix(sequence, data[i:]) {
+					r.pending = append([]byte(nil), data[i:]...)
+					held = true
+					break
+				}
+			}
+			if matched {
+				continue
+			}
+			if held {
+				return out
+			}
+		}
+		out = append(out, data[i])
+		i++
+	}
+	return out
+}
+
 // readLoop feeds process output into the emulator for this generation. Closing
 // the emulator on exit unblocks responseLoop, which is parked on the emulator's
 // input pipe.
@@ -283,11 +396,14 @@ func (t *Terminal) readLoop(generation int, process Process, emulator *vt.SafeEm
 	defer emulator.Close()
 	buffer := make([]byte, 32*1024)
 	matcher := newSequenceMatcher(append([][]byte{readinessSequence}, runFinishedSequences...)...)
+	var backgroundErase backgroundEraseRewriter
 	for {
 		count, err := process.Read(buffer)
 		if count > 0 {
 			chunk := buffer[:count]
-			_, _ = emulator.Write(chunk)
+			if transformed := backgroundErase.Feed(chunk); len(transformed) > 0 {
+				_, _ = emulator.Write(transformed)
+			}
 			for _, sequence := range matcher.Scan(chunk) {
 				if bytes.Equal(sequence, readinessSequence) {
 					t.mu.Lock()
@@ -367,24 +483,89 @@ func (t *Terminal) Render() string {
 	if emulator == nil {
 		return ""
 	}
-	return emulator.Render()
+	// Draw through a screen buffer instead of rendering the raw cell buffer so
+	// an explicit OSC 10/11 terminal default foreground/background (for example
+	// Neovim's Normal background) is applied to cells without their own SGR
+	// colours, while cells without an explicit emulator default keep the outer
+	// terminal's default.
+	width, height := emulator.Width(), emulator.Height()
+	if width <= 0 || height <= 0 {
+		return emulator.Render()
+	}
+	screen := uv.NewScreenBuffer(width, height)
+	emulator.Draw(screen, screen.Bounds())
+	return screen.Render()
 }
 
-// Cursor reports the live emulator's cursor position and visibility so the host
-// can overlay a visible cursor on the rendered pane. ok is false when there is
-// no live process or emulator. Full-screen TUIs hide the cursor deliberately;
-// callers must respect Hidden and draw no phantom cursor.
-func (t *Terminal) Cursor() (column, row int, hidden, ok bool) {
+// CursorState reports the live emulator's cursor position, visibility, shape
+// and blink setting. OK is false when there is no live process or emulator.
+// Full-screen TUIs hide the cursor deliberately; callers must respect Hidden
+// and draw no phantom cursor.
+func (t *Terminal) CursorState() CursorState {
 	t.mu.Lock()
 	emulator := t.emulator
 	process := t.process
 	live := t.lifecycle.State().Live()
 	t.mu.Unlock()
 	if emulator == nil || process == nil || !live {
-		return 0, 0, true, false
+		return CursorState{Hidden: true}
 	}
 	position := emulator.CursorPosition()
-	return position.X, position.Y, emulator.CursorHidden(), true
+	style, blink := emulator.CursorStyle()
+	shape := "block"
+	switch style {
+	case vt.CursorUnderline:
+		shape = "underline"
+	case vt.CursorBar:
+		shape = "bar"
+	}
+	return CursorState{
+		Col: position.X, Row: position.Y,
+		Hidden: emulator.CursorHidden(), OK: true,
+		Shape: shape, Blink: blink,
+	}
+}
+
+// Cursor reports the live emulator's cursor position and visibility.
+func (t *Terminal) Cursor() (column, row int, hidden, ok bool) {
+	state := t.CursorState()
+	if !state.OK {
+		return 0, 0, true, false
+	}
+	return state.Col, state.Row, state.Hidden, true
+}
+
+// MouseEnabled reports whether the child enabled any mouse-reporting mode.
+func (t *Terminal) MouseEnabled() bool {
+	return t.mouseModes.Load() != 0
+}
+
+// SendMouse encodes a mouse event according to the child's active mouse mode
+// and encoding, writing nothing when the child has not enabled mouse reporting.
+func (t *Terminal) SendMouse(event uv.MouseEvent) error {
+	t.mu.Lock()
+	emulator := t.emulator
+	live := t.lifecycle.State().Live()
+	t.mu.Unlock()
+	if emulator == nil || !live {
+		return errors.New("the terminal is not running")
+	}
+	emulator.SendMouse(event)
+	return nil
+}
+
+// SendPaste forwards text through the emulator's paste path, adding bracketed
+// paste markers exactly when the child enabled bracketed paste mode.
+func (t *Terminal) SendPaste(text string) error {
+	t.mu.Lock()
+	emulator := t.emulator
+	live := t.lifecycle.State().Live()
+	t.mu.Unlock()
+	if emulator == nil || !live {
+		return errors.New("the terminal is not running")
+	}
+	emulator.Paste(text)
+	return nil
 }
 
 // Write forwards raw terminal input. It never decides that a prompt was
@@ -463,6 +644,7 @@ func (t *Terminal) Stop() {
 	t.lifecycle.Stop()
 	process := t.process
 	t.process = nil
+	t.mouseModes.Store(0)
 	t.mu.Unlock()
 	if process != nil {
 		_ = process.Close()

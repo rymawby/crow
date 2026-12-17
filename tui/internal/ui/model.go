@@ -406,6 +406,8 @@ type Model struct {
 	sessionTicking       bool
 	sessionHistoryOpen   bool
 	sessionLastResize    string
+	sessionMousePane     string
+	sessionMouseKey      string
 	sessionWasEditorLive bool
 	sessionWasKey        string
 	sessionHistoryPos    int
@@ -703,6 +705,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd := m.handleKey(msg)
 		m.ensureVisible()
 		return m, cmd
+	case tea.MouseMsg:
+		if m.mode == ModeSession {
+			m.handleSessionMouse(msg)
+		}
+		return m, nil
 	case tea.PasteMsg:
 		if m.mode == ModeSession {
 			return m, m.handleSessionPaste(msg.Content)
