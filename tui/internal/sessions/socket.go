@@ -195,6 +195,47 @@ func Ensure(root, workspacePath string, opts Options) (*Client, error) {
 	return nil, errors.New("the session host did not start in time; see " + filepath.Join(root, "host.log"))
 }
 
+// QueryNoteEditorState asks an already-running session host whether the note
+// has a live Neovim editor with unsaved changes. It never starts a host; a
+// missing or stale socket means no detached editor exists for the note.
+func QueryNoteEditorState(root, notePath string) (NoteEditorState, error) {
+	root = strings.TrimSpace(root)
+	notePath = strings.TrimSpace(notePath)
+	if root == "" || notePath == "" {
+		return NoteEditorState{}, nil
+	}
+	socket := HostSocketPath(root)
+	if _, err := os.Stat(socket); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return NoteEditorState{}, nil
+		}
+		return NoteEditorState{}, err
+	}
+	conn, err := net.DialTimeout("unix", socket, time.Second)
+	if err != nil {
+		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist) {
+			return NoteEditorState{}, nil
+		}
+		return NoteEditorState{}, fmt.Errorf("the session host is unavailable: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(9 * time.Second))
+	if err := json.NewEncoder(conn).Encode(Request{Op: "editor-state", NotePath: notePath}); err != nil {
+		return NoteEditorState{}, err
+	}
+	var resp Response
+	if err := json.NewDecoder(bufio.NewReader(conn)).Decode(&resp); err != nil {
+		return NoteEditorState{}, err
+	}
+	if resp.Error != "" {
+		return NoteEditorState{}, errors.New(resp.Error)
+	}
+	if resp.Editor == nil {
+		return NoteEditorState{}, nil
+	}
+	return *resp.Editor, nil
+}
+
 func tryExisting(socket string) bool {
 	conn, err := net.DialTimeout("unix", socket, 150*time.Millisecond)
 	if err != nil {

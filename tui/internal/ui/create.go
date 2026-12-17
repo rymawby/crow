@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"crow/tui/internal/automation"
 	"crow/tui/internal/cardcreation"
 	"crow/tui/internal/display"
 	"crow/tui/internal/markdown"
@@ -179,6 +180,12 @@ func (m *Model) registerCreatedNoteAt(path string, workflow markdown.Workflow) (
 	}
 	m.refresh()
 	m.selectCardByPath(path)
+	workspaceEvent := automation.Event{
+		Kind: automation.EventAdded, CardKey: "workspace:" + file.ID,
+		ColumnID: "workflow:" + string(workflow), ColumnName: workflow.Label(),
+		Title: projection.Title, Tags: append([]string(nil), projection.Tags...),
+		FrontMatter: automation.FrontMatter(snapshot.Text), SourcePath: path,
+	}
 	hidden := true
 	for _, card := range m.cards {
 		if card.Membership.ID != file.ID {
@@ -195,6 +202,7 @@ func (m *Model) registerCreatedNoteAt(path string, workflow markdown.Workflow) (
 			}
 		}
 	}
+	m.dispatchAddedCardEvent(workspaceEvent)
 	return hidden, nil
 }
 
@@ -381,9 +389,11 @@ func (m *Model) submitBoardText(text string) error {
 		m.board.activeColumn = m.board.selection.Col
 		m.adjustBoardColumns()
 		m.reportCreated(false)
+		m.dispatchBoardCardAdded(m.board.path, columnID, result.ItemID)
 		return nil
 	}
 	m.reportCreated(true)
+	m.dispatchBoardCardAdded(m.board.path, columnID, result.ItemID)
 	return nil
 }
 
@@ -453,6 +463,7 @@ func (m *Model) submitBoardMarkdown(raw string) error {
 	}
 	m.authorizeCreatedNote(path, root)
 	m.reportCreated(result.Hidden)
+	m.dispatchBoardCardAdded(m.board.path, columnID, result.ItemID)
 	return nil
 }
 
@@ -576,6 +587,7 @@ func (m *Model) finishBoardMarkdownRetry() error {
 	}
 	m.authorizeCreatedNote(m.creation.notePath, filepath.Dir(m.creation.notePath))
 	m.reportCreated(result.Hidden)
+	m.dispatchBoardCardAdded(m.board.path, columnID, result.ItemID)
 	return nil
 }
 

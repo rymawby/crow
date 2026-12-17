@@ -15,6 +15,7 @@ import (
 	"crow/tui/internal/host"
 	"crow/tui/internal/ingress"
 	"crow/tui/internal/markdown"
+	"crow/tui/internal/safeio"
 	"crow/tui/internal/workspace"
 )
 
@@ -29,6 +30,7 @@ func (m *Model) automationHostWith(scripts automation.ScriptExecutor, launcher a
 	}
 	return host.Open(host.Options{
 		WorkspacePath:  m.workspacePath,
+		SessionRoot:    m.sessionRoot,
 		Getenv:         os.Getenv,
 		GOOS:           runtime.GOOS,
 		Now:            m.now,
@@ -204,6 +206,68 @@ func boardAutomationEvent(path string, column markdown.Column, item markdown.Ite
 		Kind: automation.EventAdded, CardKey: handoff.BoardKey(path, item.ID),
 		ColumnID:   "board:" + path + "#" + strconv.Itoa(column.ID),
 		ColumnName: column.Title, Title: item.Text,
+		SourcePath: path, CardText: boardItemAutomationText(item),
+	}
+}
+
+func boardItemAutomationText(item markdown.Item) string {
+	lines := make([]string, 0, 1+len(item.Details))
+	lines = append(lines, item.Text)
+	lines = append(lines, item.Details...)
+	return strings.Join(lines, "\n")
+}
+
+func boardItemTextAtPath(path string, itemID int) (string, bool) {
+	snapshot, err := safeio.Read(path)
+	if err != nil {
+		return "", false
+	}
+	for _, column := range markdown.ParseBoard(snapshot.Text).Columns {
+		for _, item := range column.Cards {
+			if item.ID == itemID {
+				return boardItemAutomationText(item), true
+			}
+		}
+	}
+	return "", false
+}
+
+// dispatchAddedCardEvent runs committed destination rules for a newly created
+// card. It is called only after the durable save succeeded.
+func (m *Model) dispatchAddedCardEvent(event automation.Event) {
+	if !m.ws.Automation.Acknowledgment.Enabled {
+		return
+	}
+	h, err := m.automationHost()
+	if err != nil {
+		m.setMessage("Saved; automation could not start: "+err.Error(), true)
+		return
+	}
+	outcome, err := h.DispatchCommitted(event, newID())
+	if err != nil {
+		m.setMessage("Saved; automation reported: "+err.Error(), true)
+		return
+	}
+	m.reloadWorkspaceFromDisk()
+	if outcome.Warning != "" {
+		m.setMessage("Saved; automation reported: "+outcome.Warning, true)
+	}
+}
+
+func (m *Model) dispatchBoardCardAdded(path string, columnID, itemID int) {
+	if m.board == nil || !samePathish(m.board.path, path) {
+		return
+	}
+	for _, column := range m.board.board.Columns {
+		if column.ID != columnID {
+			continue
+		}
+		for _, item := range column.Cards {
+			if item.ID == itemID {
+				m.dispatchAddedCardEvent(boardAutomationEvent(path, column, item))
+				return
+			}
+		}
 	}
 }
 
@@ -236,13 +300,29 @@ func (m *Model) dispatchMoveEvents(source, destination automation.Event) {
 	}
 }
 
-func (m *Model) dispatchBoardMove(source automation.Event, destination int) {
+func (m *Model) dispatchBoardMove(source automation.Event, destination int, previousDestinationColumnID int) {
 	columns := m.board.board.Columns
 	if destination < 0 || destination >= len(columns) || len(columns[destination].Cards) == 0 {
 		return
 	}
 	column := columns[destination]
-	m.dispatchMoveEvents(source, boardAutomationEvent(m.board.path, column, column.Cards[0]))
+	event := boardAutomationEvent(m.board.path, column, column.Cards[0])
+	if previousDestinationColumnID != column.ID {
+		event.PreviousColumnID = "board:" + m.board.path + "#" + strconv.Itoa(previousDestinationColumnID)
+	}
+	total := 0
+	occurrence := 0
+	for _, candidate := range columns {
+		if candidate.Title == column.Title {
+			total++
+			if candidate.ID <= column.ID {
+				occurrence++
+			}
+		}
+	}
+	event.ColumnOccurrence = occurrence
+	event.ColumnOccurrences = total
+	m.dispatchMoveEvents(source, event)
 }
 
 // automationContextActions returns Space menu rows for the selected card. The

@@ -110,6 +110,15 @@ type Snapshot struct {
 	Message  string        `json:"message,omitempty"`
 }
 
+// NoteEditorState reports whether a detached session owns a Neovim editor for
+// one note and whether any loaded buffer for that note has unsaved changes.
+type NoteEditorState struct {
+	Found    bool `json:"found"`
+	Live     bool `json:"live"`
+	Modified bool `json:"modified"`
+	Conflict bool `json:"conflict,omitempty"`
+}
+
 type Request struct {
 	Op            string            `json:"op"`
 	Key           string            `json:"key,omitempty"`
@@ -132,9 +141,10 @@ type Request struct {
 }
 
 type Response struct {
-	Snapshot Snapshot `json:"snapshot"`
-	Error    string   `json:"error,omitempty"`
-	Message  string   `json:"message,omitempty"`
+	Snapshot Snapshot         `json:"snapshot"`
+	Editor   *NoteEditorState `json:"editor,omitempty"`
+	Error    string           `json:"error,omitempty"`
+	Message  string           `json:"message,omitempty"`
 }
 
 func NoteKey(path string) string {

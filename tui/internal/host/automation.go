@@ -297,7 +297,8 @@ func (h *Host) DispatchCommitted(event automation.Event, sourceRevision string) 
 		return DispatchOutcome{EventID: eventID}, err
 	}
 	disk := h.readAutomation()
-	changes := h.pendingChanges(ws, disk)
+	changes := filterLocalColumnBindingChanges(event, h.pendingChanges(ws, disk), disk.rules)
+	recheck := h.dispatchRecheck(disk.rulesText)
 	result := automation.Dispatch(automation.DispatchRequest{
 		Event:            event,
 		Rules:            disk.rules,
@@ -305,10 +306,13 @@ func (h *Host) DispatchCommitted(event automation.Event, sourceRevision string) 
 		ActiveRuns:       ws.Automation.Runs,
 		ScriptExecutor:   h.scriptExecutor(),
 		T3Launcher:       h.t3Launcher(),
+		FrontMatter:      h.frontMatterSetter(),
 		WorkingDirectory: h.automationFolder(),
 		Now:              h.nowTime(),
-		Recheck:          h.dispatchRecheck(disk.rulesText),
-		ScriptRevision:   h.reviewScript(ws.Automation.Acknowledgment),
+		Recheck: func() []automation.PendingChange {
+			return filterLocalColumnBindingChanges(event, recheck(), disk.rules)
+		},
+		ScriptRevision: h.reviewScript(ws.Automation.Acknowledgment),
 	})
 	outcome := DispatchOutcome{Dispatched: true, EventID: eventID, Runs: result.Runs, Pending: result.PendingChanges}
 	if len(result.Runs) > 0 {
@@ -318,6 +322,37 @@ func (h *Host) DispatchCommitted(event automation.Event, sourceRevision string) 
 		}
 	}
 	return outcome, nil
+}
+
+// filterLocalColumnBindingChanges carries a reviewed board-column selector
+// across a committed local move when the destination heading line shifted and
+// EventMatchesColumn proves the heading name/fingerprint still identifies it.
+// External observation and all other bindings keep their normal pause review.
+func filterLocalColumnBindingChanges(event automation.Event, changes []automation.PendingChange, rules automation.RuleSet) []automation.PendingChange {
+	if event.PreviousColumnID == "" {
+		return changes
+	}
+	filtered := make([]automation.PendingChange, 0, len(changes))
+	for _, change := range changes {
+		if change.Kind != automation.ChangeBinding {
+			filtered = append(filtered, change)
+			continue
+		}
+		var remaining []string
+		for _, id := range change.AffectedRuleIDs {
+			rule, ok := rules.Rule(id)
+			if ok && rule.ColumnID == event.PreviousColumnID && automation.EventMatchesColumn(event, rule) {
+				continue
+			}
+			remaining = append(remaining, id)
+		}
+		if len(remaining) == 0 {
+			continue
+		}
+		change.AffectedRuleIDs = remaining
+		filtered = append(filtered, change)
+	}
+	return filtered
 }
 
 // Rerun dispatches one explicitly chosen rule again without claiming a new
@@ -348,6 +383,7 @@ func (h *Host) Rerun(event automation.Event, ruleID string) (DispatchOutcome, er
 		ActiveRuns:       ws.Automation.Runs,
 		ScriptExecutor:   h.scriptExecutor(),
 		T3Launcher:       h.t3Launcher(),
+		FrontMatter:      h.frontMatterSetter(),
 		WorkingDirectory: h.automationFolder(),
 		RuleIDs:          []string{ruleID},
 		Now:              h.nowTime(),
@@ -445,6 +481,10 @@ func FilingEvent(result filing.Result, workflow markdown.Workflow) automation.Ev
 		event.CardKey = "board:" + path + "#" + strconv.Itoa(itemID)
 		event.ColumnID = "board:" + path + "#" + strconv.Itoa(result.ColumnID)
 		event.ColumnName = result.ColumnTitle
+		event.SourcePath = path
+		if text, ok := boardItemTextAtPath(path, itemID); ok {
+			event.CardText = text
+		}
 		return event
 	}
 	name := string(workflow)
@@ -493,6 +533,23 @@ func (h *Host) FilingCommitted(committed filing.Committed) error {
 		}
 	}
 	return firstErr
+}
+
+func boardItemTextAtPath(path string, itemID int) (string, bool) {
+	snapshot, err := safeio.Read(path)
+	if err != nil {
+		return "", false
+	}
+	board := markdown.ParseBoard(snapshot.Text)
+	for _, column := range board.Columns {
+		for _, item := range column.Cards {
+			if item.ID == itemID {
+				lines := append([]string{item.Text}, item.Details...)
+				return strings.Join(lines, "\n"), true
+			}
+		}
+	}
+	return "", false
 }
 
 func frontMatterFor(path string) map[string]string {

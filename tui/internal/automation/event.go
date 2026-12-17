@@ -18,6 +18,20 @@ type Event struct {
 	LinkPlugin  string
 	LinkType    string
 	FrontMatter map[string]string
+	// SourcePath is the owning Markdown file for board card events. CardText is
+	// the task line together with its indented details. Both are data used by
+	// safe actions (such as the front matter update action); they never alter
+	// script invocation syntax.
+	SourcePath string
+	CardText   string
+	// PreviousColumnID is the destination board column selector from the
+	// revision before a committed local in-app move shifted its heading line.
+	// Occurrence fields describe the destination column in the current board
+	// so stale bindings are only carried across a trusted local move when the
+	// heading identity still matches.
+	PreviousColumnID  string
+	ColumnOccurrence  int
+	ColumnOccurrences int
 }
 
 // Value resolves one deterministic binding field.
@@ -47,6 +61,37 @@ func (e Event) Value(field string) (string, bool) {
 		value, ok := e.FrontMatter[field]
 		return value, ok && strings.TrimSpace(value) != ""
 	}
+}
+
+// EventMatchesColumn reports whether a rule selector resolves to this event's
+// column. The normal path compares exact stable identities. During a committed
+// local board move, the destination heading line can shift; the selector from
+// the reviewed pre-move revision is accepted only when the recorded heading
+// name and duplicate-heading fingerprint agree with the current column.
+func EventMatchesColumn(event Event, rule Rule) bool {
+	if rule.ColumnID == event.ColumnID {
+		return true
+	}
+	if event.PreviousColumnID == "" || rule.ColumnID != event.PreviousColumnID {
+		return false
+	}
+	configured := strings.TrimSpace(rule.ColumnName)
+	if configured != "" && configured != strings.TrimSpace(event.ColumnName) {
+		return false
+	}
+	if configured == "" && event.ColumnOccurrences == 0 {
+		return false
+	}
+	if event.ColumnOccurrences > 0 {
+		hasFingerprint := rule.ColumnOccurrence > 0 || rule.ColumnOccurrences > 0
+		if hasFingerprint {
+			return rule.ColumnOccurrence == event.ColumnOccurrence && rule.ColumnOccurrences == event.ColumnOccurrences
+		}
+		if event.ColumnOccurrences > 1 {
+			return false
+		}
+	}
+	return true
 }
 
 // Matches evaluates every declared condition with AND semantics.

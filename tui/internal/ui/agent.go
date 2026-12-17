@@ -818,7 +818,8 @@ func nvimSyncCommand(nvimPath, nonce string) string {
 	ackPath := nvimSyncAckPath(nvimPath, nonce)
 	expected := vimStringLiteral(nvimPath)
 	ack := vimStringLiteral(ackPath)
-	return "\x1b:let v:errmsg = '' | if resolve(expand('%:p')) !=# resolve(" + expected + ") | call writefile(['FAIL: the current buffer is not the Crow draft'], " + ack + ") | else | silent! write | call writefile([(empty(v:errmsg) ? 'OK' : 'FAIL: ' . v:errmsg)], " + ack + ") | endif\r"
+	temp := vimStringLiteral(ackPath + ".tmp")
+	return "\x1b:let v:errmsg = '' | if resolve(expand('%:p')) !=# resolve(" + expected + ") | call writefile(['FAIL: the current buffer is not the Crow draft'], " + temp + ") | else | silent! write | call writefile([(empty(v:errmsg) ? 'OK' : 'FAIL: ' . v:errmsg)], " + temp + ") | endif | call rename(" + temp + ", " + ack + ")\r"
 }
 
 func vimStringLiteral(value string) string {
@@ -861,24 +862,33 @@ func (m *Model) flushAgentNvim(runtime *agentRuntime) bool {
 		}
 		data, err := os.ReadFile(ackPath)
 		if err == nil {
-			_ = os.Remove(ackPath)
-			content := strings.TrimSpace(string(data))
-			if content == "OK" {
-				if err := m.pollAgentNvim(runtime); err != nil {
-					runtime.nvimNote = "Neovim acknowledged the write, but the Crow draft could not be updated: " + runtime.nvimNote
+			// The sidecar path can become visible before its bytes are fully
+			// written (for example during a direct write or truncate). Wait for
+			// one complete acknowledgement line rather than treating an empty
+			// or partial observation as a failed editor write.
+			raw := string(data)
+			if strings.HasSuffix(raw, "\n") {
+				content := strings.TrimSpace(raw)
+				if content == "OK" || content == "FAIL" || strings.HasPrefix(content, "FAIL:") {
+					_ = os.Remove(ackPath)
+					if content == "OK" {
+						if err := m.pollAgentNvim(runtime); err != nil {
+							runtime.nvimNote = "Neovim acknowledged the write, but the Crow draft could not be updated: " + runtime.nvimNote
+							return false
+						}
+						return true
+					}
+					detail := strings.TrimSpace(strings.TrimPrefix(content, "FAIL:"))
+					if detail != "" {
+						runtime.nvimNote = "Neovim could not write its buffer (" + detail + "). The draft was kept unsaved."
+					} else {
+						runtime.nvimNote = "Neovim could not write its buffer. The draft was kept unsaved."
+					}
 					return false
 				}
-				return true
 			}
-			detail := strings.TrimSpace(strings.TrimPrefix(content, "FAIL:"))
-			if detail != "" {
-				runtime.nvimNote = "Neovim could not write its buffer (" + detail + "). The draft was kept unsaved."
-			} else {
-				runtime.nvimNote = "Neovim could not write its buffer. The draft was kept unsaved."
-			}
-			return false
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			runtime.nvimNote = "The editor write acknowledgment could not be read: " + err.Error()
 			return false
 		}

@@ -46,7 +46,7 @@ func TestEmbeddedNvimSessionSwitchFlushesInARealPTY(t *testing.T) {
 	press(m, tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
 
 	if m.agent == nil || m.agent == runtime {
-		t.Fatal("session switch did not start a replacement session")
+		t.Fatalf("session switch did not start a replacement session: message=%q status=%q nvimNote=%q", m.message, runtime.status, runtime.nvimNote)
 	}
 	if runtime.nvim != nil && m.nvimLive(runtime) {
 		t.Fatal("session switch left the old Neovim running")
@@ -75,7 +75,7 @@ func TestEmbeddedNvimQuitFlushesInARealPTY(t *testing.T) {
 		press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	}
 	if !m.quit {
-		t.Fatalf("quit did not complete after flushing Neovim: message=%q note=%q", m.message, runtime.nvimNote)
+		t.Fatalf("quit did not complete after flushing Neovim: message=%q status=%q note=%q", m.message, runtime.status, runtime.nvimNote)
 	}
 	if runtime.nvim != nil && m.nvimLive(runtime) {
 		t.Fatal("quit left Neovim running")

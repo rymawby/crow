@@ -534,6 +534,7 @@ func (m *Model) moveBoard(dx, dy int) {
 		vertical = dy
 	}
 	source := boardAutomationEvent(m.board.path, columns[m.board.selection.Col], *item)
+	previousDestinationColumnID := columns[destination].ID
 	updated, err := markdown.MoveTask(m.board.snapshot.Text, item.ID, columns[destination].ID, vertical)
 	if err != nil {
 		m.setMessage("The card could not be moved: "+err.Error(), true)
@@ -551,7 +552,7 @@ func (m *Model) moveBoard(dx, dy int) {
 	m.adjustBoardColumns()
 	m.setMessage("Moved board card. Only the board file was rewritten.", false)
 	if dx != 0 {
-		m.dispatchBoardMove(source, destination)
+		m.dispatchBoardMove(source, destination, previousDestinationColumnID)
 	}
 }
 

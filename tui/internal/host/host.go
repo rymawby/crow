@@ -22,6 +22,7 @@ import (
 // T3CLI/T3Runner with Projects so no live process, service or agent is started.
 type Options struct {
 	WorkspacePath    string
+	SessionRoot      string
 	AutomationFolder string
 	T3ProjectsPath   string
 	T3CLIPath        string
@@ -38,6 +39,7 @@ type Options struct {
 
 type Host struct {
 	workspacePath   string
+	sessionRoot     string
 	folder          string
 	catalogPath     string
 	cliPath         string
@@ -114,8 +116,13 @@ func Open(options Options) (*Host, error) {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
+	sessionRoot, err := resolveSessionRoot(options, options.WorkspacePath)
+	if err != nil {
+		return nil, err
+	}
 	h := &Host{
 		workspacePath:   options.WorkspacePath,
+		sessionRoot:     sessionRoot,
 		folder:          resolveFolder(options, ws),
 		catalogPath:     resolveCatalogPath(options, ws),
 		projects:        options.Projects,
@@ -130,6 +137,17 @@ func Open(options Options) (*Host, error) {
 	}
 	h.cliPath = resolveCLIPath(options, ws, h.executableCheck)
 	return h, nil
+}
+
+func resolveSessionRoot(options Options, workspacePath string) (string, error) {
+	candidate := strings.TrimSpace(options.SessionRoot)
+	if candidate == "" && options.Getenv != nil {
+		candidate = strings.TrimSpace(options.Getenv("CROW_SESSION_ROOT"))
+	}
+	if candidate == "" {
+		candidate = filepath.Join(filepath.Dir(workspacePath), "sessions")
+	}
+	return filepath.Abs(candidate)
 }
 
 func (h *Host) nowTime() time.Time {

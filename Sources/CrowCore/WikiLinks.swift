@@ -1,10 +1,17 @@
 import Foundation
 
-public struct WikiReference: Equatable {
+public struct WikiReference: Equatable, Sendable {
     public let target: String
     public let fragment: String?
     public let label: String
     public let embedded: Bool
+
+    public init(target: String, fragment: String?, label: String, embedded: Bool) {
+        self.target = target
+        self.fragment = fragment
+        self.label = label
+        self.embedded = embedded
+    }
 
     public static func parse(_ text: String) -> [WikiReference] {
         guard let regex = try? NSRegularExpression(pattern: #"(!)?\[\[([^\]\n]+)\]\]"#) else { return [] }

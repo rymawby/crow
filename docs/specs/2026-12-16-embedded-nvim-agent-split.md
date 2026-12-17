@@ -218,6 +218,30 @@ fail-closed assertions are unchanged. Re-ran the focused test under `dumb`,
 `gofmt -l .`, `go vet ./...`, `go test ./... -count=1`, and
 `go test -race ./internal/ui/ ./internal/agents/ -count=1`: all pass.
 
+### Partial ack sidecar race fix (2026-12-17)
+
+Running concurrent full Go suites exposed intermittent real-PTY failures:
+`TestEmbeddedNvimSessionSwitchFlushesInARealPTY` reported "session switch did
+not start a replacement session", quit reported the same flush failure, and
+`TestEmbeddedNvimFlushConfirmsBufferWriteInARealPTY` failed to save. The error
+message ("Neovim could not write its buffer. The draft was kept unsaved.")
+carried no Neovim error detail, showing the ack content was read as empty or
+partial. Root cause: the flusher polled the ack sidecar as soon as its path
+existed, while Neovim's `writefile()` had created/truncated the file before its
+bytes were fully written; the empty partial read was treated as a completed
+`FAIL` instead of an in-progress acknowledgment.
+
+`TestAgentFlushWaitsForCompleteNvimAcknowledgement` deterministically created
+an empty ack path then completed `OK\n` after a delay and initially failed with
+the same message. The flusher now accepts only a complete newline-terminated
+`OK`/`FAIL` line and keeps waiting until the deadline otherwise; the Neovim
+sync command also writes the sidecar through a nonce-specific temporary file
+and `rename()` so the final path appears atomically. Acceptance assertions in
+the real-PTY tests were unchanged (failure diagnostics now include status and
+editor note). Re-ran four concurrent processes of the real-PTY session-switch,
+quit and flush-confirm tests for three rounds: all passed; `go test ./...
+-count=1`, `go vet ./...`, `gofmt -l .`, and targeted `-race` checks passed.
+
 ### Limits and outstanding work
 
 - Embedded Neovim inherits the host environment (including `TERM`) as specified;

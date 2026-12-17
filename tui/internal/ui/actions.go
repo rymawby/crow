@@ -765,18 +765,21 @@ func (m *Model) moveBoardToColumn(columnID int) {
 		return
 	}
 	destination := 0
+	destinationColumnID := columnID
 	for index, column := range m.board.board.Columns {
 		if column.ID == columnID {
 			destination = index
+			destinationColumnID = column.ID
 		}
 	}
+	previousDestinationColumnID := destinationColumnID
 	if err := m.commitBoard(updated); err != nil {
 		return
 	}
 	m.board.selection = position{Col: destination, Row: 0}
 	m.adjustBoardColumns()
 	m.setMessage("Moved board card. Only the board file was rewritten.", false)
-	m.dispatchBoardMove(source, destination)
+	m.dispatchBoardMove(source, destination, previousDestinationColumnID)
 }
 
 func (m *Model) handleConfirmKey(msg tea.KeyPressMsg) tea.Cmd {

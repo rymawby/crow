@@ -327,6 +327,13 @@ func (s *Server) Handle(req Request) Response {
 		s.persistLockedIfDirty()
 		s.mu.Unlock()
 		return resp
+	case "editor-state":
+		s.mu.Unlock()
+		state, err := s.queryEditorState(req.NotePath)
+		if err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{Editor: &state}
 	case "shutdown":
 		s.mu.Unlock()
 		s.Shutdown()
@@ -1171,6 +1178,65 @@ func cloneConflict(conflict *Conflict) *Conflict {
 	}
 	copy := *conflict
 	return &copy
+}
+
+func (s *Server) queryEditorState(notePath string) (NoteEditorState, error) {
+	target := strings.TrimSpace(notePath)
+	if target == "" {
+		return NoteEditorState{}, errors.New("a note path is required to inspect its Neovim buffer")
+	}
+	targetKey := NoteKey(target)
+	s.mu.Lock()
+	sess := s.sessions[targetKey]
+	if sess == nil {
+		for _, candidate := range s.sessions {
+			if candidate != nil && candidate.NotePath != "" && NoteKey(candidate.NotePath) == targetKey {
+				sess = candidate
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	if sess == nil {
+		return NoteEditorState{}, nil
+	}
+	sess.mu.Lock()
+	editor := sess.editor
+	sock := sess.editorSock
+	conflict := sess.conflict
+	interrupted := sess.Interrupted
+	sess.mu.Unlock()
+	state := NoteEditorState{Found: true}
+	if conflict != nil {
+		state.Conflict = true
+		state.Modified = true
+	}
+	if interrupted || editor == nil || !editor.State().Live() {
+		return state, nil
+	}
+	state.Live = true
+	if sock == "" {
+		return state, errors.New("the Neovim buffer state could not be verified: the editor has no listen socket")
+	}
+	raw, err := s.retryRemoteQuery(editor, sock, nvimModifiedExpression(target))
+	if err != nil {
+		return state, fmt.Errorf("the Neovim buffer state could not be verified: %w", err)
+	}
+	switch strings.TrimSpace(raw) {
+	case "1", "true":
+		state.Modified = true
+	case "0", "false":
+	default:
+		return state, fmt.Errorf("the Neovim buffer state was invalid: %q", strings.TrimSpace(raw))
+	}
+	return state, nil
+}
+
+func nvimModifiedExpression(notePath string) string {
+	pathLiteral := "'" + strings.ReplaceAll(notePath, "'", "''") + "'"
+	filter := "v:val.changed && !empty(v:val.name) && resolve(v:val.name) ==# resolve(" + pathLiteral + ")"
+	filterLiteral := "'" + strings.ReplaceAll(filter, "'", "''") + "'"
+	return "empty(filter(getbufinfo(), " + filterLiteral + ")) ? '0' : '1'"
 }
 
 func (s *Server) detectConflict(sess *session, now time.Time) {
