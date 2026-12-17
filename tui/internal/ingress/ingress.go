@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"crow/tui/internal/capture"
+	"crow/tui/internal/cardcreation"
 	"crow/tui/internal/linkage"
 	"crow/tui/internal/workspace"
 )
@@ -23,7 +24,9 @@ type Service struct {
 	AttachmentsRoot string
 	// Folder overrides the workspace capture folder for one command.
 	Folder string
-	Now    func() time.Time
+	// DefaultFolder overrides the workspace-default Crow application folder.
+	DefaultFolder string
+	Now           func() time.Time
 	// Committed runs only after one durable Inbox commit. A hook failure is
 	// reported in Result.Warning and never rolls the capture back.
 	Committed func(Committed) error
@@ -109,13 +112,28 @@ func (s Service) finish(request capture.Request, files []capture.StagedAttachmen
 		if existing.State != capture.StateReserved {
 			capture.RemoveStaged(request.StagedToken, s.StagingRoot)
 		}
+		// A retained capture whose note creation failed can be safely retried
+		// by repeating the same request; no second Inbox item or note is made.
+		if existing.State == capture.StateActive && existing.Item.NotePath == "" && existing.Item.NoteError != "" {
+			if retried, retryErr := s.retryNoteForWorkspace(existing.Item.ID); retryErr == nil {
+				existing.Item = retried
+				return Result{Outcome: existing, Message: "Retried the Inbox note for “" + retried.Title + "”."}, nil
+			}
+		}
 		return Result{Outcome: existing, Message: existing.Message}, nil
 	}
 	folder := strings.TrimSpace(s.Folder)
 	if folder == "" {
 		folder = strings.TrimSpace(ws.CaptureFolder)
 	}
-	needsFolder := request.NewMarkdown && folder == ""
+	configuredFolder := folder != ""
+	if folder == "" {
+		folder = strings.TrimSpace(s.DefaultFolder)
+	}
+	if folder == "" {
+		folder = capture.DefaultInboxFolder(s.WorkspacePath, os.Getenv)
+	}
+	needsFolder := request.NewMarkdown && !configuredFolder && strings.TrimSpace(s.DefaultFolder) == ""
 	if request.MissingTitle() || needsFolder {
 		pending := workspace.PendingCapture{
 			ID:             pendingID,
@@ -151,20 +169,37 @@ func (s Service) finish(request capture.Request, files []capture.StagedAttachmen
 
 	var notePath string
 	noteCreated := false
-	if request.NewMarkdown {
-		notePath, noteCreated, err = createEmptyNote(folder, request.EffectiveTitle())
-		if err != nil {
-			return Result{}, err
-		}
-	}
+	noteContent := ""
+	noteError := ""
 	var attachments []capture.Attachment
 	batchID := ""
 	if len(files) > 0 {
 		batchID = capture.NewID()
 		attachments, err = (capture.Importer{Root: s.AttachmentsRoot}).Import(files, batchID)
 		if err != nil {
-			rollbackNote(notePath, noteCreated)
 			return Result{}, err
+		}
+	}
+	provisional := capture.Item{
+		Title: request.EffectiveTitle(), Origin: request.Origin, RawLink: request.RawLink,
+		Reference: requestLinkReference(request), Body: request.Body, SourceURL: request.SourceURL,
+		Attachments: attachments, CapturedAt: linkage.Time{Time: now.UTC()}, RequestID: request.RequestID,
+		ReferenceAvailable: true,
+	}
+	if request.NewMarkdown {
+		// Explicit newMarkdown retains its original contract: an empty note
+		// exists at capture and content is materialized when filed.
+		notePath, noteCreated, err = createEmptyNote(folder, request.EffectiveTitle())
+		if err != nil {
+			noteError = err.Error()
+			notePath = ""
+		}
+	} else {
+		noteContent, _ = capture.NoteContent(provisional)
+		notePath, noteCreated, err = createOwnedNote(folder, request.EffectiveTitle(), noteContent)
+		if err != nil {
+			noteError = err.Error()
+			notePath = ""
 		}
 	}
 
@@ -181,13 +216,29 @@ func (s Service) finish(request capture.Request, files []capture.StagedAttachmen
 			return nil
 		}
 		item := loaded.CommitCapture(request, request.EffectiveTitle(), notePath, request.Link, attachments, now)
+		if noteError != "" {
+			for index := range loaded.InboxItems {
+				if loaded.InboxItems[index].ID == item.ID {
+					loaded.InboxItems[index].NoteError = noteError
+					item = loaded.InboxItems[index]
+					break
+				}
+			}
+		}
 		if pendingID != "" {
 			loaded.RemovePending(pendingID)
 		}
 		committed = true
+		message := "Captured to Inbox · " + item.Title
+		if noteError != "" {
+			message = "Captured to Inbox · " + item.Title + " · note creation failed: " + noteError + " (retry from Inbox)"
+		}
 		result = Result{
 			Outcome: capture.Outcome{Item: item, Created: true, State: capture.StateActive},
-			Message: "Captured to Inbox · " + item.Title,
+			Message: message,
+		}
+		if noteError != "" {
+			result.Warning = "The capture was kept in Inbox but its Markdown note could not be created: " + noteError
 		}
 		return nil
 	})
@@ -195,14 +246,14 @@ func (s Service) finish(request capture.Request, files []capture.StagedAttachmen
 		if batchID != "" {
 			(capture.Importer{Root: s.AttachmentsRoot}).RemoveBatch(batchID)
 		}
-		rollbackNote(notePath, noteCreated)
+		rollbackNote(notePath, noteCreated, noteContent)
 		return Result{}, err
 	}
 	if !committed {
 		if batchID != "" {
 			(capture.Importer{Root: s.AttachmentsRoot}).RemoveBatch(batchID)
 		}
-		rollbackNote(notePath, noteCreated)
+		rollbackNote(notePath, noteCreated, noteContent)
 		if result.Outcome.State != capture.StateReserved {
 			capture.RemoveStaged(request.StagedToken, s.StagingRoot)
 		}
@@ -213,6 +264,112 @@ func (s Service) finish(request capture.Request, files []capture.StagedAttachmen
 		result.Warning = warning
 	}
 	return result, nil
+}
+
+func requestLinkReference(request capture.Request) *linkage.Reference {
+	if request.Link != nil {
+		return &request.Link.Reference
+	}
+	return nil
+}
+
+// RetryNote creates the Markdown note for a retained active Inbox item whose
+// immediate note creation failed. It reuses the same Inbox item and never
+// creates a duplicate.
+func (s Service) RetryNote(itemID string) (Result, error) {
+	item, err := s.retryNoteForWorkspace(itemID)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Outcome: capture.Outcome{Item: item, Created: false, State: capture.StateActive}, Message: "Created the Inbox note for “" + item.Title + "”.", Warning: ""}, nil
+}
+
+func (s Service) retryNoteForWorkspace(itemID string) (capture.Item, error) {
+	ws, err := s.load()
+	if err != nil {
+		return capture.Item{}, err
+	}
+	item, ok := ws.InboxItem(itemID)
+	if !ok || item.IsFiled() {
+		return capture.Item{}, errors.New("that Inbox card is no longer active")
+	}
+	if item.NotePath != "" {
+		if info, statErr := os.Stat(item.NotePath); statErr == nil && info.Mode().IsRegular() {
+			return item, nil
+		}
+	}
+	folder := strings.TrimSpace(s.Folder)
+	if folder == "" {
+		folder = strings.TrimSpace(ws.CaptureFolder)
+	}
+	if folder == "" {
+		folder = strings.TrimSpace(s.DefaultFolder)
+	}
+	if folder == "" {
+		folder = capture.DefaultInboxFolder(s.WorkspacePath, os.Getenv)
+	}
+	content, contentErr := capture.NoteContent(item)
+	if contentErr != nil {
+		return capture.Item{}, contentErr
+	}
+	path, created, createErr := createOwnedNote(folder, item.Title, content)
+	if createErr != nil {
+		_ = workspace.Mutate(s.WorkspacePath, func(loaded *workspace.Workspace) error {
+			for index := range loaded.InboxItems {
+				if loaded.InboxItems[index].ID == itemID {
+					loaded.InboxItems[index].NoteError = createErr.Error()
+					break
+				}
+			}
+			return nil
+		})
+		return capture.Item{}, createErr
+	}
+	updated := item
+	err = workspace.Mutate(s.WorkspacePath, func(loaded *workspace.Workspace) error {
+		for index := range loaded.InboxItems {
+			if loaded.InboxItems[index].ID != itemID {
+				continue
+			}
+			if loaded.InboxItems[index].IsFiled() {
+				return errors.New("that Inbox card is no longer active")
+			}
+			loaded.InboxItems[index].NotePath = path
+			loaded.InboxItems[index].NoteKind = "crow"
+			loaded.InboxItems[index].NoteError = ""
+			updated = loaded.InboxItems[index]
+			return nil
+		}
+		return errors.New("that Inbox card no longer exists")
+	})
+	if err != nil {
+		if created {
+			rollbackNote(path, true, content)
+		}
+		return capture.Item{}, err
+	}
+	return updated, nil
+}
+
+func createOwnedNote(folder, title, content string) (string, bool, error) {
+	if strings.TrimSpace(folder) == "" {
+		return "", false, errors.New("no Crow application folder is configured for Inbox notes")
+	}
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		return "", false, fmt.Errorf("the Crow application folder could not be prepared: %w", err)
+	}
+	info, err := os.Stat(folder)
+	if err != nil {
+		return "", false, err
+	}
+	if !info.IsDir() {
+		return "", false, errors.New("the Crow application folder is not a directory")
+	}
+	path, err := cardcreation.CreateNote(folder, title, content)
+	if err != nil {
+		return "", false, err
+	}
+	return path, true, nil
 }
 
 // committedHook runs the optional post-commit automation boundary. A hook
@@ -345,11 +502,15 @@ func createEmptyNote(folder, title string) (string, bool, error) {
 	return "", false, errors.New("could not choose a unique capture note name")
 }
 
-func rollbackNote(path string, created bool) {
+func rollbackNote(path string, created bool, expectedContent string) {
 	if !created || path == "" {
 		return
 	}
-	if info, err := os.Stat(path); err == nil && info.Size() == 0 {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if len(data) == 0 || string(data) == expectedContent {
 		_ = os.Remove(path)
 	}
 }

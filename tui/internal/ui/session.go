@@ -1,0 +1,1159 @@
+package ui
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"crow/tui/internal/agents"
+	"crow/tui/internal/capture"
+	"crow/tui/internal/display"
+	"crow/tui/internal/filing"
+	"crow/tui/internal/locks"
+	"crow/tui/internal/markdown"
+	"crow/tui/internal/projects"
+	"crow/tui/internal/safeio"
+	"crow/tui/internal/sessions"
+	"crow/tui/internal/vaults"
+	"crow/tui/internal/workspace"
+)
+
+type sessionTickMsg struct{}
+
+type sessionPollMsg struct {
+	snapshot sessions.Snapshot
+	err      error
+}
+
+type sessionTarget struct {
+	Key      string
+	CardKey  string
+	Title    string
+	NotePath string
+	Project  string
+}
+
+func (m *Model) configureSessions(opts Options) {
+	m.sessionsEnabled = opts.AgentStarter == nil || opts.SessionHost != nil
+	m.sessionRoot = strings.TrimSpace(opts.SessionRoot)
+	if m.sessionRoot == "" {
+		m.sessionRoot = strings.TrimSpace(os.Getenv("CROW_SESSION_ROOT"))
+	}
+	if m.sessionRoot == "" {
+		m.sessionRoot = filepath.Join(filepath.Dir(m.workspacePath), "sessions")
+	}
+	keyPath := opts.KeybindingsPath
+	if keyPath == "" {
+		keyPath = sessions.DefaultKeybindingsPath(m.workspacePath, os.Getenv)
+	}
+	bindings, err := sessions.LoadKeybindings(keyPath)
+	if err != nil {
+		m.setMessage("Keybindings could not be loaded ("+err.Error()+"); using defaults.", true)
+		bindings = sessions.DefaultKeybindings()
+	}
+	m.keybindings = bindings
+	m.projectsPath = opts.ProjectsPath
+	if m.projectsPath == "" {
+		m.projectsPath = projects.DefaultPath(m.workspacePath, os.Getenv)
+	}
+	if opts.SessionHost != nil {
+		m.sessionClient = opts.SessionHost
+	}
+}
+
+func (m *Model) initialSessionPollCmd() tea.Cmd {
+	if !m.sessionsEnabled {
+		return nil
+	}
+	if m.sessionClient == nil {
+		if _, err := os.Stat(filepath.Join(m.sessionRoot, "state.json")); err != nil {
+			return nil
+		}
+	}
+	if _, err := m.ensureSessionClient(); err != nil {
+		return nil
+	}
+	return m.sessionPollCmd()
+}
+
+func (m *Model) ensureSessionClient() (*sessions.Client, error) {
+	if m.sessionClient != nil {
+		return m.sessionClient, nil
+	}
+	if !m.sessionsEnabled {
+		return nil, errors.New("the persistent session host is disabled in this injected legacy session")
+	}
+	opts := sessions.Options{
+		Root:          m.sessionRoot,
+		WorkspacePath: m.workspacePath,
+		InProcess:     m.opts.SessionInProcess,
+	}
+	if m.opts.AgentExecutable != nil {
+		opts.ExecutableExists = m.opts.AgentExecutable
+	}
+	if m.opts.AgentLauncher != nil {
+		// The legacy launcher signature is not compatible with the host's
+		// note-context launcher; only inject it for the legacy panel.
+	}
+	client, err := sessions.Ensure(m.sessionRoot, m.workspacePath, opts)
+	if err != nil {
+		return nil, err
+	}
+	m.sessionClient = client
+	return client, nil
+}
+
+func (m *Model) sessionPollNeeded() bool {
+	if m.sessionClient == nil {
+		return false
+	}
+	if m.mode == ModeSession {
+		return true
+	}
+	return m.sessionSnapshot != nil && len(m.sessionSnapshot.Sessions) > 0
+}
+
+func (m *Model) scheduleSessionPoll() tea.Cmd {
+	if !m.sessionPollNeeded() {
+		return nil
+	}
+	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return sessionTickMsg{} })
+}
+
+func (m *Model) sessionPollCmd() tea.Cmd {
+	if m.sessionTicking || m.sessionClient == nil {
+		return nil
+	}
+	m.sessionTicking = true
+	client := m.sessionClient
+	return func() tea.Msg {
+		resp, err := client.Do(sessions.Request{Op: "snapshot"})
+		if err != nil {
+			return sessionPollMsg{err: err}
+		}
+		if resp.Error != "" {
+			return sessionPollMsg{err: errors.New(resp.Error)}
+		}
+		return sessionPollMsg{snapshot: resp.Snapshot}
+	}
+}
+
+func (m *Model) finishSessionPoll(msg sessionPollMsg) tea.Cmd {
+	m.sessionTicking = false
+	if msg.err != nil {
+		if m.mode != ModeSession {
+			m.setMessage("Session host unavailable: "+msg.err.Error(), true)
+		}
+		return nil
+	}
+	m.sessionSnapshot = &msg.snapshot
+	if m.mode == ModeSession {
+		if view, ok := m.currentSessionView(); !ok {
+			// The session vanished; return to the underlying screen without
+			// stopping anything that might still be running elsewhere.
+			m.mode = ModeNormal
+			m.sessionKey = ""
+			m.sessionHistoryOpen = false
+		} else if view.Mode == sessions.ModeEditorFull && m.sessionWasKey == view.Key && m.sessionWasEditorLive && !view.EditorLive && view.Conflict == nil {
+			// Quitting the full-screen editor returns to Crow (the board). Any
+			// separate agent session keeps running in the host.
+			m.detachSessionView()
+			m.setMessage("Neovim exited; returned to Crow. Any agent session keeps running.", false)
+			m.sessionWasEditorLive = false
+		} else {
+			m.sessionWasEditorLive = view.EditorLive
+			m.sessionWasKey = view.Key
+		}
+	}
+	if len(msg.snapshot.Sessions) > 0 {
+		m.spinnerFrame++
+	}
+	return m.scheduleSessionPoll()
+}
+
+func (m *Model) sessionRequest(req sessions.Request) sessions.Response {
+	client, err := m.ensureSessionClient()
+	if err != nil {
+		m.setMessage(err.Error(), true)
+		return sessions.Response{Error: err.Error()}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		m.setMessage("Session host error: "+err.Error(), true)
+		return sessions.Response{Error: err.Error()}
+	}
+	snapshot := resp.Snapshot
+	m.sessionSnapshot = &snapshot
+	if resp.Error != "" {
+		m.setMessage(resp.Error, true)
+	} else if resp.Message != "" {
+		m.setMessage(resp.Message, false)
+	}
+	return resp
+}
+
+func (m *Model) currentSessionView() (sessions.SessionView, bool) {
+	if m.sessionSnapshot == nil || m.sessionKey == "" {
+		return sessions.SessionView{}, false
+	}
+	for _, view := range m.sessionSnapshot.Sessions {
+		if view.Key == m.sessionKey {
+			return view, true
+		}
+	}
+	return sessions.SessionView{}, false
+}
+
+func (m *Model) hostSessionForNote(notePath string) *sessions.SessionView {
+	if m.sessionSnapshot == nil || strings.TrimSpace(notePath) == "" {
+		return nil
+	}
+	key := sessions.NoteKey(notePath)
+	for index := range m.sessionSnapshot.Sessions {
+		view := &m.sessionSnapshot.Sessions[index]
+		if view.Key == key || samePathish(view.NotePath, notePath) {
+			return view
+		}
+	}
+	return nil
+}
+
+// --- Target resolution and conversion --------------------------------------
+
+func (m *Model) boardTaskLinkedNote(item markdown.Item) (path string, linked bool, err error) {
+	refs := vaults.ParseReferences(item.Text)
+	if len(refs) == 0 {
+		return "", false, nil
+	}
+	if len(refs) > 1 {
+		return "", true, errors.New("this board card links to more than one note; resolve it to one wiki link first")
+	}
+	reference := refs[0]
+	if strings.TrimSpace(reference.Target) == "" {
+		return "", true, errors.New("this board card links to a local heading rather than a note; it cannot be opened as a card note")
+	}
+	if m.board == nil {
+		return "", true, errors.New("no board is open")
+	}
+	if m.vaultIndex != nil {
+		resolution := m.vaultIndex.Resolve(reference, m.board.path)
+		switch resolution.Status {
+		case vaults.Ambiguous:
+			return "", true, errors.New("the linked note is ambiguous in the authorized vaults; qualify the wiki link with a path")
+		case vaults.Found:
+			if _, statErr := os.Stat(resolution.Path); statErr != nil {
+				return "", true, fmt.Errorf("the linked note is missing or inaccessible: %w", statErr)
+			}
+			return resolution.Path, true, nil
+		}
+	}
+	// A link may resolve relative to the board folder even when that folder is
+	// not an indexed vault.
+	target := strings.TrimSpace(reference.Target)
+	target = strings.TrimSuffix(target, ".md")
+	if target == "" || strings.HasPrefix(target, "/") {
+		return "", true, errors.New("the linked note is missing or outside the board folder")
+	}
+	candidate := filepath.Join(filepath.Dir(m.board.path), filepath.FromSlash(target))
+	if !strings.EqualFold(filepath.Ext(candidate), ".md") {
+		candidate += ".md"
+	}
+	if info, statErr := os.Stat(candidate); statErr == nil && info.Mode().IsRegular() {
+		return candidate, true, nil
+	}
+	return "", true, errors.New("the linked note is missing from the authorized vaults and board folder")
+}
+
+func (m *Model) convertSelectedBoardCard() (string, error) {
+	if m.board == nil {
+		return "", errors.New("no board is open")
+	}
+	item := m.selectedBoardItem()
+	if item == nil {
+		return "", errors.New("select a board card first")
+	}
+	guard := func(path string) error { return m.checkWriteLock(path) }
+	notePath, err := filing.ConvertBoardCard(m.board.path, m.board.snapshot.Revision, item.ID, guard)
+	if err != nil {
+		return "", err
+	}
+	_ = m.reloadBoardSnapshot(m.board.path)
+	m.refresh()
+	m.recordObservedBoard()
+	m.setMessage("Converted the card to "+display.SanitizeLine(filepath.Base(notePath))+"; the card now links the note.", false)
+	return notePath, nil
+}
+
+func (m *Model) resolveSessionTarget(allowConvert bool) (sessionTarget, error) {
+	switch m.screen {
+	case ScreenBoard:
+		if m.board == nil {
+			return sessionTarget{}, errors.New("no board is open")
+		}
+		item := m.selectedBoardItem()
+		if item == nil {
+			return sessionTarget{}, errors.New("select a board card first")
+		}
+		if lock := m.boardLock(); lock != nil {
+			return sessionTarget{}, errors.New("the board is locked by " + lock.Owner)
+		}
+		path, linked, err := m.boardTaskLinkedNote(*item)
+		if err != nil {
+			return sessionTarget{}, err
+		}
+		if !linked {
+			if !allowConvert {
+				return sessionTarget{}, errors.New("this board card is not linked to a note")
+			}
+			path, err = m.convertSelectedBoardCard()
+			if err != nil {
+				return sessionTarget{}, err
+			}
+		}
+		canonical, err := canonicalPath(path)
+		if err != nil {
+			return sessionTarget{}, err
+		}
+		if lock := locks.Match(m.locks, canonical); lock != nil {
+			return sessionTarget{}, errors.New("the linked note is locked by " + lock.Owner)
+		}
+		snapshot, err := safeio.Read(canonical)
+		if err != nil {
+			return sessionTarget{}, fmt.Errorf("the linked note is missing or inaccessible: %w", err)
+		}
+		projection := markdown.Parse(snapshot.Text, filepath.Base(canonical))
+		title := strings.TrimSpace(projection.Title)
+		if title == "" {
+			title = titleFor(canonical)
+		}
+		cardKey := "note:" + canonical
+		if member, ok := m.membershipFor(canonical); ok {
+			cardKey = member.ID
+		}
+		return sessionTarget{Key: sessions.NoteKey(canonical), CardKey: cardKey, Title: title, NotePath: canonical}, nil
+	case ScreenInbox:
+		row := m.selectedInboxRow()
+		if row.item == nil {
+			return sessionTarget{}, errors.New("select an Inbox card with a linked note first")
+		}
+		return m.sessionTargetForInboxItem(*row.item)
+	default:
+		card := m.focusedCard()
+		if card == nil {
+			return sessionTarget{}, errors.New("select an available card first")
+		}
+		if card.Missing {
+			return sessionTarget{}, errors.New("the source file is missing or inaccessible")
+		}
+		if card.Locked != nil {
+			return sessionTarget{}, errors.New("the source file is locked by " + card.Locked.Owner)
+		}
+		canonical, err := canonicalPath(card.Path)
+		if err != nil {
+			return sessionTarget{}, err
+		}
+		if _, err := safeio.Read(canonical); err != nil {
+			return sessionTarget{}, fmt.Errorf("the source file is missing or inaccessible: %w", err)
+		}
+		return sessionTarget{Key: sessions.NoteKey(canonical), CardKey: card.Membership.ID, Title: card.Projection.Title, NotePath: canonical}, nil
+	}
+}
+
+func (m *Model) sessionTargetForInboxItem(item capture.Item) (sessionTarget, error) {
+	if strings.TrimSpace(item.NotePath) == "" {
+		return sessionTarget{}, errors.New("this Inbox card has no linked Markdown note yet")
+	}
+	canonical, err := canonicalPath(item.NotePath)
+	if err != nil {
+		return sessionTarget{}, err
+	}
+	if lock := locks.Match(m.locks, canonical); lock != nil {
+		return sessionTarget{}, errors.New("the Inbox note is locked by " + lock.Owner)
+	}
+	if _, err := safeio.Read(canonical); err != nil {
+		return sessionTarget{}, fmt.Errorf("the Inbox note is missing or inaccessible: %w", err)
+	}
+	return sessionTarget{Key: sessions.NoteKey(canonical), CardKey: "inbox:" + item.ID, Title: item.Title, NotePath: canonical}, nil
+}
+
+func (m *Model) startHostEditCard() tea.Cmd {
+	target, err := m.resolveSessionTarget(true)
+	if err != nil {
+		m.setMessage(err.Error(), true)
+		return nil
+	}
+	return m.startHostEditTarget(target)
+}
+
+func (m *Model) startHostEditItem(itemNotePath, title, itemID string) tea.Cmd {
+	if strings.TrimSpace(itemNotePath) == "" {
+		m.setMessage("This Inbox card has no linked Markdown note yet; create or retry its note first.", true)
+		return nil
+	}
+	canonical, err := canonicalPath(itemNotePath)
+	if err != nil {
+		m.setMessage(err.Error(), true)
+		return nil
+	}
+	if lock := locks.Match(m.locks, canonical); lock != nil {
+		m.setMessage("The Inbox note is locked by "+lock.Owner, true)
+		return nil
+	}
+	if _, err := safeio.Read(canonical); err != nil {
+		m.setMessage("The Inbox note is missing or inaccessible: "+err.Error(), true)
+		return nil
+	}
+	target := sessionTarget{Key: sessions.NoteKey(canonical), CardKey: "inbox:" + itemID, Title: title, NotePath: canonical}
+	return m.startHostEditTarget(target)
+}
+
+func (m *Model) startHostEditTarget(target sessionTarget) tea.Cmd {
+	if _, err := m.ensureSessionClient(); err != nil {
+		m.setMessage(err.Error(), true)
+		return nil
+	}
+	resp := m.sessionRequest(sessions.Request{
+		Op: "open-editor", Key: target.Key, CardKey: target.CardKey,
+		Title: target.Title, NotePath: target.NotePath,
+	})
+	if resp.Error != "" {
+		return nil
+	}
+	if resp.Snapshot.Sessions != nil {
+		m.sessionKey = target.Key
+		m.mode = ModeSession
+		m.sessionHistoryOpen = false
+		m.sessionHistoryPos = 0
+		m.syncSessionResize()
+		if view, ok := m.currentSessionView(); ok {
+			m.sessionWasEditorLive = view.EditorLive
+			m.sessionWasKey = view.Key
+		}
+		if strings.Contains(resp.Message, "interrupted") {
+			m.setMessage(resp.Message, true)
+		} else if m.message == "" {
+			m.setMessage("Neovim full-screen on "+display.SanitizeLine(filepath.Base(target.NotePath))+". ctrl+b returns without quitting it.", false)
+		}
+	}
+	return m.sessionPollCmd()
+}
+
+func (m *Model) openHostAgentSession() tea.Cmd {
+	target, err := m.resolveSessionTarget(true)
+	if err != nil {
+		m.setMessage(err.Error(), true)
+		return nil
+	}
+	snapshot, err := safeio.Read(target.NotePath)
+	if err != nil {
+		m.setMessage("The note could not be read for project resolution: "+err.Error(), true)
+		return nil
+	}
+	folder, project, err := projects.Resolve(snapshot.Text, target.NotePath, m.projectsPath)
+	if err != nil {
+		var missing *projects.MissingError
+		if errors.As(err, &missing) {
+			target.Project = missing.Project
+			m.pendingProjectOpen = &target
+			m.openPrompt("project-folder", fmt.Sprintf("Project folder for %q", missing.Project), "", "Enter the existing folder for this project. The mapping is saved locally in project-folders.json; nothing is guessed.")
+			return nil
+		}
+		m.setMessage(err.Error(), true)
+		return nil
+	}
+	target.Project = project
+	return m.openHostAgentWithFolder(target, folder)
+}
+
+func (m *Model) openHostAgentWithFolder(target sessionTarget, folder string) tea.Cmd {
+	provider := m.agentDefaultProvider
+	if provider == "" {
+		provider = agents.ProviderCodex
+	}
+	if m.agentExecutable != nil && !m.agentExecutable(provider.ExecutableName()) {
+		m.setMessage(provider.Title()+" CLI is not installed. Install it or choose a configured default with crow settings.", true)
+		return nil
+	}
+	if _, err := m.ensureSessionClient(); err != nil {
+		m.setMessage(err.Error(), true)
+		return nil
+	}
+	resp := m.sessionRequest(sessions.Request{
+		Op: "open-agent", Key: target.Key, CardKey: target.CardKey, Title: target.Title,
+		NotePath: target.NotePath, WorkingFolder: folder, Project: target.Project,
+		Provider: provider,
+	})
+	if resp.Error != "" {
+		return nil
+	}
+	m.sessionKey = target.Key
+	m.mode = ModeSession
+	m.sessionHistoryOpen = false
+	m.sessionHistoryPos = 0
+	m.syncSessionResize()
+	if view, ok := m.currentSessionView(); ok {
+		m.sessionWasEditorLive = view.EditorLive
+		m.sessionWasKey = view.Key
+	}
+	return m.sessionPollCmd()
+}
+
+// --- Session input ----------------------------------------------------------
+
+func (m *Model) sessionBindingMatches(binding string, msg tea.KeyPressMsg) bool {
+	value := strings.ToLower(strings.TrimSpace(binding))
+	if value == "" || strings.ContainsAny(value, " ") || value == "leader" {
+		return false
+	}
+	parts := strings.Split(value, "+")
+	needCtrl, needShift, needAlt := false, false, false
+	key := ""
+	for _, part := range parts {
+		switch part {
+		case "ctrl", "control":
+			needCtrl = true
+		case "shift":
+			needShift = true
+		case "alt", "meta":
+			needAlt = true
+		default:
+			if key != "" {
+				return false
+			}
+			key = part
+		}
+	}
+	mod := msg.Mod
+	hasCtrl := mod&tea.ModCtrl != 0
+	hasShift := mod&tea.ModShift != 0
+	hasAlt := mod&tea.ModAlt != 0
+	if needCtrl != hasCtrl || needShift != hasShift || needAlt != hasAlt {
+		return false
+	}
+	switch key {
+	case "space":
+		return msg.Code == tea.KeySpace || msg.Text == " "
+	case "tab":
+		return msg.Code == tea.KeyTab
+	case "enter":
+		return msg.Code == tea.KeyEnter
+	case "esc", "escape":
+		return msg.Code == tea.KeyEscape
+	case "backspace":
+		return msg.Code == tea.KeyBackspace
+	}
+	if len(key) == 1 {
+		code := rune(key[0])
+		msgCode := msg.Code
+		if msgCode >= 'A' && msgCode <= 'Z' {
+			msgCode = msgCode - 'A' + 'a'
+		}
+		if msgCode == code || strings.EqualFold(msg.Text, key) {
+			return true
+		}
+	}
+	return strings.EqualFold(msg.Text, key) || strings.ToLower(msg.String()) == value
+}
+
+func (m *Model) handleSessionKey(msg tea.KeyPressMsg) tea.Cmd {
+	view, ok := m.currentSessionView()
+	if !ok {
+		m.mode = ModeNormal
+		return nil
+	}
+	if m.sessionHistoryOpen {
+		return m.handleSessionHistoryKey(msg, view)
+	}
+	if view.Conflict != nil {
+		switch msg.Text {
+		case "1":
+			m.sessionRequest(sessions.Request{Op: "resolve-conflict", Key: view.Key, Resolution: "keep-editor"})
+			m.setMessage("Kept the Neovim version and wrote it to the note.", false)
+		case "2":
+			m.sessionRequest(sessions.Request{Op: "resolve-conflict", Key: view.Key, Resolution: "keep-disk"})
+			m.setMessage("Kept the disk version; Neovim was asked to reload it.", false)
+		case "3":
+			m.sessionRequest(sessions.Request{Op: "resolve-conflict", Key: view.Key, Resolution: "keep-both"})
+			m.setMessage("Kept the disk note and saved the Neovim version as a conflict copy.", false)
+		}
+		if m.sessionBindingMatches(m.keybindings.ReturnBoard, msg) {
+			m.detachSessionView()
+		}
+		return nil
+	}
+	if m.sessionBindingMatches(m.keybindings.PaneSwitch, msg) {
+		next := sessions.PaneEditor
+		if view.Focus == sessions.PaneEditor {
+			next = sessions.PaneAgent
+		}
+		m.sessionRequest(sessions.Request{Op: "focus", Key: view.Key, Pane: next})
+		return nil
+	}
+	if m.sessionBindingMatches(m.keybindings.ReturnBoard, msg) {
+		m.detachSessionView()
+		return nil
+	}
+	if m.sessionBindingMatches(m.keybindings.ReturnSplit, msg) {
+		if view.Mode != sessions.ModeSplit {
+			m.sessionRequest(sessions.Request{Op: "set-mode", Key: view.Key, Mode: sessions.ModeSplit})
+			m.syncSessionResize()
+		}
+		return nil
+	}
+	if m.sessionBindingMatches(m.keybindings.ResetEditor, msg) {
+		m.sessionRequest(sessions.Request{Op: "reset-editor", Key: view.Key})
+		return nil
+	}
+	if m.sessionBindingMatches(m.keybindings.ResetAgent, msg) {
+		m.sessionRequest(sessions.Request{Op: "reset-agent", Key: view.Key})
+		return nil
+	}
+	if m.sessionBindingMatches(m.keybindings.ResetBoth, msg) {
+		m.sessionRequest(sessions.Request{Op: "reset-both", Key: view.Key})
+		return nil
+	}
+	if m.sessionBindingMatches(m.keybindings.History, msg) {
+		m.sessionHistoryOpen = true
+		m.sessionHistoryPos = max(0, len(view.History)-1)
+		return nil
+	}
+	if view.Interrupted {
+		if msg.Text == "r" || msg.Code == tea.KeyEnter {
+			m.sessionRequest(sessions.Request{Op: "fresh-start", Key: view.Key})
+			m.syncSessionResize()
+		}
+		return nil
+	}
+	if view.Conflict != nil {
+		return nil
+	}
+	data := agentKeyBytes(msg)
+	if len(data) > 0 {
+		m.sessionRequest(sessions.Request{Op: "input", Key: view.Key, Pane: view.Focus, Data: data})
+	}
+	return nil
+}
+
+func (m *Model) handleSessionPaste(content string) tea.Cmd {
+	if m.sessionHistoryOpen || content == "" {
+		return nil
+	}
+	view, ok := m.currentSessionView()
+	if !ok || view.Interrupted || view.Conflict != nil {
+		return nil
+	}
+	m.sessionRequest(sessions.Request{Op: "input", Key: view.Key, Pane: view.Focus, Data: []byte(content)})
+	return nil
+}
+
+func (m *Model) handleSessionHistoryKey(msg tea.KeyPressMsg, view sessions.SessionView) tea.Cmd {
+	switch {
+	case msg.Code == tea.KeyEscape || msg.Text == "q":
+		m.sessionHistoryOpen = false
+	case msg.Code == tea.KeyUp || msg.Text == "k":
+		m.sessionHistoryPos = max(0, m.sessionHistoryPos-1)
+	case msg.Code == tea.KeyDown || msg.Text == "j":
+		m.sessionHistoryPos = min(max(0, len(view.History)-1), m.sessionHistoryPos+1)
+	case msg.Code == tea.KeyEnter:
+		if len(view.History) == 0 {
+			return nil
+		}
+		pos := clamp(m.sessionHistoryPos, 0, len(view.History)-1)
+		entry := view.History[pos]
+		m.sessionHistoryOpen = false
+		if !entry.Restorable {
+			m.setMessage("This history entry is transcript-only ("+display.SanitizeLine(entry.Note)+") and cannot be resumed.", true)
+			return nil
+		}
+		m.sessionRequest(sessions.Request{Op: "resume-history", Key: view.Key, HistoryID: entry.ID})
+		return nil
+	}
+	return nil
+}
+
+func (m *Model) detachSessionView() {
+	m.mode = ModeNormal
+	m.sessionHistoryOpen = false
+	m.setMessage("Returned to the board. The session keeps running in the background.", false)
+}
+
+// --- Size and rendering -----------------------------------------------------
+
+type sessionPaneLayout struct {
+	editorCols int
+	editorRows int
+	agentCols  int
+	agentRows  int
+	splitWide  bool
+	width      int
+}
+
+func (m *Model) sessionLayout(view sessions.SessionView) sessionPaneLayout {
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
+	height := m.bodyHeight()
+	headerRows := 3
+	if view.Conflict != nil {
+		headerRows = 5
+	}
+	if view.Interrupted {
+		headerRows = 4
+	}
+	available := max(4, height-headerRows-2)
+	if view.Mode == sessions.ModeEditorFull {
+		return sessionPaneLayout{editorCols: max(20, width-2), editorRows: max(4, available-1), width: width}
+	}
+	if width >= 92 {
+		editorCols := max(30, width/2)
+		agentCols := max(20, width-editorCols-3)
+		rows := max(4, available-1)
+		return sessionPaneLayout{editorCols: editorCols, editorRows: rows, agentCols: agentCols, agentRows: rows, splitWide: true, width: width}
+	}
+	editorCols := max(20, width-2)
+	topRows := max(3, (available-2)/2)
+	agentRows := max(2, available-2-topRows)
+	return sessionPaneLayout{editorCols: editorCols, editorRows: topRows, agentCols: editorCols, agentRows: agentRows, width: width}
+}
+
+func (m *Model) syncSessionResize() {
+	view, ok := m.currentSessionView()
+	if !ok || m.sessionClient == nil {
+		return
+	}
+	layout := m.sessionLayout(view)
+	key := fmt.Sprintf("%s|%d|%s|%d,%d,%d,%d", view.Key, m.width, view.Mode, layout.editorCols, layout.editorRows, layout.agentCols, layout.agentRows)
+	if key == m.sessionLastResize {
+		return
+	}
+	m.sessionLastResize = key
+	resp := m.sessionRequest(sessions.Request{
+		Op: "resize", Key: view.Key,
+		EditorCols: layout.editorCols, EditorRows: layout.editorRows,
+		AgentCols: layout.agentCols, AgentRows: layout.agentRows,
+	})
+	if resp.Error == "" && len(resp.Snapshot.Sessions) > 0 {
+		m.sessionSnapshot = &resp.Snapshot
+	}
+}
+
+func (m *Model) renderSession() string {
+	view, ok := m.currentSessionView()
+	if !ok {
+		return m.frame("Crow · Session", "No live session selected.", "The session host has no matching card session.", "ctrl+b return to board")
+	}
+	m.syncSessionResize()
+	// Re-read the view after resize refreshed the snapshot.
+	if updated, found := m.currentSessionView(); found {
+		view = updated
+	}
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
+	if m.sessionHistoryOpen {
+		return m.renderSessionHistory(view)
+	}
+	header := []string{
+		"Target: " + display.SanitizeLine(view.Title) + " · " + display.SanitizeLine(view.NotePath),
+	}
+	meta := "Mode: " + view.Mode + " · Focus: " + strings.ToUpper(view.Focus)
+	if view.Provider != "" {
+		meta += " · Provider: " + display.SanitizeLine(view.Provider)
+	}
+	if view.WorkingFolder != "" {
+		meta += " · Folder: " + display.SanitizeLine(view.WorkingFolder)
+		if view.Project != "" {
+			meta += " · Project: " + display.SanitizeLine(view.Project)
+		}
+	}
+	header = append(header, meta)
+	status := "Activity: " + sessionActivityLabel(view)
+	if view.StatusMessage != "" {
+		status += " · " + display.SanitizeLine(view.StatusMessage)
+	}
+	header = append(header, status)
+	if view.Interrupted {
+		header = append(header, "! INTERRUPTED · the previous host or machine did not survive. Saved files and history were preserved; unsaved in-memory state is not claimed. Press r to start fresh.")
+	}
+	if view.Conflict != nil {
+		header = append(header, "! CONFLICT · the note changed on disk while Neovim has unsaved edits. Both versions are preserved: 1 keep Neovim · 2 keep disk · 3 keep both")
+	}
+	if m.message != "" {
+		header = append(header, "Status: "+display.SanitizeLine(m.message))
+	}
+	layout := m.sessionLayout(view)
+	body := append([]string{}, header...)
+	if view.Conflict != nil {
+		body = append(body, m.renderSessionConflict(view, width, layout)...)
+	} else if view.Interrupted {
+		body = append(body, m.renderSessionHistoryList(view, width, max(2, m.bodyHeight()-len(header)-1))...)
+	} else if view.Mode == sessions.ModeEditorFull {
+		body = append(body, m.agentPaneBand(" NVIM · "+display.SanitizeLine(filepath.Base(view.NotePath)), width, true))
+		for _, line := range sessionPaneLines(view.EditorLines, view.EditorCursor, layout.editorCols, layout.editorRows, true, m.agentCursorGlyph()) {
+			body = append(body, line)
+		}
+	} else if layout.splitWide {
+		editorActive := view.Focus == sessions.PaneEditor
+		agentActive := view.Focus == sessions.PaneAgent
+		body = append(body, m.agentPaneBand(" NVIM", layout.editorCols, editorActive)+" "+m.agentPaneBand(" AGENT · "+display.SanitizeLine(view.Provider), layout.agentCols, agentActive))
+		editorLines := sessionPaneLines(view.EditorLines, view.EditorCursor, layout.editorCols, layout.editorRows, editorActive, m.agentCursorGlyph())
+		agentLines := sessionPaneLines(view.AgentLines, view.AgentCursor, layout.agentCols, layout.agentRows, agentActive, m.agentCursorGlyph())
+		for row := 0; row < layout.editorRows; row++ {
+			left := ""
+			if row < len(editorLines) {
+				left = editorLines[row]
+			}
+			right := ""
+			if row < len(agentLines) {
+				right = agentLines[row]
+			}
+			body = append(body, fitBlock(left, layout.editorCols)+" │ "+fitBlock(right, layout.agentCols))
+		}
+	} else {
+		editorActive := view.Focus == sessions.PaneEditor
+		agentActive := view.Focus == sessions.PaneAgent
+		body = append(body, m.agentPaneBand(" NVIM", width, editorActive))
+		body = append(body, sessionPaneLines(view.EditorLines, view.EditorCursor, layout.editorCols, layout.editorRows, editorActive, m.agentCursorGlyph())...)
+		body = append(body, m.agentPaneBand(" AGENT · "+display.SanitizeLine(view.Provider), width, agentActive))
+		body = append(body, sessionPaneLines(view.AgentLines, view.AgentCursor, layout.agentCols, layout.agentRows, agentActive, m.agentCursorGlyph())...)
+	}
+	titleText := "Crow · Session · " + display.SanitizeLine(view.Title)
+	if view.Provider != "" {
+		titleText += " · " + strings.ToUpper(view.Provider)
+	}
+	if view.Conflict != nil {
+		titleText += " · CONFLICT"
+	} else if view.Interrupted {
+		titleText += " · INTERRUPTED"
+	}
+	footer := m.sessionFooter(view)
+	return m.frame(titleText, sessionActivityLabel(view), strings.Join(body, "\n"), footer)
+}
+
+func sessionActivityLabel(view sessions.SessionView) string {
+	if view.Interrupted {
+		return "interrupted"
+	}
+	switch view.Activity {
+	case sessions.ActivityWorking:
+		return "working"
+	case sessions.ActivityWaiting:
+		return "waiting for input"
+	case sessions.ActivityCompleted:
+		return "completed"
+	case sessions.ActivityError:
+		return "error"
+	default:
+		if view.AgentLive {
+			return "active"
+		}
+		return "neutral"
+	}
+}
+
+func (m *Model) sessionFooter(view sessions.SessionView) string {
+	kb := m.keybindings
+	if view.Conflict != nil {
+		return "1 keep Neovim · 2 keep disk · 3 keep both · " + kb.ReturnBoard + " board"
+	}
+	if view.Interrupted {
+		return "r start fresh · " + kb.ReturnBoard + " board · " + kb.History + " history"
+	}
+	parts := []string{kb.PaneSwitch + " switch pane"}
+	if view.Mode != sessions.ModeSplit {
+		parts = append(parts, kb.ReturnSplit+" split")
+	}
+	parts = append(parts, kb.ReturnBoard+" board", kb.ResetEditor+" reset editor", kb.ResetAgent+" reset agent", kb.History+" history")
+	return strings.Join(parts, " · ")
+}
+
+func sessionPaneLines(lines []string, cursor sessions.Cursor, width, rows int, active bool, glyph string) []string {
+	result := make([]string, 0, rows)
+	show := active && cursor.OK && !cursor.Hidden
+	for index := 0; index < rows; index++ {
+		line := ""
+		if index < len(lines) {
+			line = lines[index]
+		}
+		line = truncatePlain(display.SanitizeLine(line), width)
+		if show && index == cursor.Row {
+			line = overlayCursorCell(line, cursor.Col, glyph)
+		}
+		result = append(result, fitBlock(line, width))
+	}
+	return result
+}
+
+func (m *Model) renderSessionConflict(view sessions.SessionView, width int, layout sessionPaneLayout) []string {
+	conflict := view.Conflict
+	if conflict == nil {
+		return nil
+	}
+	var result []string
+	result = append(result, "Disk: "+display.SanitizeLine(conflict.DiskSnapshotPath)+" · Neovim: "+display.SanitizeLine(conflict.LocalSnapshotPath))
+	if conflict.QueryError != "" {
+		result = append(result, "Query error: "+display.SanitizeLine(conflict.QueryError))
+	}
+	if width >= 92 {
+		leftWidth := max(30, width/2)
+		rightWidth := max(20, width-leftWidth-3)
+		result = append(result, m.agentPaneBand(" DISK VERSION", leftWidth, false)+" "+m.agentPaneBand(" NEOVIM UNSAVED VERSION", rightWidth, false))
+		diskLines := wrapText(display.Sanitize(conflict.DiskText), leftWidth)
+		localLines := wrapText(display.Sanitize(conflict.LocalText), rightWidth)
+		diskSplit := strings.Split(diskLines, "\n")
+		localSplit := strings.Split(localLines, "\n")
+		rows := min(max(len(diskSplit), len(localSplit)), max(4, m.bodyHeight()-8))
+		for index := 0; index < rows; index++ {
+			left, right := "", ""
+			if index < len(diskSplit) {
+				left = diskSplit[index]
+			}
+			if index < len(localSplit) {
+				right = localSplit[index]
+			}
+			result = append(result, fitBlock(truncatePlain(left, leftWidth), leftWidth)+" │ "+fitBlock(truncatePlain(right, rightWidth), rightWidth))
+		}
+		return result
+	}
+	result = append(result, "--- Disk version ---")
+	result = append(result, strings.Split(wrapText(display.Sanitize(conflict.DiskText), width), "\n")...)
+	result = append(result, "--- Neovim unsaved version ---")
+	result = append(result, strings.Split(wrapText(display.Sanitize(conflict.LocalText), width), "\n")...)
+	return result
+}
+
+func (m *Model) renderSessionHistory(view sessions.SessionView) string {
+	body := m.renderSessionHistoryList(view, m.width, max(3, m.bodyHeight()-4))
+	return m.frame("Crow · Session history · "+display.SanitizeLine(view.Title), "Previous conversations for this card. Restorable entries resume with the recorded provider identity.", strings.Join(body, "\n"), "↑↓ select · enter resume · esc close")
+}
+
+func (m *Model) renderSessionHistoryList(view sessions.SessionView, width, rows int) []string {
+	if len(view.History) == 0 {
+		return []string{"No previous conversations for this card."}
+	}
+	pos := clamp(m.sessionHistoryPos, 0, len(view.History)-1)
+	var result []string
+	for index := len(view.History) - 1; index >= 0; index-- {
+		entry := view.History[index]
+		marker := "  "
+		if index == pos {
+			marker = "▶ "
+		}
+		state := "transcript only"
+		if entry.Restorable {
+			state = "resumable"
+		}
+		line := fmt.Sprintf("%s%s · %s · %s · %s", marker, entry.Provider, entry.StartedAt.Format("2006-01-02 15:04"), state, entry.Note)
+		result = append(result, truncatePlain(display.SanitizeLine(line), width))
+		if index == pos {
+			result = append(result, truncatePlain("   conversation: "+display.SanitizeLine(entry.ConversationID), width))
+			result = append(result, truncatePlain("   transcript: "+display.SanitizeLine(entry.TranscriptPath), width))
+		}
+		if len(result) >= rows {
+			break
+		}
+	}
+	return result
+}
+
+// hostAgentIndicator returns the live persistent-host activity cue for a card
+// if one exists; it never guesses when activity is unknown (neutral active).
+func (m *Model) hostAgentIndicator(notePath, cardKey string) string {
+	var view *sessions.SessionView
+	if notePath != "" {
+		view = m.hostSessionForNote(notePath)
+	}
+	if view == nil && m.sessionSnapshot != nil && cardKey != "" {
+		for index := range m.sessionSnapshot.Sessions {
+			candidate := &m.sessionSnapshot.Sessions[index]
+			if candidate.CardKey == cardKey || candidate.Key == cardKey {
+				view = candidate
+				break
+			}
+		}
+	}
+	if view == nil {
+		return ""
+	}
+	provider := strings.ToUpper(view.Provider)
+	if view.Interrupted {
+		return "! Agent · interrupted"
+	}
+	switch view.Activity {
+	case sessions.ActivityWorking:
+		return m.spinnerGlyph() + " Agent · working"
+	case sessions.ActivityWaiting:
+		return "○ Agent · waiting"
+	case sessions.ActivityCompleted:
+		return "✓ Agent · completed"
+	case sessions.ActivityError:
+		return "! Agent · error"
+	default:
+		if view.AgentLive {
+			if provider != "" {
+				return "● Agent · active (" + provider + ")"
+			}
+			return "● Agent · active"
+		}
+	}
+	return ""
+}
+
+func (m *Model) linkInboxExistingNote(itemID, raw string) error {
+	canonical, err := canonicalPath(raw)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(canonical)
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.New("choose an existing Markdown note inside an authorized vault")
+	}
+	if !strings.EqualFold(filepath.Ext(canonical), ".md") {
+		return errors.New("only Markdown notes can be linked")
+	}
+	authorized := false
+	for _, vault := range m.ws.Vaults {
+		root, err := canonicalPath(vault.Path)
+		if err != nil {
+			continue
+		}
+		if canonical == root || strings.HasPrefix(canonical, root+string(filepath.Separator)) {
+			authorized = true
+			break
+		}
+	}
+	if !authorized {
+		return errors.New("that note is not inside an authorized vault; add its vault first or capture it as a Crow-owned note")
+	}
+	item, ok := m.ws.InboxItem(itemID)
+	if !ok || item.IsFiled() {
+		return errors.New("that Inbox card is no longer active")
+	}
+	err = workspace.Mutate(m.workspacePath, func(loaded *workspace.Workspace) error {
+		for index := range loaded.InboxItems {
+			if loaded.InboxItems[index].ID != itemID {
+				continue
+			}
+			if loaded.InboxItems[index].IsFiled() {
+				return errors.New("that Inbox card is no longer active")
+			}
+			loaded.InboxItems[index].NotePath = canonical
+			loaded.InboxItems[index].NoteKind = "existing"
+			loaded.InboxItems[index].NoteError = ""
+			return nil
+		}
+		return errors.New("that Inbox card no longer exists")
+	})
+	if err != nil {
+		return err
+	}
+	m.reloadWorkspaceFromDisk()
+	m.setMessage("Linked the Inbox card to existing note "+display.SanitizeLine(filepath.Base(canonical))+". Moving the card will leave that note in place.", false)
+	return nil
+}
+
+func (m *Model) isLeaderKey(msg tea.KeyPressMsg) bool {
+	leader := m.keybindings.Leader
+	if strings.TrimSpace(leader) == "" {
+		leader = "space"
+	}
+	if !strings.Contains(leader, "+") && strings.ToLower(strings.TrimSpace(leader)) != "space" {
+		return len([]rune(strings.TrimSpace(leader))) == 1 && strings.EqualFold(msg.Text, strings.TrimSpace(leader))
+	}
+	return m.sessionBindingMatches(leader, msg)
+}
+
+func (m *Model) sessionContextActions() []actionItem {
+	if !m.sessionsEnabled || m.sessionSnapshot == nil {
+		return nil
+	}
+	var view *sessions.SessionView
+	if target, err := m.resolveSessionTarget(false); err == nil {
+		if byNote := m.hostSessionForNote(target.NotePath); byNote != nil {
+			copy := *byNote
+			view = &copy
+		}
+	}
+	if view == nil {
+		return nil
+	}
+	items := []actionItem{
+		{ID: "session-reset-editor", Title: "Reset editor (Neovim) immediately", Detail: "Restart Neovim on the same note; no confirmation", Enabled: true},
+		{ID: "session-reset-agent", Title: "Reset agent conversation", Detail: "Start a new conversation; previous stays in history", Enabled: true},
+		{ID: "session-reset-both", Title: "Reset editor and agent", Detail: "Immediate editor reset and new agent conversation", Enabled: true},
+	}
+	if view.Interrupted {
+		items = append(items, actionItem{ID: "session-fresh-start", Title: "Start a fresh session", Detail: "Previous host was interrupted; saved files and history remain", Enabled: true})
+	}
+	if len(view.History) > 0 {
+		items = append(items, actionItem{ID: "session-history", Title: "Session history…", Detail: fmt.Sprintf("%d previous conversation(s)", len(view.History)), Enabled: true})
+	}
+	return items
+}
+
+func (m *Model) runSessionAction(id string) bool {
+	if !strings.HasPrefix(id, "session-") {
+		return false
+	}
+	if id == "session-history" {
+		view, ok := m.currentSessionView()
+		if !ok {
+			target, err := m.resolveSessionTarget(false)
+			if err != nil {
+				m.setMessage(err.Error(), true)
+				return true
+			}
+			if host := m.hostSessionForNote(target.NotePath); host != nil {
+				m.sessionKey = host.Key
+				view = *host
+				ok = true
+				m.mode = ModeSession
+				m.syncSessionResize()
+			}
+		}
+		if !ok {
+			m.setMessage("No session history is available for the selected card.", false)
+			return true
+		}
+		m.sessionHistoryOpen = true
+		m.sessionHistoryPos = max(0, len(view.History)-1)
+		return true
+	}
+	view, ok := m.currentSessionView()
+	if !ok {
+		target, err := m.resolveSessionTarget(false)
+		if err != nil {
+			m.setMessage(err.Error(), true)
+			return true
+		}
+		host := m.hostSessionForNote(target.NotePath)
+		if host == nil {
+			m.setMessage("No live Neovim/agent session exists for the selected card.", false)
+			return true
+		}
+		m.sessionKey = host.Key
+		view = *host
+		ok = true
+	}
+	if !ok {
+		return true
+	}
+	op := map[string]string{
+		"session-reset-editor": "reset-editor",
+		"session-reset-agent":  "reset-agent",
+		"session-reset-both":   "reset-both",
+		"session-fresh-start":  "fresh-start",
+	}[id]
+	if op == "" {
+		return false
+	}
+	m.sessionRequest(sessions.Request{Op: op, Key: view.Key})
+	return true
+}

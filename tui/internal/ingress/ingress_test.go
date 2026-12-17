@@ -341,3 +341,97 @@ func TestCaptureIsIdempotentAcrossProcesses(t *testing.T) {
 		t.Errorf("active inbox = %#v, want one", ws.ActiveInbox())
 	}
 }
+
+func TestCaptureImmediatelyCreatesOwnedNoteWithFrontMatterEvenIfNeverOpened(t *testing.T) {
+	service, dir := newService(t)
+	folder := filepath.Join(dir, "Inbox")
+	result, err := service.CaptureURL("crow://add-card?title=Plan%20the%20launch&origin=Alfred&body=Selected%20text&url=https%3A%2F%2Fexample.test%2Fx&requestId=note-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := result.Outcome.Item
+	if item.NotePath == "" || item.NoteKind != "crow" || item.NoteError != "" {
+		t.Fatalf("item = %#v", item)
+	}
+	if filepath.Dir(item.NotePath) != folder {
+		t.Fatalf("note folder = %q, want %q", filepath.Dir(item.NotePath), folder)
+	}
+	data, err := os.ReadFile(item.NotePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{"---\n", "title: Plan the launch", "origin: Alfred", "source_url: https://example.test/x", "captured:", "request_id: note-1", "# Plan the launch", "Selected text"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("note missing %q:\n%s", want, text)
+		}
+	}
+	// A second item with the same title gets a unique note name.
+	second, err := service.CaptureURL("crow://add-card?title=Plan%20the%20launch&requestId=note-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Outcome.Item.NotePath == item.NotePath || !strings.HasSuffix(second.Outcome.Item.NotePath, "Plan the launch 2.md") {
+		t.Fatalf("second note path = %q, first %q", second.Outcome.Item.NotePath, item.NotePath)
+	}
+}
+
+func TestFailedCaptureNoteCreationRetainsItemAndRetriesWithoutDuplicates(t *testing.T) {
+	service, dir := newService(t)
+	blocker := filepath.Join(dir, "not-a-folder")
+	if err := os.WriteFile(blocker, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := workspace.Mutate(service.WorkspacePath, func(ws *workspace.Workspace) error {
+		ws.CaptureFolder = blocker
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := service.CaptureURL("crow://add-card?title=Retry%20me&origin=CLI&body=Keep%20this&requestId=retry-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := result.Outcome.Item
+	if len(result.Outcome.Item.NoteError) == 0 || item.NotePath != "" {
+		t.Fatalf("failed note creation item = %#v", item)
+	}
+	ws, _ := workspace.Load(service.WorkspacePath)
+	if len(ws.ActiveInbox()) != 1 || ws.ActiveInbox()[0].Body != "Keep this" {
+		t.Fatalf("capture was not retained: %#v", ws.ActiveInbox())
+	}
+	// Fix the configured folder and retry through the same item.
+	fixed := filepath.Join(dir, "Inbox")
+	if err := workspace.Mutate(service.WorkspacePath, func(ws *workspace.Workspace) error {
+		ws.CaptureFolder = fixed
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := service.RetryNote(item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.Outcome.Item.NotePath == "" || retried.Outcome.Item.NoteError != "" || len(retried.Outcome.Item.NotePath) == 0 {
+		t.Fatalf("retry item = %#v", retried.Outcome.Item)
+	}
+	if _, err := os.Stat(retried.Outcome.Item.NotePath); err != nil {
+		t.Fatal(err)
+	}
+	// Repeating the capture request must not create another Inbox item or note.
+	repeat, err := service.CaptureURL("crow://add-card?title=Retry%20me&origin=CLI&body=Keep%20this&requestId=retry-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repeat.Outcome.Created || repeat.Outcome.Item.ID != item.ID {
+		t.Fatalf("repeat = %#v", repeat)
+	}
+	ws, _ = workspace.Load(service.WorkspacePath)
+	if len(ws.ActiveInbox()) != 1 {
+		t.Fatalf("active inbox = %#v, want one", ws.ActiveInbox())
+	}
+	entries, _ := os.ReadDir(fixed)
+	if len(entries) != 1 {
+		t.Fatalf("notes in fixed folder = %d, want one", len(entries))
+	}
+}

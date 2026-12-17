@@ -111,6 +111,9 @@ func (w *Workspace) CommitCapture(request capture.Request, title, notePath strin
 		RequestID:          request.RequestID,
 		ReferenceAvailable: true,
 	}
+	if strings.TrimSpace(notePath) != "" {
+		item.NoteKind = "crow"
+	}
 	if reference != nil {
 		item.Reference = &reference.Reference
 		item.ReferenceAvailable = reference.Available

@@ -3,6 +3,7 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"crow/tui/internal/display"
 	"crow/tui/internal/linkage"
 	"crow/tui/internal/markdown"
+	"crow/tui/internal/projects"
 	"crow/tui/internal/workspace"
 )
 
@@ -36,6 +38,17 @@ func (m *Model) handlePromptKey(msg tea.KeyPressMsg) tea.Cmd {
 		if m.prompt != nil && m.prompt.kind == "capture-folder" {
 			m.pendingFile = nil
 			m.pendingDone = nil
+		}
+		if m.prompt != nil && m.prompt.kind == "merge-key" {
+			m.mergeResolve = nil
+			m.noteCollision = nil
+			m.mode = ModeNormal
+			m.prompt = nil
+			m.setMessage("Cancelled the note move; both notes and the board were left unchanged.", false)
+			return nil
+		}
+		if m.prompt != nil && m.prompt.kind == "project-folder" {
+			m.pendingProjectOpen = nil
 		}
 		m.mode = ModeNormal
 		m.prompt = nil
@@ -140,8 +153,41 @@ func (m *Model) submitPrompt() tea.Cmd {
 		}
 		return nil
 	}
+	if kind == "merge-key" {
+		done := m.submitMergeKey(value)
+		if !done {
+			m.openMergeKeyPrompt()
+			return nil
+		}
+		m.finishMerge()
+		return nil
+	}
+	if kind == "project-folder" {
+		target := m.pendingProjectOpen
+		if target == nil {
+			return fail(errors.New("that project prompt is no longer active"))
+		}
+		folder, pathErr := canonicalPath(value)
+		if pathErr != nil {
+			return fail(pathErr)
+		}
+		info, statErr := os.Stat(folder)
+		if statErr != nil || !info.IsDir() {
+			return fail(errors.New("enter an existing folder for this project"))
+		}
+		if setErr := projects.Set(m.projectsPath, target.Project, folder); setErr != nil {
+			return fail(setErr)
+		}
+		m.pendingProjectOpen = nil
+		m.prompt = nil
+		m.mode = ModeNormal
+		return m.openHostAgentWithFolder(*target, folder)
+	}
 	var err error
 	switch kind {
+	case "inbox-link-note":
+		pendingItemID := m.prompt.pendingID
+		err = m.linkInboxExistingNote(pendingItemID, value)
 	case "inbox-new":
 		if value == "" {
 			return fail(errors.New("Enter a title for the Inbox card."))
@@ -437,6 +483,7 @@ func (m *Model) contextActions() []actionItem {
 	items = append(items[:len(items)-1], m.automationContextActions()...)
 	items = append(items, m.t3ContextActions()...)
 	items = append(items, m.agentContextActions()...)
+	items = append(items, m.sessionContextActions()...)
 	items = append(items, help)
 	return items
 }
@@ -516,6 +563,12 @@ func (m *Model) runAction(id string) tea.Cmd {
 	}
 	if handled, cmd := m.runAgentAction(id); handled {
 		return cmd
+	}
+	if id == "session-edit-note" {
+		return m.startHostEditCard()
+	}
+	if m.runSessionAction(id) {
+		return nil
 	}
 	switch id {
 	case "edit":
@@ -901,11 +954,12 @@ func (m *Model) helpLines() []string {
 		"",
 		"Daily workflow",
 		"  e                    edit focused note in $VISUAL or $EDITOR",
+		"  space space          edit the selected card note in Neovim full-screen (reuses a live editor)",
 		"  shift+arrows         move the selected card left/down/up/right",
 		"  shift+h/j/k/l        move the selected card left/down/up/right",
 		"  shift+backspace      on a board: delete the focused card",
 		"  space                leader popup · key sequences, arrows, enter",
-		"  space shift+A        open an in-Crow agent session for the focused card",
+		"  space shift+A        open Neovim + agent CLI split (live session host, survives navigation/relaunch)",
 		"  space j p            join a prompt snapshot (built-in Write a spec first)",
 		"  space j f            join an existing file as read-only context",
 		"  space j x / j c      remove the last join / clear all joins",
@@ -938,13 +992,25 @@ func (m *Model) helpLines() []string {
 		"  • Standalone board columns use the actual terminal width; arrows follow focus horizontally.",
 		"",
 		"Editing and safety",
-		"  • edits go to an isolated draft; exiting the editor attempts a guarded save",
+		"  • double leader opens the card note (unlinked board cards convert to a note beside the board)",
+		"  • the legacy e edit still uses an isolated draft with a guarded save",
 		"  • an external change keeps the draft and never overwrites the disk file",
 		"  • board moves rewrite only that board; legacy workspace placement records stay compatible",
 		"  • locked cards are readable but cannot be edited or moved",
 		"  • CROW_LOCK_FIXTURE provides development-only advisory locks",
 		"",
-		"Agent panel",
+		"Persistent Neovim / agent session",
+		"  ctrl+g               switch pane focus (split)",
+		"  ctrl+o               return to split from full-screen editor",
+		"  ctrl+b               return to board; processes keep running in the background host",
+		"  ctrl+r               reset editor immediately (no confirmation)",
+		"  ctrl+n               reset agent (previous conversation stays in history)",
+		"  ctrl+shift+r         reset editor and agent together",
+		"  ctrl+t               session history; enter resumes a restorable conversation",
+		"  configurable in     keybindings.json beside the workspace or CROW_KEYBINDINGS_PATH",
+		"  project folders     project-folders.json beside the workspace or CROW_PROJECT_FOLDERS_PATH",
+		"",
+		"Agent panel (legacy injected adapter)",
 		"  tab                  switch terminal/draft focus (Escape follows focus)",
 		"  ctrl+s / ctrl+z      save the Crow draft / undo the last applied edit",
 		"  ctrl+v               toggle Direct apply and Review changes",

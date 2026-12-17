@@ -75,6 +75,8 @@ func Run(args []string, env Env) int {
 		return runSettings(args[1:], env)
 	case "t3":
 		return runT3(args[1:], env)
+	case "host":
+		return runHost(args[1:], env)
 	case "handle-url":
 		return runHandleURL(args[1:], env)
 	case "help", "--help", "-h":
@@ -632,6 +634,7 @@ func captureService(env Env, folder string) (ingress.Service, error) {
 		StagingRoot:     staging,
 		AttachmentsRoot: attachments,
 		Folder:          folder,
+		DefaultFolder:   capture.DefaultInboxFolder(path, env.Getenv),
 		Now:             env.Now,
 		Committed:       captureCommittedHook(env),
 	}, nil
@@ -763,8 +766,11 @@ Usage:
   crow t3 status [--json]
   crow t3 complete (--card <key> | --card-id <id> --board <path>) [--json]
   crow t3 poll [--json]
+  crow host serve --root DIR [--workspace PATH]   detached session host
+  crow host status|snapshot|stop [--root DIR] [--json]
 
 Exit codes: 0 success, 2 incomplete capture retained for recovery, 1 failure.
-CROW_WORKSPACE_PATH selects the terminal workspace. CROW_CAPTURE_STAGING and
-CROW_CAPTURE_ATTACHMENTS override the shared staging and attachment roots.
+CROW_WORKSPACE_PATH selects the terminal workspace. CROW_CAPTURE_STAGING,
+CROW_CAPTURE_ATTACHMENTS, CROW_INBOX_FOLDER, CROW_SESSION_ROOT,
+CROW_KEYBINDINGS_PATH and CROW_PROJECT_FOLDERS_PATH override the matching roots.
 `

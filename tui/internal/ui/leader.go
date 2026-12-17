@@ -247,8 +247,16 @@ func (m *Model) handleLeaderKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	page := &menu.pages[len(menu.pages)-1]
+	if m.isLeaderKey(msg) {
+		if len(menu.pages) == 1 && m.sessionsEnabled {
+			m.closeLeader()
+			return m.startHostEditCard()
+		}
+		m.closeLeader()
+		return nil
+	}
 	switch msg.Code {
-	case tea.KeyEscape, tea.KeySpace:
+	case tea.KeyEscape:
 		m.closeLeader()
 	case tea.KeyBackspace:
 		if len(menu.pages) == 1 {

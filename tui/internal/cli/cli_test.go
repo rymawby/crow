@@ -71,8 +71,8 @@ func TestInboxFileWorkflowAndBoardCommands(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "Work") {
 		t.Fatalf("file code/out/err = %d/%q/%q", code, out, errOut)
 	}
-	if _, err := os.Stat(filepath.Join(folder, "reading.md")); err != nil {
-		t.Errorf("backing note missing: %v", err)
+	if item, _ := captured["item"].(map[string]any); item == nil || item["notePath"] == "" {
+		t.Errorf("capture did not create/retain its Markdown note: %#v", captured)
 	}
 
 	board := filepath.Join(dir, "Board.md")
@@ -90,8 +90,11 @@ func TestInboxFileWorkflowAndBoardCommands(t *testing.T) {
 		t.Fatalf("board file code = %d, out %q err %q", code, out, errOut)
 	}
 	data, _ := os.ReadFile(board)
-	if !strings.Contains(string(data), "## Done\n- [ ] Board item") {
+	if !strings.Contains(string(data), "## Done\n- [ ] [[Board item]]") {
 		t.Errorf("board = %q", data)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Board item.md")); err != nil {
+		t.Errorf("Crow-owned note was not moved beside the board: %v", err)
 	}
 	code, _, _ = run(t, env, "inbox", "file", id, "--board", board, "--column", "2")
 	if code == 0 {
