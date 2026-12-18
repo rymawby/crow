@@ -183,7 +183,7 @@ func (m *Model) automationEventForSelection() (automation.Event, bool) {
 		if item == nil || m.board.selection.Col < 0 || m.board.selection.Col >= len(m.board.board.Columns) {
 			return automation.Event{}, false
 		}
-		return boardAutomationEvent(m.board.path, m.board.board.Columns[m.board.selection.Col], *item), true
+		return boardAutomationEvent(m.board.path, m.board.board.Columns, m.board.board.Columns[m.board.selection.Col], *item), true
 	}
 	card := m.focusedCard()
 	if card == nil {
@@ -201,13 +201,41 @@ func workspaceAutomationEvent(card Card, status markdown.Workflow) automation.Ev
 	}
 }
 
-func boardAutomationEvent(path string, column markdown.Column, item markdown.Item) automation.Event {
+func boardAutomationEvent(path string, columns []markdown.Column, column markdown.Column, item markdown.Item) automation.Event {
+	occurrence, occurrences := boardColumnPosition(columns, column.ID, column.Title)
 	return automation.Event{
 		Kind: automation.EventAdded, CardKey: handoff.BoardKey(path, item.ID),
 		ColumnID:   "board:" + path + "#" + strconv.Itoa(column.ID),
 		ColumnName: column.Title, Title: item.Text,
+		ColumnOccurrence: occurrence, ColumnOccurrences: occurrences,
 		SourcePath: path, CardText: boardItemAutomationText(item),
 	}
+}
+
+func boardColumnPosition(columns []markdown.Column, columnID int, title string) (int, int) {
+	title = strings.TrimSpace(title)
+	total, occurrence := 0, 0
+	for _, column := range columns {
+		if strings.TrimSpace(column.Title) != title {
+			continue
+		}
+		total++
+		if column.ID == columnID {
+			occurrence = total
+		}
+	}
+	if occurrence == 0 && total == 1 {
+		occurrence = 1
+	}
+	return occurrence, total
+}
+
+func boardColumnPositionAtPath(path string, columnID int, title string) (int, int) {
+	snapshot, err := safeio.Read(path)
+	if err != nil || !markdown.IsKanbanBoard(snapshot.Text) {
+		return 0, 0
+	}
+	return boardColumnPosition(markdown.ParseBoard(snapshot.Text).Columns, columnID, title)
 }
 
 func boardItemAutomationText(item markdown.Item) string {
@@ -264,7 +292,7 @@ func (m *Model) dispatchBoardCardAdded(path string, columnID, itemID int) {
 		}
 		for _, item := range column.Cards {
 			if item.ID == itemID {
-				m.dispatchAddedCardEvent(boardAutomationEvent(path, column, item))
+				m.dispatchAddedCardEvent(boardAutomationEvent(path, m.board.board.Columns, column, item))
 				return
 			}
 		}
@@ -306,22 +334,10 @@ func (m *Model) dispatchBoardMove(source automation.Event, destination int, prev
 		return
 	}
 	column := columns[destination]
-	event := boardAutomationEvent(m.board.path, column, column.Cards[0])
+	event := boardAutomationEvent(m.board.path, columns, column, column.Cards[0])
 	if previousDestinationColumnID != column.ID {
 		event.PreviousColumnID = "board:" + m.board.path + "#" + strconv.Itoa(previousDestinationColumnID)
 	}
-	total := 0
-	occurrence := 0
-	for _, candidate := range columns {
-		if candidate.Title == column.Title {
-			total++
-			if candidate.ID <= column.ID {
-				occurrence++
-			}
-		}
-	}
-	event.ColumnOccurrence = occurrence
-	event.ColumnOccurrences = total
 	m.dispatchMoveEvents(source, event)
 }
 

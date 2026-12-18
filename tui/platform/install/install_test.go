@@ -149,38 +149,3 @@ func TestLinuxInstallerQuotesCLIAndRegistersBothSchemes(t *testing.T) {
 		}
 	}
 }
-
-// Removing a login item must not need Xcode or Go; it only unloads and deletes
-// one plist.
-func TestLinkageAgentRemoveLoginItemNeedsNoToolchain(t *testing.T) {
-	root := repoRoot(t)
-	home := t.TempDir()
-	binDir := minimalPath(t, "dirname", "rm")
-	launchLog := filepath.Join(home, "launchctl.log")
-	writeExecutable(t, filepath.Join(binDir, "launchctl"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \""+launchLog+"\"\nexit 0\n")
-	loginItem := filepath.Join(home, "Library", "LaunchAgents", "app.crow.terminal.linkage-agent.plist")
-	if err := os.MkdirAll(filepath.Dir(loginItem), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(loginItem, []byte("<plist/>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	output, err := runScript(t, filepath.Join(root, "scripts", "install-macos-linkage-agent.sh"), []string{
-		"HOME=" + home,
-		"PATH=" + binDir,
-	}, "--remove-login-item")
-	if err != nil {
-		t.Fatalf("remove-login-item failed without a toolchain: %v\n%s", err, output)
-	}
-	log, err := os.ReadFile(launchLog)
-	if err != nil {
-		t.Fatalf("read launchctl log: %v", err)
-	}
-	if !strings.Contains(string(log), "bootout") {
-		t.Fatalf("launchctl bootout was not attempted\ngot:\n%s", log)
-	}
-	if _, err := os.Stat(loginItem); !os.IsNotExist(err) {
-		t.Fatalf("the login item plist was not removed: %v", err)
-	}
-}

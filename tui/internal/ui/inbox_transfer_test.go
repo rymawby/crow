@@ -464,6 +464,7 @@ rules:
   - id: dest-added
     name: Destination added
     column: board:` + canonicalBoard + `#4
+    columnName: Done
     event: added
     action:
       type: script

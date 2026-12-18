@@ -168,7 +168,7 @@ func TestExternalBoardEditRefreshesTheOpenBoardAndDispatchesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := "version: 1\nrules:\n  - id: board-add\n    name: Board add\n    column: '" + observation.BoardColumnID(canonicalBoard, columnID) +
-		"'\n    event: added\n    action:\n      type: script\n      script: /scripts/add.sh\n    completion: manual\n"
+		"'\n    columnName: Done\n    event: added\n    action:\n      type: script\n      script: /scripts/add.sh\n    completion: manual\n"
 	if err := os.WriteFile(filepath.Join(folder, "rules.yaml"), []byte(rules), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestOwnBoardMoveIsNotReportedAsAnExternalChange(t *testing.T) {
 	}
 	destination := observation.BoardColumnID(canonicalBoard, board.Columns[1].ID)
 	rules := "version: 1\nrules:\n  - id: board-added\n    name: Board added\n    column: '" + destination +
-		"'\n    event: added\n    action:\n      type: script\n      script: /scripts/add.sh\n    completion: manual\n"
+		"'\n    columnName: Done\n    event: added\n    action:\n      type: script\n      script: /scripts/add.sh\n    completion: manual\n"
 	if err := os.WriteFile(filepath.Join(folder, "rules.yaml"), []byte(rules), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestAmbiguousExternalBoardEditIsReportedWithoutDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := "version: 1\nrules:\n  - id: any-edit\n    name: Any edit\n    column: '" + observation.BoardColumnID(canonicalBoard, board.Columns[0].ID) +
-		"'\n    event: edited\n    action:\n      type: script\n      script: /scripts/edit.sh\n    completion: manual\n"
+		"'\n    columnName: To do\n    event: edited\n    action:\n      type: script\n      script: /scripts/edit.sh\n    completion: manual\n"
 	if err := os.WriteFile(filepath.Join(folder, "rules.yaml"), []byte(rules), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestManualReloadDoesNotEraseAFollowingObservedBoardDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := "version: 1\nrules:\n  - id: done-add\n    name: Done add\n    column: '" + observation.BoardColumnID(canonicalBoard, board.Columns[1].ID) +
-		"'\n    event: added\n    action:\n      type: script\n      script: /scripts/add.sh\n    completion: manual\n"
+		"'\n    columnName: Done\n    event: added\n    action:\n      type: script\n      script: /scripts/add.sh\n    completion: manual\n"
 	if err := os.WriteFile(filepath.Join(folder, "rules.yaml"), []byte(rules), 0o600); err != nil {
 		t.Fatal(err)
 	}

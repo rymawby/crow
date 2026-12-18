@@ -533,7 +533,7 @@ func (m *Model) moveBoard(dx, dy int) {
 	if dy != 0 {
 		vertical = dy
 	}
-	source := boardAutomationEvent(m.board.path, columns[m.board.selection.Col], *item)
+	source := boardAutomationEvent(m.board.path, columns, columns[m.board.selection.Col], *item)
 	previousDestinationColumnID := columns[destination].ID
 	updated, err := markdown.MoveTask(m.board.snapshot.Text, item.ID, columns[destination].ID, vertical)
 	if err != nil {

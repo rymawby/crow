@@ -281,6 +281,7 @@ func (h *Host) DispatchCommitted(event automation.Event, sourceRevision string) 
 	if _, err := h.EnsureBaseline(); err != nil {
 		return DispatchOutcome{}, err
 	}
+	event = h.enrichBoardEvent(event)
 	eventID := automation.ObservedEventID(event, sourceRevision)
 	claimed := false
 	if err := workspace.Mutate(h.workspacePath, func(ws *workspace.Workspace) error {
@@ -297,8 +298,7 @@ func (h *Host) DispatchCommitted(event automation.Event, sourceRevision string) 
 		return DispatchOutcome{EventID: eventID}, err
 	}
 	disk := h.readAutomation()
-	changes := filterLocalColumnBindingChanges(event, h.pendingChanges(ws, disk), disk.rules)
-	recheck := h.dispatchRecheck(disk.rulesText)
+	changes := h.pendingChanges(ws, disk)
 	result := automation.Dispatch(automation.DispatchRequest{
 		Event:            event,
 		Rules:            disk.rules,
@@ -309,10 +309,8 @@ func (h *Host) DispatchCommitted(event automation.Event, sourceRevision string) 
 		FrontMatter:      h.frontMatterSetter(),
 		WorkingDirectory: h.automationFolder(),
 		Now:              h.nowTime(),
-		Recheck: func() []automation.PendingChange {
-			return filterLocalColumnBindingChanges(event, recheck(), disk.rules)
-		},
-		ScriptRevision: h.reviewScript(ws.Automation.Acknowledgment),
+		Recheck:          h.dispatchRecheck(disk.rulesText),
+		ScriptRevision:   h.reviewScript(ws.Automation.Acknowledgment),
 	})
 	outcome := DispatchOutcome{Dispatched: true, EventID: eventID, Runs: result.Runs, Pending: result.PendingChanges}
 	if len(result.Runs) > 0 {
@@ -322,37 +320,6 @@ func (h *Host) DispatchCommitted(event automation.Event, sourceRevision string) 
 		}
 	}
 	return outcome, nil
-}
-
-// filterLocalColumnBindingChanges carries a reviewed board-column selector
-// across a committed local move when the destination heading line shifted and
-// EventMatchesColumn proves the heading name/fingerprint still identifies it.
-// External observation and all other bindings keep their normal pause review.
-func filterLocalColumnBindingChanges(event automation.Event, changes []automation.PendingChange, rules automation.RuleSet) []automation.PendingChange {
-	if event.PreviousColumnID == "" {
-		return changes
-	}
-	filtered := make([]automation.PendingChange, 0, len(changes))
-	for _, change := range changes {
-		if change.Kind != automation.ChangeBinding {
-			filtered = append(filtered, change)
-			continue
-		}
-		var remaining []string
-		for _, id := range change.AffectedRuleIDs {
-			rule, ok := rules.Rule(id)
-			if ok && rule.ColumnID == event.PreviousColumnID && automation.EventMatchesColumn(event, rule) {
-				continue
-			}
-			remaining = append(remaining, id)
-		}
-		if len(remaining) == 0 {
-			continue
-		}
-		change.AffectedRuleIDs = remaining
-		filtered = append(filtered, change)
-	}
-	return filtered
 }
 
 // Rerun dispatches one explicitly chosen rule again without claiming a new
@@ -375,6 +342,7 @@ func (h *Host) Rerun(event automation.Event, ruleID string) (DispatchOutcome, er
 	if err != nil {
 		return DispatchOutcome{}, err
 	}
+	event = h.enrichBoardEvent(event)
 	changes := h.pendingChanges(ws, disk)
 	result := automation.Dispatch(automation.DispatchRequest{
 		Event:            event,
@@ -428,9 +396,10 @@ func (h *Host) MatchingRules(event automation.Event) ([]automation.Rule, error) 
 	if disk.rulesErr != nil {
 		return nil, disk.rulesErr
 	}
+	event = h.enrichBoardEvent(event)
 	var matches []automation.Rule
 	for _, rule := range disk.rules.OrderedRules() {
-		if !rule.Enabled || rule.Event != event.Kind || rule.ColumnID != event.ColumnID {
+		if !rule.Enabled || rule.Event != event.Kind || !automation.EventMatchesColumn(event, rule) {
 			continue
 		}
 		if !event.Matches(rule) {
@@ -439,6 +408,98 @@ func (h *Host) MatchingRules(event automation.Event) ([]automation.Rule, error) 
 		matches = append(matches, rule)
 	}
 	return matches, nil
+}
+
+// enrichBoardEvent fills the current heading name and uniqueness count from the
+// board file for board-card events. The event's revision line id stays intact.
+// A named rule therefore follows a unique heading after shifts while duplicate
+// headings, missing headings or an unreadable board fail conservative matching.
+func (h *Host) enrichBoardEvent(event automation.Event) automation.Event {
+	path, columnID, ok := automation.ParseBoardSelector(event.ColumnID)
+	if !ok {
+		return event
+	}
+	snapshot, err := safeio.Read(path)
+	if err != nil || !markdown.IsKanbanBoard(snapshot.Text) {
+		event.ColumnOccurrences = 0
+		event.ColumnOccurrence = 0
+		return event
+	}
+	columns := markdown.ParseBoard(snapshot.Text).Columns
+	var line *markdown.Column
+	if columnID >= 0 {
+		for index := range columns {
+			if columns[index].ID == columnID {
+				line = &columns[index]
+				break
+			}
+		}
+	}
+	name := strings.TrimSpace(event.ColumnName)
+	if name == "" && line != nil {
+		name = strings.TrimSpace(line.Title)
+		event.ColumnName = line.Title
+	}
+	if name == "" {
+		event.ColumnOccurrences = 0
+		event.ColumnOccurrence = 0
+		return event
+	}
+	total, occurrence := 0, 0
+	for _, column := range columns {
+		if strings.TrimSpace(column.Title) != name {
+			continue
+		}
+		total++
+		if line != nil && column.ID == line.ID {
+			occurrence = total
+		}
+	}
+	if occurrence == 0 && total == 1 {
+		occurrence = 1
+	}
+	event.ColumnOccurrences = total
+	event.ColumnOccurrence = occurrence
+	return event
+}
+
+func boardColumnPositionAtPath(path string, columnID int, title string) (int, int) {
+	snapshot, err := safeio.Read(path)
+	if err != nil || !markdown.IsKanbanBoard(snapshot.Text) {
+		return 0, 0
+	}
+	columns := markdown.ParseBoard(snapshot.Text).Columns
+	title = strings.TrimSpace(title)
+	lineTitle := ""
+	for _, column := range columns {
+		if column.ID == columnID {
+			lineTitle = strings.TrimSpace(column.Title)
+			break
+		}
+	}
+	if title == "" {
+		title = lineTitle
+	}
+	if title == "" {
+		return 0, 0
+	}
+	total, occurrence := 0, 0
+	for _, column := range columns {
+		if strings.TrimSpace(column.Title) != title {
+			continue
+		}
+		total++
+		if column.ID == columnID {
+			occurrence = total
+		}
+	}
+	if occurrence == 0 && total == 1 {
+		occurrence = 1
+	}
+	if lineTitle != "" && lineTitle != title && total > 1 {
+		occurrence = 0
+	}
+	return occurrence, total
 }
 
 // CaptureEvent builds the committed Inbox event. Card and linked-note content
@@ -481,6 +542,7 @@ func FilingEvent(result filing.Result, workflow markdown.Workflow) automation.Ev
 		event.CardKey = "board:" + path + "#" + strconv.Itoa(itemID)
 		event.ColumnID = "board:" + path + "#" + strconv.Itoa(result.ColumnID)
 		event.ColumnName = result.ColumnTitle
+		event.ColumnOccurrence, event.ColumnOccurrences = boardColumnPositionAtPath(path, result.ColumnID, result.ColumnTitle)
 		event.SourcePath = path
 		if text, ok := boardItemTextAtPath(path, itemID); ok {
 			event.CardText = text

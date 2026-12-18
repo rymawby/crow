@@ -71,17 +71,22 @@ type Scan struct {
 // Change is one derived card transition. Revision is the observed source
 // revision after the transition; callers use it for durable deduplication.
 type Change struct {
-	Kind        Kind
-	Path        string
-	CardKey     string
-	ColumnID    string
-	ColumnName  string
-	Title       string
-	ItemID      int
-	Revision    string
-	Origin      string
-	Tags        []string
-	FrontMatter map[string]string
+	Kind       Kind
+	Path       string
+	CardKey    string
+	ColumnID   string
+	ColumnName string
+	// ColumnOccurrence and ColumnOccurrences describe the heading in the
+	// observed revision so named board rules can follow unique headings and
+	// pause ambiguous duplicates.
+	ColumnOccurrence  int
+	ColumnOccurrences int
+	Title             string
+	ItemID            int
+	Revision          string
+	Origin            string
+	Tags              []string
+	FrontMatter       map[string]string
 	// MoveFrom is the previous card key when this Added change is the
 	// destination half of one observed move.
 	MoveFrom string
@@ -390,7 +395,7 @@ func diffBoard(before, after BoardTarget) ([]Change, []Suppressed) {
 				continue
 			}
 			if !sameCardBody(oldCard.card, newCard.card) {
-				changes = append(changes, boardChange(after.Path, Edited, newCard, after.Revision, ""))
+				changes = append(changes, boardChange(after, Edited, newCard, after.Revision, ""))
 			}
 		}
 	}
@@ -419,34 +424,34 @@ func diffBoard(before, after BoardTarget) ([]Change, []Suppressed) {
 	}
 
 	for _, pair := range pairs {
-		if columnIdentityStable(after, pair.removed.columnID, pair.removed.columnTitle) {
-			changes = append(changes, boardChange(after.Path, Removed, pair.removed, after.Revision, ""))
+		if columnIdentityStable(before, after, pair.removed.columnID, pair.removed.columnTitle) {
+			changes = append(changes, boardChange(after, Removed, pair.removed, after.Revision, ""))
 		} else {
 			suppressed = append(suppressed, Suppressed{
 				Path: after.Path, Identity: pair.removed.card.Title,
-				Reason: "the source column identity shifted with this revision; rebind before the Removed event can run",
+				Reason: "the source heading is missing or ambiguous across the board revisions",
 			})
 		}
-		changes = append(changes, boardChange(after.Path, Added, pair.added, after.Revision, boardCardKey(before.Path, pair.removed.card.ID)))
+		changes = append(changes, boardChange(after, Added, pair.added, after.Revision, boardCardKey(before.Path, pair.removed.card.ID)))
 	}
 	for _, removed := range removals {
 		if removed.card.ID < 0 {
 			continue
 		}
-		if !columnIdentityStable(after, removed.columnID, removed.columnTitle) {
+		if !columnIdentityStable(before, after, removed.columnID, removed.columnTitle) {
 			suppressed = append(suppressed, Suppressed{
 				Path: after.Path, Identity: removed.card.Title,
-				Reason: "the source column identity shifted with this revision; rebind before the Removed event can run",
+				Reason: "the source heading is missing or ambiguous across the board revisions",
 			})
 			continue
 		}
-		changes = append(changes, boardChange(after.Path, Removed, removed, after.Revision, ""))
+		changes = append(changes, boardChange(after, Removed, removed, after.Revision, ""))
 	}
 	for _, added := range additions {
 		if added.card.ID < 0 {
 			continue
 		}
-		changes = append(changes, boardChange(after.Path, Added, added, after.Revision, ""))
+		changes = append(changes, boardChange(after, Added, added, after.Revision, ""))
 	}
 	sortBoardChanges(changes)
 	return changes, suppressed
@@ -505,22 +510,52 @@ func logicalColumn(board BoardTarget, columnID int) string {
 	return ""
 }
 
-func columnIdentityStable(after BoardTarget, columnID int, title string) bool {
-	for _, column := range after.Columns {
-		if column.ID == columnID {
-			return strings.TrimSpace(column.Title) == strings.TrimSpace(title)
+func columnIdentityStable(before, after BoardTarget, columnID int, title string) bool {
+	_, beforeCount := boardColumnOccurrences(before, columnID, title)
+	_, afterCount := boardColumnOccurrences(after, columnID, title)
+	if beforeCount == 1 && afterCount == 1 {
+		return true
+	}
+	// Keep reporting moves between duplicate columns at their original
+	// positions. The binding layer still prevents ambiguous rules running.
+	if beforeCount > 1 && afterCount > 1 {
+		for _, column := range after.Columns {
+			if column.ID == columnID {
+				return strings.TrimSpace(column.Title) == strings.TrimSpace(title)
+			}
 		}
 	}
 	return false
 }
 
-func boardChange(path string, kind Kind, located locatedCard, revision, moveFrom string) Change {
+func boardChange(board BoardTarget, kind Kind, located locatedCard, revision, moveFrom string) Change {
+	occurrence, occurrences := boardColumnOccurrences(board, located.columnID, located.columnTitle)
 	return Change{
-		Kind: kind, Path: path, CardKey: boardCardKey(path, located.card.ID),
-		ColumnID: BoardColumnID(path, located.columnID), ColumnName: located.columnTitle,
+		Kind: kind, Path: board.Path, CardKey: boardCardKey(board.Path, located.card.ID),
+		ColumnID: BoardColumnID(board.Path, located.columnID), ColumnName: located.columnTitle,
+		ColumnOccurrence: occurrence, ColumnOccurrences: occurrences,
 		Title: located.card.Title, ItemID: located.card.ID, Revision: revision, MoveFrom: moveFrom,
 		CardText: cardBodyText(located.card),
 	}
+}
+
+func boardColumnOccurrences(board BoardTarget, columnID int, title string) (int, int) {
+	title = strings.TrimSpace(title)
+	total := 0
+	occurrence := 0
+	for _, column := range board.Columns {
+		if strings.TrimSpace(column.Title) != title {
+			continue
+		}
+		total++
+		if column.ID == columnID {
+			occurrence = total
+		}
+	}
+	if occurrence == 0 && total == 1 {
+		occurrence = 1
+	}
+	return occurrence, total
 }
 
 func cardBodyText(card BoardCard) string {

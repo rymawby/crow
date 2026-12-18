@@ -1,0 +1,33 @@
+# 033 — Retire the native macOS Swift/AppKit app and macOS helper adapters
+
+Status: accepted
+
+Date: 2026-12-18
+
+Supersedes the native SwiftUI/AppKit product decision in [ADR 005](005-native-ui-and-locks.md) (while retaining its development fixture lock provider), the statement in [ADR 013](013-terminal-workspace-and-coordination.md) that the macOS app remains the native surface, the instruction in [the TUI-only cutover spec](../specs/2026-12-14-tui-only-cutover.md) to preserve the Swift implementation as reference code, and the macOS AppKit URL shim, menu-bar/hotkey agent and bundled bookmark resolver provisions in [ADR 015](015-portable-linkage-actions-and-adapters.md) and [ADR 014](014-terminal-ingress-and-migration.md). The terminal workspace, coordination, portable ingress, Linux adapters, Linkage actions, migration and later records remain in force.
+
+## Context
+
+Crow's terminal runtime under `tui/` now owns the supported macOS and Linux workflow: Markdown projection, guarded and revision-checked file writes, standalone Obsidian Kanban boards, Inbox capture and filing, Alfred capture through the portable CLI, Linkage import/actions, T3 handoff, column automation, detached Neovim/agent sessions and the Inbox dashboard. Its workspace is deliberately separate from the legacy native JSON; existing native workspaces and Linkage preferences are imported explicitly from copied files.
+
+The repository first retired the native SwiftUI/AppKit app, its Xcode/SPM project, native tests, native build script and app-only design export, while temporarily keeping thin Swift AppKit helpers under `tui/platform/macos/`. Finishing the Go-only cleanup removes those helpers too: they still required `swiftc` and Xcode Command Line Tools, packaged macOS app bundles and launch/login-item plumbing, and kept Swift/AppKit-specific packaging tests and documentation in a Go-only repository.
+
+## Decision
+
+1. Remove the native app implementation, native build and packaging, and native tests from the repository: `Sources/`, `Tests/`, `Crow.xcodeproj/`, `Crow-Info.plist`, `Package.swift`, `Package.resolved`, `project.yml` and `scripts/build-app.sh`.
+2. Remove the app-only visual export and design-study assets (`exports/` and `design-handoff/`). Prism styling remains implemented in Go for the terminal; the removed handoff remains available only in git history.
+3. Remove the remaining Swift/AppKit OS helpers and their packaging: `tui/platform/macos/` (`CrowURLHandler`, `CrowLinkageAgent`, `CrowBookmarkResolver` and their plists), `scripts/install-macos-url-handler.sh`, `scripts/install-macos-linkage-agent.sh`, the macOS packaging tests and the Linkage login-item removal test. No maintained Crow installer registers a macOS URL handler, menu-bar item, login item or global hotkey, or bundles a bookmark resolver.
+4. The standalone Go module under `tui/` is the sole maintained front end and domain runtime on macOS and Linux. Its TUI and headless commands share the terminal workspace. Portable Go commands (`handle-url`, `capture-url`, `capture`, `link`, `linkage`, `migrate-native`), the Linux desktop installer/entry, Go platform packages and their import paths remain. `CROW_BOOKMARK_RESOLVER` remains an explicit hook for a user-supplied external resolver; without one, bookmark-only Linkage records stay visible as unresolved with relink guidance.
+5. Keep the Alfred workflow source, tracked `.alfredworkflow` archive and build script; it sends captures to the portable `crow` CLI through `CROW_CAPTURE_CLI`. This decision changes no Alfred workflow code, Go TUI/CLI behavior, schema or column semantics.
+6. Keep explicit read-only migration compatibility: copied legacy workspace JSON remains importable through `crow migrate-native`, and Linkage preferences through `crow link import`. Go fixture and interop tests for native workspace shapes, captured attachments, duplicate headings, revisions and locks remain. Legacy native JSON is never used as writable terminal state.
+7. Update active contributor and user documentation (`AGENTS.md`, `README.md`, `SPEC.md`, `docs/ARCHITECTURE.md`, `docs/FEATURES.md`, `docs/TERMINAL-PARITY.md`, `tui/platform/README.md` and the Alfred source notes) to disclose the user-facing removals: the optional macOS URL handler, Linkage menu-bar/global-hotkey agent, launch-at-login item and bundled bookmark resolver are no longer shipped or installed. Users can still call the portable CLI directly, register a third-party handler for `crow://`/`linkage://`, use the Linux desktop installer, or configure Alfred with `CROW_CAPTURE_CLI`. Historical feature specs, ADRs and handoff evidence remain historical records; they may mention old Swift tests/builds or installed helpers where they document past evidence, but must not be presented as active build or installation instructions. Remove dead links to retired files.
+8. Do not touch user notes, real workspaces, Linkage preferences, already-installed handlers/apps, real Alfred workflows or unrelated Go work.
+
+## Consequences
+
+- Contributors and users no longer build or test a Swift package, Xcode project, `swiftc` helper or `Crow.app`; `swift test`, `xcodebuild`, `scripts/build-app.sh` and the macOS helper installers are not supported workflows.
+- The Go terminal binary is the only maintained Crow front end on macOS and Linux. macOS has no bundled `crow://`/`linkage://` LaunchServices handler, menu-bar agent, global hotkey registration, launch-at-login installer or bookmark resolver binary; previous installs are left untouched and can still invoke the CLI if present, but are no longer built or updated from this repository.
+- Existing terminal workspaces, standalone boards, Inbox records, Linkage history, automation rules, Alfred captures through the CLI and migration fixtures keep working without a Swift runtime.
+- Linkage global capture and menu-bar actions on macOS and Linux use the portable CLI/TUI: explicit `crow capture --path/--url`, `crow link capture` with `CROW_LINKAGE_CAPTURE_CMD` on either platform, Linkage history in the TUI (`Ctrl+L`), actions from `crow link` and explicit relinking. Imported hotkey preferences remain visible through `crow link prefs` and workspace migration but are not registered globally by Crow.
+- The legacy SwiftUI accessibility/UI verification record and macOS app-bundle packaging evidence are historical. Active verification is Go behavior tests, Linux installer tests, Alfred workflow build checks, cross-builds and disposable PTY fixtures, with remaining platform limits documented in the terminal specs and handoffs.
+- Removing source and design files is destructive only to repository history at HEAD; git retains the prior implementation, helpers and handoff for reference.

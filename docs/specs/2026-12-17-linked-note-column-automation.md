@@ -28,7 +28,7 @@ version: 1
 rules:
   - id: crow-backlog-project
     name: Set Crow project in Backlog
-    column: 'board:/absolute/path/to/YourBoard.md#5'
+    column: 'board:/absolute/path/to/YourBoard.md'
     columnName: Backlog
     event: added
     action:
@@ -37,7 +37,7 @@ rules:
       value: Crow
 ```
 
-- `column` binds to the stable board-column selector `board:<absolute board path>#<column heading line id>` in the current board revision. The terminal rules screen (`Space u r`, `c` to assign a column), the leader/palette actions and the native Settings rule list surface the existing selectors and acknowledgment state. Duplicate headings keep their identity and recorded `columnName` / occurrence fingerprint; ambiguous or stale selectors pause as **Skipped**.
+- `column` identifies the board and `columnName` identifies its unique heading. Use the terminal rules screen (`Space u r`, then `c`) to assign a column. Existing named rules with a numeric selector also resolve by name. See the [name-based binding spec](2026-12-18-automation-column-names.md).
 - `property` is required and non-empty. `value` is required and is written as a YAML string scalar. Values that YAML would otherwise coerce (for example `true`) are quoted so they remain strings.
 - Both fields are configuration data only. No card text, link or path becomes executable syntax.
 
@@ -71,7 +71,7 @@ The action itself writes the literal string `Crow`; it does not read or rewrite 
 - Link scanning is a single left-to-right pass over masked card text (fenced and inline code ignored) for wiki links/embeds `[[…]]` / `![[…]]` and Markdown links `[label](target)`. The first link is authoritative: missing, ambiguous, unauthorized, inaccessible, board-self and non-Markdown targets fail without falling through to later links. Wiki links resolve through the authorized vault index with origin-vault precedence; relative Markdown targets resolve from the board's folder and must remain inside an authorized vault/candidate. Fragments and aliases are accepted but do not change the target file.
 - Front matter is updated line-by-line only for the configured top-level key. Comments, nested mappings, other scalar/list fields, body text and original line endings stay intact. Synthetic front matter uses the file's existing preferred line ending. Duplicate keys, malformed YAML, unclosed blocks, non-mapping roots, non-string keys and a non-scalar existing target are rejected without modification.
 - Writes use the observed snapshot revision through the existing coordinated file repository and check advisory locks/dirty drafts before reading and again before saving. A dirty native editor or agent draft for the target note blocks the update; terminal durable editor drafts, agent draft records and live unsaved Neovim buffers in the detached session host also block it. The host queries the running session host's `editor-state` endpoint for any loaded buffer targeting the note (and unresolved Neovim conflicts); a missing host means no detached editor, while an unverifiable live editor query fails closed. A failed action records a normal `.failed` automation run with an actionable message and continues to later matching rules. A successful or no-op update records `.succeeded` with `finishedAt` set immediately, so movement is never left blocked.
-- Existing board-column stale-binding protection is preserved. A committed local same-board move may carry the reviewed pre-move destination selector only when heading name and duplicate-heading fingerprint agree with the post-move column; external observation still pauses shifted selectors for explicit rebind. Rules without a fingerprint on duplicate headings remain paused.
+- Board automation bindings resolve the configured heading against the board. Adding lines above a unique heading does not interrupt the binding.
 
 ## Evidence and remaining work
 
@@ -88,5 +88,5 @@ The action itself writes the literal string `Crow`; it does not read or rewrite 
 
 - The native Swift app has no external file-observation automation dispatcher; external observation and rebind review remain the terminal runtime's existing path. Native coverage is for committed in-app creation, filing, workspace moves and board moves.
 - The terminal host blocks durable workspace editor drafts, agent draft records and live unsaved Neovim buffers owned by the detached session host. Neovim editors outside Crow's session host remain covered by advisory locks and revision checks rather than buffer inspection.
-- Board selectors are revision-scoped line identities. A local committed move carries the previous selector safely when heading identity agrees; an external line shift or duplicate-heading mismatch still pauses as **Skipped** and requires explicit rebind (`Space u b` / Review column bindings). There is no automatic rule rewrite.
+- Missing and duplicate headings require explicit correction. Crow leaves existing rule files intact until the user edits or reassigns a rule.
 - As with every coordinated save on this platform, a non-cooperating writer changing a file between the final revision/lock check and atomic replacement can still win the race; the revision check narrows and reports ordinary conflicts. Files over the existing 5 MB/UTF-8 limits fail as inaccessible instead of being partially rewritten.

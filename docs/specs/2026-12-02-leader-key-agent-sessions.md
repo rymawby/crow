@@ -140,7 +140,8 @@ into an in-Crow session or carry it into a separate T3 Code handoff.
 ## Design and decisions
 
 Reuse the [Leader Key popup design](2026-12-01-leader-key.md#design-and-decisions)
-and [Prism handoff](../../exports/crow-macos-design/README.md). This sketch is
+and the existing terminal-appropriate Prism styling (the native design handoff
+was retired with the native app; see [ADR 033](../adr/033-retire-native-macos-app.md)). This sketch is
 provisional. The joined prompt and session feedback need distinguishable text
 and accessible labels. Position and available actions are open.
 

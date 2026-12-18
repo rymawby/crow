@@ -2,6 +2,8 @@
 
 Date: 2026-12-15
 
+> Historical note (2026-12-18): the macOS URL handler, Linkage menu-bar/hotkey agent, bundled bookmark resolver, their installer scripts and the macOS app-bundle packaging tests documented below were removed by [ADR 033](../adr/033-retire-native-macos-app.md) in the Go-only cleanup. Commands and results below are retained as past evidence, not active installation instructions; the Linux desktop installer and Alfred CLI workflow checks remain active.
+
 Track: TUI-only cutover, installed OS-edge routing, packaging and the startup/migration workflow.
 
 Owned paths: `scripts/install-linux-desktop.sh`, `scripts/install-macos-url-handler.sh`, `scripts/install-macos-linkage-agent.sh`, `tui/platform/macos/CrowURLHandler.swift`, `tui/platform/install` (new tests), `tui/platform/README.md`, and the cutover documentation updates in `README.md`, `docs/ARCHITECTURE.md`, `docs/TERMINAL-PARITY.md` and the cutover spec.

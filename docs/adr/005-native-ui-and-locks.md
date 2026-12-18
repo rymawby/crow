@@ -1,6 +1,6 @@
 # 005 — Native UI and fixture lock provider
 
-Status: accepted; recorded 2026-12-01.
+Status: accepted for the development fixture lock provider; the native SwiftUI/AppKit UI decision is superseded by [ADR 033](033-retire-native-macos-app.md), recorded 2026-12-18. Recorded 2026-12-01.
 
 ## Context
 

@@ -2,7 +2,7 @@
 
 Date: 2026-12-14
 
-Status: accepted
+Status: accepted; the macOS SwiftUI-free AppKit URL shim described below was removed by [ADR 033](033-retire-native-macos-app.md) on 2026-12-18. Portable ingress, the Linux desktop entry and migration decisions remain in force.
 
 Related: [013 — Terminal workspace, drafts and cooperative coordination](013-terminal-workspace-and-coordination.md), [010 — URL capture, Inbox, column automations and Linkage](010-url-capture-inbox-automations.md), [011 — Alfred capture, staged text and durable attachments](011-alfred-capture-and-attachments.md).
 

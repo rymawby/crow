@@ -144,6 +144,7 @@ func ObservationEvent(change observation.Change) automation.Event {
 	}
 	event := automation.Event{
 		Kind: kind, CardKey: change.CardKey, ColumnID: change.ColumnID, ColumnName: change.ColumnName,
+		ColumnOccurrence: change.ColumnOccurrence, ColumnOccurrences: change.ColumnOccurrences,
 		Title: change.Title, Origin: change.Origin,
 		Tags:        append([]string(nil), change.Tags...),
 		FrontMatter: cloneFrontMatter(change.FrontMatter),

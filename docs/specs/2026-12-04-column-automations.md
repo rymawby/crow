@@ -1,5 +1,7 @@
 # Feature: Column automations
 
+Board rule identity now follows the unique heading name. The [name-based binding spec](2026-12-18-automation-column-names.md) supersedes the historical line selector and occurrence rules below.
+
 Status: implemented for rule matching, script dispatch, external-change acknowledgment, skip/completion tracking, Space rerun, T3 run start/settlement through the supported T3 CLI, terminal rule/script inspection, a split plaintext script editor beside an explicitly started interactive shell, guarded external-editor saving for `rules.yaml`, keyboard column assignment, enable/disable, reordering and missing-script creation with exact reviewed revisions, and duplicate-heading occurrence fingerprints for board-column selectors
 
 Date: 2026-12-04

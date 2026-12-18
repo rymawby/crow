@@ -34,7 +34,7 @@ func TestAutomationCLIDispatchFrontMatterActionUsesBoardCardFlags(t *testing.T) 
 		t.Fatal(err)
 	}
 	folder := filepath.Join(dir, "automation")
-	rules := "version: 1\nrules:\n  - id: project-crow\n    name: Set Crow project\n    column: 'board:" + board + "#" + itoa(columnID) + "'\n    event: added\n    action:\n      type: frontmatter\n      property: project\n      value: Crow\n"
+	rules := "version: 1\nrules:\n  - id: project-crow\n    name: Set Crow project\n    column: 'board:" + board + "#" + itoa(columnID) + "'\n    columnName: Backlog\n    event: added\n    action:\n      type: frontmatter\n      property: project\n      value: Crow\n"
 	writeCLIRules(t, folder, rules)
 	env := automationEnv(t, dir, map[string]string{
 		"CROW_WORKSPACE_PATH":    workspacePath,

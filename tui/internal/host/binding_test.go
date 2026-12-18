@@ -15,7 +15,7 @@ import (
 const bindingBoardBefore = "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n## Done\n- [ ] Beta\n"
 
 // Shifted by one column: every heading below the insertion moves down four
-// lines, so the rule's numeric selector now points at "To do".
+// lines, so the rule's legacy numeric selector now points at "To do".
 const bindingBoardAfter = "---\nkanban-plugin: board\n---\n## New\n- [ ] Gamma\n## To do\n- [ ] Alpha\n## Done\n- [ ] Beta\n"
 
 func bindingColumnID(t *testing.T, path, title string) int {
@@ -40,6 +40,12 @@ func bindingRulesFor(t *testing.T, boardPath string, columnID int) string {
 		"    columnName: Done\n    event: added\n    action:\n      type: script\n      script: /scripts/build.sh\n    completion: manual\n"
 }
 
+func legacyBindingRulesFor(boardPath string, columnID int) string {
+	return "version: 1\nrules:\n" +
+		"  - id: build\n    name: Build handoff\n    column: '" + observation.BoardColumnID(boardPath, columnID) + "'\n" +
+		"    event: added\n    action:\n      type: script\n      script: /scripts/build.sh\n    completion: manual\n"
+}
+
 func setupBindingHost(t *testing.T, acknowledged bool) (*Host, string, string, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -62,6 +68,25 @@ func setupBindingHost(t *testing.T, acknowledged bool) (*Host, string, string, s
 	return h, folder, board, workspacePath
 }
 
+func setupLegacyBindingHost(t *testing.T, acknowledged bool) (*Host, string, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	board := writeTestNote(t, dir, "Board.md", bindingBoardBefore)
+	folder := filepath.Join(dir, "automation")
+	doneID := bindingColumnID(t, board, "Done")
+	writeRules(t, folder, legacyBindingRulesFor(board, doneID))
+	workspacePath := testObservationWorkspace(t, dir, func(ws *workspace.Workspace, dir string) {
+		ws.RecordOpenBoard(board, "Board")
+	})
+	h := testHost(t, dir, Options{WorkspacePath: workspacePath, AutomationFolder: folder, ScriptExecutor: &fakeScripts{}})
+	if acknowledged {
+		if _, err := h.AcknowledgeAutomation(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h, folder, board, workspacePath
+}
+
 func bindingRuleText(t *testing.T, folder string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(folder, "rules.yaml"))
@@ -71,7 +96,7 @@ func bindingRuleText(t *testing.T, folder string) string {
 	return string(data)
 }
 
-func TestReviewRuleBindingsFindsAShiftedSelectorAndPausesDispatch(t *testing.T) {
+func TestReviewRuleBindingsFollowsUniqueNameShiftAndPausesOnDuplicates(t *testing.T) {
 	h, folder, board, _ := setupBindingHost(t, true)
 	report, err := h.ReviewRuleBindings()
 	if err != nil {
@@ -80,44 +105,67 @@ func TestReviewRuleBindingsFindsAShiftedSelectorAndPausesDispatch(t *testing.T) 
 	if report.Blocked != "" {
 		t.Fatalf("review blocked = %q", report.Blocked)
 	}
-	if len(report.Items) != 1 {
-		t.Fatalf("review items = %#v, want the shifted rule", report.Items)
-	}
-	item := report.Items[0]
-	if item.RuleID != "build" || item.State != automation.BindingShifted {
-		t.Fatalf("review item = %#v", item)
+	if len(report.Items) != 0 || report.Current != 1 {
+		t.Fatalf("a unique named rule should follow its shifted heading without review: %#v", report)
 	}
 	doneID := bindingColumnID(t, board, "Done")
-	if item.SuggestedID != doneID {
-		t.Fatalf("suggested column = %d, want %d", item.SuggestedID, doneID)
-	}
-	if item.BoardRevision == "" || report.RulesRevision == "" {
-		t.Fatalf("review revisions = board %q rules %q", item.BoardRevision, report.RulesRevision)
-	}
-
-	// The stale selector must not run the rule against the column that
-	// shifted into its line.
-	oldID := item.ColumnID
 	scripts := h.scriptExecutor().(*fakeScripts)
 	outcome, err := h.DispatchCommitted(automation.Event{
-		Kind: automation.EventAdded, CardKey: "board:" + board + "#6", ColumnID: observation.BoardColumnID(board, oldID),
-		ColumnName: "To do", Title: "Gamma",
+		Kind: automation.EventAdded, CardKey: "board:" + board + "#8",
+		ColumnID: observation.BoardColumnID(board, doneID), ColumnName: "Done", Title: "Beta",
 	}, "shifted-event-revision")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scripts.count() != 0 {
-		t.Fatalf("a stale selector ran its script %d time(s)", scripts.count())
-	}
-	if len(outcome.Runs) != 1 || outcome.Runs[0].State != automation.RunSkipped {
-		t.Fatalf("runs = %#v, want one skipped run for the stale binding", outcome.Runs)
-	}
-	if !strings.Contains(outcome.Runs[0].Message, "Rebind the column") {
-		t.Fatalf("skipped message = %q", outcome.Runs[0].Message)
+	if scripts.count() != 1 || len(outcome.Runs) != 1 || outcome.Runs[0].State != automation.RunStarted {
+		t.Fatalf("shifted dispatch runs = %#v scripts = %d", outcome.Runs, scripts.count())
 	}
 
+	// Adding a second identical heading makes the target ambiguous. The rule
+	// pauses even though it carries an old clean history, and never targets the
+	// first line selector's new heading.
+	duplicated := bindingBoardAfter + "## Done\n- [ ] Duplicate\n"
+	if err := os.WriteFile(board, []byte(duplicated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, err = h.ReviewRuleBindings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Items) != 1 {
+		t.Fatalf("review items = %#v, want the duplicate heading rule", report.Items)
+	}
+	item := report.Items[0]
+	if item.RuleID != "build" || item.State != automation.BindingAmbiguous || item.SuggestedID != -1 {
+		t.Fatalf("review item = %#v, want ambiguous with no suggestion", item)
+	}
+	if item.BoardRevision == "" || report.RulesRevision == "" {
+		t.Fatalf("review revisions = board %q rules %q", item.BoardRevision, report.RulesRevision)
+	}
+	outcome, err = h.DispatchCommitted(automation.Event{
+		Kind: automation.EventAdded, CardKey: "board:" + board + "#4",
+		ColumnID:   observation.BoardColumnID(board, markdown.ParseBoard(duplicated).Columns[0].ID),
+		ColumnName: "Done", Title: "Gamma",
+	}, "duplicate-event-revision")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scripts.count() != 1 {
+		t.Fatalf("a duplicate heading ran its script %d time(s)", scripts.count())
+	}
+	if len(outcome.Runs) != 1 || outcome.Runs[0].State != automation.RunSkipped || !strings.Contains(outcome.Runs[0].Message, "Rebind the column") {
+		t.Fatalf("runs = %#v, want one actionable skipped run", outcome.Runs)
+	}
+
+	// An explicit reversible confirmation rebinds to the unique "To do"
+	// heading, writes the canonical name binding, and carries the exact
+	// already-enabled acknowledgment. The rebind itself dispatches nothing.
+	if scripts.count() != 1 {
+		t.Fatalf("rebind dispatched a script: %d", scripts.count())
+	}
+	toDoID := bindingColumnID(t, board, "To do")
 	rulesBefore := bindingRuleText(t, folder)
-	rebound, err := h.RebindRuleColumn("build", report.RulesRevision, board, item.BoardRevision, doneID)
+	rebound, err := h.RebindRuleColumn("build", report.RulesRevision, board, item.BoardRevision, toDoID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,48 +174,43 @@ func TestReviewRuleBindingsFindsAShiftedSelectorAndPausesDispatch(t *testing.T) 
 	}
 	rulesAfter := bindingRuleText(t, folder)
 	if rulesAfter == rulesBefore {
-		t.Fatal("the rebind did not rewrite the rule selector")
+		t.Fatal("the rebind did not rewrite the rule")
 	}
 	decoded, err := automation.DecodeRules(rulesAfter)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rule, ok := decoded.Rule("build")
-	if !ok || rule.ColumnID != observation.BoardColumnID(board, doneID) || rule.ColumnName != "Done" || !rule.Enabled {
+	if !ok || rule.ColumnID != automation.BoardNameSelector(board) || rule.ColumnName != "To do" ||
+		rule.ColumnOccurrence != 0 || rule.ColumnOccurrences != 0 || !rule.Enabled {
 		t.Fatalf("rebound rule = %#v", rule)
+	}
+	if !strings.Contains(rulesAfter, "column: 'board:"+board+"'") || strings.Contains(rulesAfter, "columnOccurrence") {
+		t.Fatalf("rules after rebind = \n%s", rulesAfter)
 	}
 	if len(rebound.Status.Pending) != 0 {
 		t.Fatalf("rebind left pending changes: %#v", rebound.Status.Pending)
 	}
-
-	// A matching event at the rebound selector now runs once, and the rebind
-	// itself dispatched nothing.
-	if scripts.count() != 0 {
-		t.Fatalf("rebind dispatched a script: %d run(s)", scripts.count())
-	}
 	outcome, err = h.DispatchCommitted(automation.Event{
-		Kind: automation.EventAdded, CardKey: "board:" + board + "#8", ColumnID: observation.BoardColumnID(board, doneID),
-		ColumnName: "Done", Title: "Beta",
+		Kind: automation.EventAdded, CardKey: "board:" + board + "#5",
+		ColumnID: observation.BoardColumnID(board, toDoID), ColumnName: "To do", Title: "Alpha",
 	}, "rebound-event-revision")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scripts.count() != 1 {
-		t.Fatalf("script runs after rebind = %d, want one", scripts.count())
-	}
-	if len(outcome.Runs) != 1 || outcome.Runs[0].RuleID != "build" {
-		t.Fatalf("runs after rebind = %#v", outcome.Runs)
+	if scripts.count() != 2 || len(outcome.Runs) != 1 || outcome.Runs[0].RuleID != "build" {
+		t.Fatalf("script runs/runs after rebind = %d/%#v", scripts.count(), outcome.Runs)
 	}
 }
 
 func TestRebindDoesNotEnableUnacknowledgedAutomation(t *testing.T) {
-	h, folder, board, _ := setupBindingHost(t, false)
+	h, folder, board, _ := setupLegacyBindingHost(t, false)
 	report, err := h.ReviewRuleBindings()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(report.Items) != 1 {
-		t.Fatalf("review items = %#v", report.Items)
+		t.Fatalf("review items = %#v, want the nameless legacy rule", report.Items)
 	}
 	item := report.Items[0]
 	doneID := bindingColumnID(t, board, "Done")
@@ -179,8 +222,8 @@ func TestRebindDoesNotEnableUnacknowledgedAutomation(t *testing.T) {
 		t.Fatalf("an unacknowledged workspace was enabled by rebinding: %#v", rebound)
 	}
 	rules := bindingRuleText(t, folder)
-	if !strings.Contains(rules, observation.BoardColumnID(board, doneID)) {
-		t.Fatalf("rules were not rebound:\n%s", rules)
+	if !strings.Contains(rules, "column: 'board:"+board+"'") || !strings.Contains(rules, "columnName: Done") {
+		t.Fatalf("rules were not rebound canonically:\n%s", rules)
 	}
 	pending := false
 	for _, change := range rebound.Status.Pending {
@@ -193,8 +236,8 @@ func TestRebindDoesNotEnableUnacknowledgedAutomation(t *testing.T) {
 	}
 	scripts := h.scriptExecutor().(*fakeScripts)
 	outcome, err := h.DispatchCommitted(automation.Event{
-		Kind: automation.EventAdded, CardKey: "board:" + board + "#8", ColumnID: observation.BoardColumnID(board, doneID),
-		ColumnName: "Done", Title: "Beta",
+		Kind: automation.EventAdded, CardKey: "board:" + board + "#8",
+		ColumnID: observation.BoardColumnID(board, doneID), ColumnName: "Done", Title: "Beta",
 	}, "unacknowledged-after-rebind")
 	if err != nil {
 		t.Fatal(err)
@@ -208,10 +251,13 @@ func TestRebindDoesNotEnableUnacknowledgedAutomation(t *testing.T) {
 }
 
 func TestRebindRefusesAReviewThatChangedSinceItOpened(t *testing.T) {
-	h, folder, board, _ := setupBindingHost(t, true)
+	h, folder, board, _ := setupLegacyBindingHost(t, true)
 	report, err := h.ReviewRuleBindings()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(report.Items) != 1 {
+		t.Fatalf("review items = %#v", report.Items)
 	}
 	item := report.Items[0]
 	doneID := bindingColumnID(t, board, "Done")
@@ -227,8 +273,7 @@ func TestRebindRefusesAReviewThatChangedSinceItOpened(t *testing.T) {
 		t.Fatalf("a refused rebind rewrote the rules:\n%s", got)
 	}
 
-	// A fresh review can see the external edit, and the binding edit must be
-	// settled first instead of being folded into the rebind.
+	// A fresh review blocks while the external edit awaits acknowledgment.
 	report, err = h.ReviewRuleBindings()
 	if err != nil {
 		t.Fatal(err)
@@ -250,8 +295,8 @@ func TestRebindRefusesAReviewThatChangedSinceItOpened(t *testing.T) {
 	if report.Blocked != "" {
 		t.Fatalf("review stayed blocked after acknowledgment: %q", report.Blocked)
 	}
-	// The board moved again after the review was taken.
-	if err := os.WriteFile(board, []byte(bindingBoardAfter+"## Later\n- [ ] Delta\n"), 0o600); err != nil {
+	// The board moved after the review was taken.
+	if err := os.WriteFile(board, []byte(bindingBoardBefore+"## Later\n- [ ] Delta\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.RebindRuleColumn("build", report.RulesRevision, board, report.Items[0].BoardRevision, doneID); err == nil {
@@ -260,17 +305,17 @@ func TestRebindRefusesAReviewThatChangedSinceItOpened(t *testing.T) {
 }
 
 func TestRebindRefusesAReviewedRulesRevisionThatWasSuperseded(t *testing.T) {
-	h, folder, board, _ := setupBindingHost(t, true)
+	h, folder, board, _ := setupLegacyBindingHost(t, true)
 	report, err := h.ReviewRuleBindings()
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(report.Items) != 1 {
+		t.Fatalf("review items = %#v", report.Items)
+	}
 	item := report.Items[0]
 	doneID := bindingColumnID(t, board, "Done")
 
-	// Another process edits the rules and acknowledges its own exact
-	// revision, so nothing is pending. The review's revision is still stale
-	// and must not be applied to content the user did not see.
 	superseded := bindingRuleText(t, folder) + "# superseded between review and rebind\n"
 	if err := os.WriteFile(filepath.Join(folder, "rules.yaml"), []byte(superseded), 0o600); err != nil {
 		t.Fatal(err)
@@ -310,11 +355,10 @@ func TestReviewRuleBindingsReportsBoardsThatCannotBeRead(t *testing.T) {
 	if report.Items[0].SuggestedID != -1 {
 		t.Fatalf("an unavailable board produced a suggestion: %#v", report.Items[0])
 	}
-	// An unverifiable selector must not dispatch a guess.
 	scripts := h.scriptExecutor().(*fakeScripts)
 	outcome, err := h.DispatchCommitted(automation.Event{
-		Kind: automation.EventAdded, CardKey: "board:" + board + "#5", ColumnID: observation.BoardColumnID(board, doneID),
-		ColumnName: "Done", Title: "Beta",
+		Kind: automation.EventAdded, CardKey: "board:" + board + "#5",
+		ColumnID: observation.BoardColumnID(board, doneID), ColumnName: "Done", Title: "Beta",
 	}, "unavailable-board-revision")
 	if err != nil {
 		t.Fatal(err)
@@ -327,183 +371,42 @@ func TestReviewRuleBindingsReportsBoardsThatCannotBeRead(t *testing.T) {
 	}
 }
 
-const duplicateBindingBoardBefore = "---\nkanban-plugin: board\n---\n## Done\n- [ ] Alpha\n## Done\n- [ ] Beta\n"
-
-func duplicateBindingRulesFor(t *testing.T, boardPath string, columnID int, fingerprint string) string {
-	t.Helper()
-	return "version: 1\nrules:\n" +
-		"  - id: build\n    name: Build handoff\n    column: '" + observation.BoardColumnID(boardPath, columnID) + "'\n" +
-		"    columnName: Done\n" + fingerprint +
-		"    event: added\n    action:\n      type: script\n      script: /scripts/build.sh\n    completion: manual\n"
-}
-
-func setupDuplicateBindingHost(t *testing.T, fingerprint string) (*Host, string, string) {
-	t.Helper()
+func TestLegacyDuplicateBindingRebindsCanonicallyButStaysPausedUntilHeadingIsUnique(t *testing.T) {
 	dir := t.TempDir()
-	board := writeTestNote(t, dir, "Board.md", duplicateBindingBoardBefore)
+	board := writeTestNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Done\n- [ ] Alpha\n## Done\n- [ ] Beta\n")
 	folder := filepath.Join(dir, "automation")
-	content, err := os.ReadFile(board)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doneIDs []int
-	for _, column := range markdown.ParseBoard(string(content)).Columns {
-		if column.Title == "Done" {
-			doneIDs = append(doneIDs, column.ID)
-		}
-	}
-	if len(doneIDs) != 2 {
-		t.Fatalf("fixture Done columns = %#v", doneIDs)
-	}
-	writeRules(t, folder, duplicateBindingRulesFor(t, board, doneIDs[1], fingerprint))
+	columns := markdown.ParseBoard(mustReadText(t, board)).Columns
+	writeRules(t, folder, legacyBindingRulesFor(board, columns[1].ID))
 	workspacePath := testObservationWorkspace(t, dir, func(ws *workspace.Workspace, dir string) {
 		ws.RecordOpenBoard(board, "Board")
 	})
-	h := testHost(t, dir, Options{WorkspacePath: workspacePath, AutomationFolder: folder, ScriptExecutor: &fakeScripts{}})
+	scripts := &fakeScripts{}
+	h := testHost(t, dir, Options{WorkspacePath: workspacePath, AutomationFolder: folder, ScriptExecutor: scripts})
 	if _, err := h.AcknowledgeAutomation(); err != nil {
 		t.Fatal(err)
 	}
-	// A third identical heading appears above both, so the stored line now
-	// reaches a different "Done" column.
-	shifted := "---\nkanban-plugin: board\n---\n## Done\n- [ ] Gamma\n## Done\n- [ ] Alpha\n## Done\n- [ ] Beta\n"
-	if err := os.WriteFile(board, []byte(shifted), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return h, folder, board
-}
-
-func TestReviewRuleBindingsPausesASameTitleDuplicateShiftAndRebindsExplicitly(t *testing.T) {
-	h, folder, board := setupDuplicateBindingHost(t, "    columnOccurrence: 2\n    columnOccurrences: 2\n")
 	report, err := h.ReviewRuleBindings()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(report.Items) != 1 {
-		t.Fatalf("review items = %#v, want the duplicate-heading rule", report.Items)
+		t.Fatalf("review items = %#v, want the nameless legacy binding", report.Items)
 	}
 	item := report.Items[0]
-	if item.State != automation.BindingAmbiguous || item.SuggestedID != -1 {
-		t.Fatalf("same-title shift = %#v, want an explicit choice", item)
-	}
-	if len(item.Candidates) != 3 {
-		t.Fatalf("candidates = %#v, want all three identical headings", item.Candidates)
-	}
-	scripts := h.scriptExecutor().(*fakeScripts)
-	boardBefore, err := os.ReadFile(board)
-	if err != nil {
-		t.Fatal(err)
+	if item.State != automation.BindingAmbiguous && item.State != automation.BindingUnresolved {
+		t.Fatalf("legacy duplicate review = %#v", item)
 	}
 	outcome, err := h.DispatchCommitted(automation.Event{
 		Kind: automation.EventAdded, CardKey: "board:" + board + "#6",
-		ColumnID: observation.BoardColumnID(board, item.ColumnID), ColumnName: "Done", Title: "Alpha",
-	}, "same-title-shift-revision")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scripts.count() != 0 {
-		t.Fatalf("a same-title shifted selector ran its script %d time(s)", scripts.count())
-	}
-	if len(outcome.Runs) != 1 || outcome.Runs[0].State != automation.RunSkipped {
-		t.Fatalf("runs = %#v, want one skipped run", outcome.Runs)
-	}
-
-	// The user explicitly chooses the column that carried the original
-	// heading, now the third "Done" occurrence.
-	content, err := os.ReadFile(board)
-	if err != nil {
-		t.Fatal(err)
-	}
-	columns := markdown.ParseBoard(string(content)).Columns
-	if len(columns) != 3 {
-		t.Fatalf("shifted columns = %#v", columns)
-	}
-	bound := columns[2]
-	if bound.Title != "Done" {
-		t.Fatalf("fixture third column = %#v", bound)
-	}
-	rebound, err := h.RebindRuleColumn("build", report.RulesRevision, board, item.BoardRevision, bound.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !rebound.AcknowledgmentCarried || !rebound.Status.Enabled {
-		t.Fatalf("rebind acknowledgment outcome = %#v", rebound)
-	}
-	decoded, err := automation.DecodeRules(bindingRuleText(t, folder))
-	if err != nil {
-		t.Fatal(err)
-	}
-	rule, ok := decoded.Rule("build")
-	if !ok || rule.ColumnID != observation.BoardColumnID(board, bound.ID) ||
-		rule.ColumnOccurrence != 3 || rule.ColumnOccurrences != 3 {
-		t.Fatalf("rebound duplicate rule = %#v", rule)
-	}
-	if scripts.count() != 0 {
-		t.Fatal("rebinding dispatched a script")
-	}
-	boardAfter, err := os.ReadFile(board)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(boardAfter) != string(boardBefore) {
-		t.Fatal("the rebind rewrote the board")
-	}
-
-	outcome, err = h.DispatchCommitted(automation.Event{
-		Kind: automation.EventAdded, CardKey: "board:" + board + "#8",
-		ColumnID: observation.BoardColumnID(board, bound.ID), ColumnName: "Done", Title: "Beta",
-	}, "rebound-same-title-revision")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scripts.count() != 1 {
-		t.Fatalf("script runs after the explicit rebind = %d, want one", scripts.count())
-	}
-	if len(outcome.Runs) != 1 || outcome.Runs[0].RuleID != "build" {
-		t.Fatalf("runs after rebind = %#v", outcome.Runs)
-	}
-}
-
-func TestReviewRuleBindingsPausesALegacyDuplicateHeadingBinding(t *testing.T) {
-	h, folder, board := setupDuplicateBindingHost(t, "")
-	report, err := h.ReviewRuleBindings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(report.Items) != 1 || report.Items[0].State != automation.BindingAmbiguous {
-		t.Fatalf("review items = %#v, want the unproven duplicate binding", report.Items)
-	}
-	if !strings.Contains(report.Items[0].Reason, "occurrence") {
-		t.Fatalf("legacy review reason = %q", report.Items[0].Reason)
-	}
-	scripts := h.scriptExecutor().(*fakeScripts)
-	outcome, err := h.DispatchCommitted(automation.Event{
-		Kind: automation.EventAdded, CardKey: "board:" + board + "#6",
-		ColumnID: observation.BoardColumnID(board, report.Items[0].ColumnID), ColumnName: "Done", Title: "Alpha",
+		ColumnID: observation.BoardColumnID(board, columns[1].ID), ColumnName: "Done", Title: "Alpha",
 	}, "legacy-duplicate-revision")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scripts.count() != 0 {
-		t.Fatalf("an unproven duplicate binding ran %d script(s)", scripts.count())
+	if scripts.count() != 0 || len(outcome.Runs) != 1 || outcome.Runs[0].State != automation.RunSkipped {
+		t.Fatalf("nameless legacy duplicate runs = %#v scripts = %d", outcome.Runs, scripts.count())
 	}
-	if len(outcome.Runs) != 1 || outcome.Runs[0].State != automation.RunSkipped {
-		t.Fatalf("runs = %#v, want a skipped unproven binding", outcome.Runs)
-	}
-
-	// The review is the only way forward: an explicit choice records the
-	// occurrence, keeps the existing binding and acknowledgment, and then
-	// the same column can dispatch again.
-	item := report.Items[0]
-	var same automation.ColumnChoice
-	for _, choice := range item.Columns {
-		if choice.ID == item.ColumnID {
-			same = choice
-		}
-	}
-	if same.ID != item.ColumnID {
-		t.Fatalf("selector column %d is missing from the chooser %#v", item.ColumnID, item.Columns)
-	}
-	rebound, err := h.RebindRuleColumn("build", report.RulesRevision, board, item.BoardRevision, same.ID)
+	rebound, err := h.RebindRuleColumn("build", report.RulesRevision, board, item.BoardRevision, columns[1].ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,30 +418,48 @@ func TestReviewRuleBindingsPausesALegacyDuplicateHeadingBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule, ok := decoded.Rule("build")
-	if !ok || rule.ColumnID != observation.BoardColumnID(board, same.ID) ||
-		rule.ColumnOccurrence != same.Occurrence || rule.ColumnOccurrences != same.Occurrences {
-		t.Fatalf("legacy rebound rule = %#v, want the explicitly chosen %#v", rule, same)
+	if !ok || rule.ColumnID != automation.BoardNameSelector(board) || rule.ColumnName != "Done" ||
+		rule.ColumnOccurrence != 0 || rule.ColumnOccurrences != 0 {
+		t.Fatalf("legacy rebound rule = %#v", rule)
 	}
-	if scripts.count() != 0 {
-		t.Fatal("rebinding dispatched a script")
-	}
-	outcome, err = h.DispatchCommitted(automation.Event{
-		Kind: automation.EventAdded, CardKey: "board:" + board + "#6",
-		ColumnID: observation.BoardColumnID(board, same.ID), ColumnName: "Done", Title: "Alpha",
-	}, "legacy-duplicate-rebound-revision")
+	// Duplicate headings remain ambiguous even after an explicit rebind.
+	report, err = h.ReviewRuleBindings()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if scripts.count() != 1 {
-		t.Fatalf("script runs after the legacy rebind = %d, want one", scripts.count())
+	if len(report.Items) != 1 || report.Items[0].State != automation.BindingAmbiguous {
+		t.Fatalf("duplicate after rebind report = %#v", report)
 	}
-	if len(outcome.Runs) != 1 || outcome.Runs[0].RuleID != "build" {
-		t.Fatalf("runs after the legacy rebind = %#v", outcome.Runs)
+	outcome, err = h.DispatchCommitted(automation.Event{
+		Kind: automation.EventAdded, CardKey: "board:" + board + "#6",
+		ColumnID: observation.BoardColumnID(board, columns[1].ID), ColumnName: "Done", Title: "Alpha",
+	}, "legacy-duplicate-after-rebind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scripts.count() != 0 || len(outcome.Runs) != 1 || outcome.Runs[0].State != automation.RunSkipped {
+		t.Fatalf("duplicate binding ran after rebind: runs=%#v scripts=%d", outcome.Runs, scripts.count())
+	}
+	// Resolving the duplicate heading makes the exact name unique again.
+	unique := "---\nkanban-plugin: board\n---\n## Done\n- [ ] Alpha\n- [ ] Beta\n"
+	if err := os.WriteFile(board, []byte(unique), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err = h.DispatchCommitted(automation.Event{
+		Kind: automation.EventAdded, CardKey: "board:" + board + "#4",
+		ColumnID:   observation.BoardColumnID(board, markdown.ParseBoard(unique).Columns[0].ID),
+		ColumnName: "Done", Title: "Beta",
+	}, "unique-after-rebind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scripts.count() != 1 || len(outcome.Runs) != 1 || outcome.Runs[0].RuleID != "build" {
+		t.Fatalf("unique heading after rebind runs = %#v scripts = %d", outcome.Runs, scripts.count())
 	}
 }
 
 func TestReviewRuleBindingsDoesNotWriteAnything(t *testing.T) {
-	h, folder, board, workspacePath := setupBindingHost(t, true)
+	h, folder, board, workspacePath := setupLegacyBindingHost(t, true)
 	rulesBefore := bindingRuleText(t, folder)
 	boardBefore, err := os.ReadFile(board)
 	if err != nil {
@@ -548,8 +469,12 @@ func TestReviewRuleBindingsDoesNotWriteAnything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.ReviewRuleBindings(); err != nil {
+	report, err := h.ReviewRuleBindings()
+	if err != nil {
 		t.Fatal(err)
+	}
+	if len(report.Items) == 0 {
+		t.Fatal("expected the nameless legacy rule to need review")
 	}
 	if got := bindingRuleText(t, folder); got != rulesBefore {
 		t.Fatalf("the review rewrote the rules:\n%s", got)

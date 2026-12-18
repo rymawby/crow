@@ -145,11 +145,13 @@ func (m *Model) boardMoveDestinationCommitted(result filing.BoardMoveResult) err
 		if text, ok := boardItemTextAtPath(result.DestinationPath, result.DestinationItemID); ok {
 			cardBody = text
 		}
+		occurrence, occurrences := boardColumnPositionAtPath(result.DestinationPath, result.DestinationColumnID, result.DestinationColumnTitle)
 		event = automation.Event{
-			Kind:       automation.EventAdded,
-			CardKey:    handoff.BoardKey(result.DestinationPath, result.DestinationItemID),
-			ColumnID:   "board:" + result.DestinationPath + "#" + strconv.Itoa(result.DestinationColumnID),
-			ColumnName: result.DestinationColumnTitle,
+			Kind:             automation.EventAdded,
+			CardKey:          handoff.BoardKey(result.DestinationPath, result.DestinationItemID),
+			ColumnID:         "board:" + result.DestinationPath + "#" + strconv.Itoa(result.DestinationColumnID),
+			ColumnName:       result.DestinationColumnTitle,
+			ColumnOccurrence: occurrence, ColumnOccurrences: occurrences,
 			Title:      result.SourceCardText,
 			SourcePath: result.DestinationPath, CardText: cardBody,
 		}
@@ -162,11 +164,13 @@ func (m *Model) boardMoveSourceRemoved(result filing.BoardMoveResult) error {
 	if text, ok := boardItemTextAtPath(result.SourcePath, result.SourceItemID); ok {
 		cardBody = text
 	}
+	occurrence, occurrences := boardColumnPositionAtPath(result.SourcePath, result.SourceColumnID, result.SourceColumnTitle)
 	event := automation.Event{
-		Kind:       automation.EventRemoved,
-		CardKey:    handoff.BoardKey(result.SourcePath, result.SourceItemID),
-		ColumnID:   "board:" + result.SourcePath + "#" + strconv.Itoa(result.SourceColumnID),
-		ColumnName: result.SourceColumnTitle,
+		Kind:             automation.EventRemoved,
+		CardKey:          handoff.BoardKey(result.SourcePath, result.SourceItemID),
+		ColumnID:         "board:" + result.SourcePath + "#" + strconv.Itoa(result.SourceColumnID),
+		ColumnName:       result.SourceColumnTitle,
+		ColumnOccurrence: occurrence, ColumnOccurrences: occurrences,
 		Title:      result.SourceCardText,
 		SourcePath: result.SourcePath, CardText: cardBody,
 	}

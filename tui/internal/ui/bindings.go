@@ -296,7 +296,7 @@ func (m *Model) renderBindings() string {
 		if index == cursor {
 			marker = "▶ "
 		}
-		line := fmt.Sprintf("%s%s · %s · selector %d", marker, display.SanitizeLine(item.RuleName), bindingStateLabel(item.State), item.ColumnID)
+		line := fmt.Sprintf("%s%s · %s · %s", marker, display.SanitizeLine(item.RuleName), bindingStateLabel(item.State), display.SanitizeLine(item.Selector))
 		body.WriteString(line + "\n")
 		if item.ResolvedTitle != "" {
 			resolved := fmt.Sprintf("%q", display.SanitizeLine(item.ResolvedTitle))

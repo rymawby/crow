@@ -196,7 +196,7 @@ func TestNoteIdentitySurvivesARelocatedPathWithoutAnEditEvent(t *testing.T) {
 	}
 }
 
-func TestRemovalIsSuppressedWhenItsSourceColumnIdentityShifted(t *testing.T) {
+func TestRemovalFollowsUniqueSourceHeadingAfterLineShift(t *testing.T) {
 	base := time.Unix(7000, 0)
 	path := "/vault/Board.md"
 	before := testBoard(t, path, "b1", "## To do\n- [ ] Alpha\n## Done\n- [ ] Beta\n")
@@ -207,13 +207,14 @@ func TestRemovalIsSuppressedWhenItsSourceColumnIdentityShifted(t *testing.T) {
 	coordinator.Observe(Scan{Boards: []BoardTarget{before}}, base)
 	coordinator.Observe(Scan{Boards: []BoardTarget{after}}, base.Add(10*time.Millisecond))
 	out := coordinator.Observe(Scan{Boards: []BoardTarget{after}}, base.Add(200*time.Millisecond))
+	removed := false
 	for _, change := range out.Changes {
 		if change.Kind == Removed && change.Title == "Beta" {
-			t.Fatalf("removal used a shifted column identity: %#v", change)
+			removed = change.ColumnName == "Done" && change.ColumnOccurrences == 1
 		}
 	}
-	if len(out.Suppressed) == 0 {
-		t.Fatalf("suppressed = %#v, want the unsafe removal reported", out.Suppressed)
+	if !removed || len(out.Suppressed) != 0 {
+		t.Fatalf("want removal from the uniquely named Done column: %#v", out)
 	}
 	found := false
 	for _, change := range out.Changes {

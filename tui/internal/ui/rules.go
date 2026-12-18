@@ -241,7 +241,7 @@ func (m *Model) beginRuleColumnChoice() {
 	m.rules.choices = choices
 	m.rules.choiceCursor = 0
 	for index, choice := range choices {
-		if choice.ID == view.Rule.ColumnID {
+		if ruleChoiceIsCurrent(view.Rule, choice) {
 			m.rules.choiceCursor = index
 			break
 		}
@@ -588,7 +588,7 @@ func (m *Model) renderRuleChooser(state *ruleReviewState) string {
 			marker = "▶ "
 		}
 		line := marker + display.SanitizeLine(choice.Label)
-		if choice.ID == view.Rule.ColumnID {
+		if ruleChoiceIsCurrent(view.Rule, choice) {
 			line += "  (current)"
 		}
 		body.WriteString(line + "\n")
@@ -600,6 +600,21 @@ func (m *Model) renderRuleChooser(state *ruleReviewState) string {
 		body.String(),
 		"↑↓ move   1-9 jump   enter choose   esc back",
 	)
+}
+
+func ruleChoiceIsCurrent(rule automation.Rule, choice host.RuleColumnChoice) bool {
+	if choice.ID == rule.ColumnID {
+		return true
+	}
+	if choice.Scope != automation.ScopeBoard {
+		return false
+	}
+	path, _, ok := automation.ParseBoardSelector(rule.ColumnID)
+	if !ok || automation.CanonicalPath(path) != automation.CanonicalPath(choice.BoardPath) {
+		return false
+	}
+	return strings.TrimSpace(rule.ColumnName) != "" &&
+		strings.TrimSpace(rule.ColumnName) == strings.TrimSpace(choice.Name)
 }
 
 func ruleActionLabel(rule automation.Rule) string {

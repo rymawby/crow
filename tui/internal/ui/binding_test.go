@@ -37,6 +37,11 @@ func uiBindingColumnID(t *testing.T, path, title string) int {
 
 func uiBindingModel(t *testing.T, boardText string) (*Model, string, string) {
 	t.Helper()
+	return uiBindingModelWithColumnName(t, boardText, "Done")
+}
+
+func uiBindingModelWithColumnName(t *testing.T, boardText, columnName string) (*Model, string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	board := filepath.Join(dir, "Board.md")
 	if err := os.WriteFile(board, []byte(boardText), 0o600); err != nil {
@@ -44,9 +49,13 @@ func uiBindingModel(t *testing.T, boardText string) (*Model, string, string) {
 	}
 	folder := filepath.Join(dir, "automation")
 	doneID := uiBindingColumnID(t, board, "Done")
+	nameLine := ""
+	if columnName != "" {
+		nameLine = "    columnName: " + columnName + "\n"
+	}
 	writeUIRules(t, folder, "version: 1\nrules:\n"+
 		"  - id: build\n    name: Build handoff\n    column: 'board:"+board+"#"+strconv.Itoa(doneID)+"'\n"+
-		"    columnName: Done\n    event: added\n    action:\n      type: script\n      script: /scripts/build.sh\n    completion: manual\n")
+		nameLine+"    event: added\n    action:\n      type: script\n      script: /scripts/build.sh\n    completion: manual\n")
 	t.Setenv("CROW_AUTOMATION_FOLDER", folder)
 	workspacePath := filepath.Join(dir, "workspace.json")
 	ws := workspace.New()
@@ -78,7 +87,7 @@ func bindingRulesFile(t *testing.T, folder string) string {
 }
 
 func TestUIBindingReviewCancelsAndThenRebindsOnlyAfterConfirmation(t *testing.T) {
-	model, board, folder := uiBindingModel(t, uiBindingBoardBefore)
+	model, board, folder := uiBindingModelWithColumnName(t, uiBindingBoardBefore, "")
 	rulesBefore := bindingRulesFile(t, folder)
 	// Shift the headings after the acknowledgment.
 	if err := os.WriteFile(board, []byte(uiBindingBoardAfter("Done")), 0o600); err != nil {
@@ -95,28 +104,18 @@ func TestUIBindingReviewCancelsAndThenRebindsOnlyAfterConfirmation(t *testing.T)
 		t.Fatalf("review items = %#v", model.bindings.report.Items)
 	}
 	item := model.bindings.report.Items[0]
-	if item.State != automation.BindingShifted {
-		t.Fatalf("review state = %q, want a shifted selector", item.State)
+	if item.State == automation.BindingCurrent || item.SuggestedID != -1 {
+		t.Fatalf("legacy nameless review = %#v, want a paused explicit choice", item)
 	}
 	doneID := uiBindingColumnID(t, board, "Done")
-	if item.SuggestedID != doneID {
-		t.Fatalf("suggested column = %d, want %d", item.SuggestedID, doneID)
+	if doneID == 0 {
+		t.Fatalf("fixture Done heading id = %d", doneID)
 	}
 
-	// Enter opens the explicit column chooser; the only heading match is
-	// preselected but nothing is written yet.
+	// Enter opens the explicit column chooser at the top; nothing is written.
 	press(model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !model.bindings.choosing {
 		t.Fatal("Enter did not open the column chooser")
-	}
-	var selected int
-	for index, column := range model.bindings.item.Columns {
-		if column.ID == doneID {
-			selected = index
-		}
-	}
-	if model.bindings.choiceCursor != selected {
-		t.Fatalf("chooser cursor = %d, want the only heading match %d", model.bindings.choiceCursor, selected)
 	}
 	press(model, tea.KeyPressMsg{Code: tea.KeyEscape})
 	if model.bindings.choosing {
@@ -128,6 +127,18 @@ func TestUIBindingReviewCancelsAndThenRebindsOnlyAfterConfirmation(t *testing.T)
 
 	// Confirmation is a second explicit step; cancelling it keeps the rules.
 	press(model, tea.KeyPressMsg{Code: tea.KeyEnter})
+	selected := -1
+	for index, column := range model.bindings.item.Columns {
+		if column.ID == doneID {
+			selected = index
+		}
+	}
+	if selected < 0 {
+		t.Fatalf("chooser columns = %#v, want Done %d", model.bindings.item.Columns, doneID)
+	}
+	for index := 0; index < selected; index++ {
+		press(model, tea.KeyPressMsg{Code: tea.KeyDown})
+	}
 	press(model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if model.mode != ModeConfirm || model.confirm == nil || model.confirm.action != "automation-rebind" {
 		t.Fatalf("mode = %v confirm = %#v", model.mode, model.confirm)
@@ -143,7 +154,7 @@ func TestUIBindingReviewCancelsAndThenRebindsOnlyAfterConfirmation(t *testing.T)
 		t.Fatalf("cancelling the confirmation rewrote the rules:\n%s", got)
 	}
 
-	// Confirm the same reviewed choice.
+	// Confirm the reviewed choice again.
 	press(model, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if model.mode != ModeConfirm {
 		t.Fatalf("mode = %v, want the confirmation again", model.mode)
@@ -153,8 +164,9 @@ func TestUIBindingReviewCancelsAndThenRebindsOnlyAfterConfirmation(t *testing.T)
 		t.Fatalf("mode = %v bindings = %#v after a confirmed rebind", model.mode, model.bindings)
 	}
 	updated := bindingRulesFile(t, folder)
-	if !strings.Contains(updated, "board:"+board+"#"+strconv.Itoa(doneID)) || !strings.Contains(updated, "columnName: Done") {
-		t.Fatalf("rules were not rebound:\n%s", updated)
+	if !strings.Contains(updated, "column: 'board:"+board+"'") || !strings.Contains(updated, "columnName: Done") ||
+		strings.Contains(updated, "/Board.md#") {
+		t.Fatalf("rules were not rebound canonically:\n%s", updated)
 	}
 	if !strings.Contains(model.message, "No automation ran") {
 		t.Fatalf("message = %q", model.message)
@@ -235,18 +247,31 @@ func TestUIBindingReviewRequiresAnExplicitDuplicateHeadingChoice(t *testing.T) {
 	if secondDone.Title != "Done" {
 		t.Fatalf("fixture column 4 = %#v", secondDone)
 	}
-	if rule.ColumnID != "board:"+board+"#"+strconv.Itoa(secondDone.ID) {
-		t.Fatalf("rule bound to %q, want the second Done heading %d", rule.ColumnID, secondDone.ID)
+	if rule.ColumnID != automation.BoardNameSelector(board) || rule.ColumnName != "Done" {
+		t.Fatalf("rule bound to %#v, want canonical board path with Done", rule)
 	}
-	if rule.ColumnOccurrence != 2 || rule.ColumnOccurrences != 2 {
-		t.Fatalf("rule occurrence = %d of %d, want the explicitly chosen 2 of 2",
-			rule.ColumnOccurrence, rule.ColumnOccurrences)
+	if rule.ColumnOccurrence != 0 || rule.ColumnOccurrences != 0 {
+		t.Fatalf("rule kept obsolete fingerprint %d of %d", rule.ColumnOccurrence, rule.ColumnOccurrences)
+	}
+	if !strings.Contains(updated, "column: 'board:"+board+"'") || strings.Contains(updated, "columnOccurrence") {
+		t.Fatalf("rebind YAML = \n%s", updated)
+	}
+	// Duplicate headings stay ambiguous even after an explicit rebind.
+	if !model.runAutomationAction("automation-bindings") || model.bindings == nil {
+		t.Fatalf("duplicate binding did not stay in review: mode=%v message=%q", model.mode, model.message)
+	}
+	if len(model.bindings.report.Items) != 1 || model.bindings.report.Items[0].State != automation.BindingAmbiguous {
+		t.Fatalf("review after duplicate rebind = %#v", model.bindings.report.Items)
+	}
+	if len(model.ws.Automation.Runs) != 0 {
+		t.Fatalf("duplicate rebind recorded runs: %#v", model.ws.Automation.Runs)
 	}
 }
 
 func TestUIBindingReviewBlocksWhileRuleChangesNeedAcknowledgment(t *testing.T) {
 	model, board, folder := uiBindingModel(t, uiBindingBoardBefore)
-	if err := os.WriteFile(board, []byte(uiBindingBoardAfter("Done")), 0o600); err != nil {
+	duplicated := "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n## Done\n- [ ] Beta\n## Done\n- [ ] Gamma\n"
+	if err := os.WriteFile(board, []byte(duplicated), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	rulesPath := filepath.Join(folder, "rules.yaml")
@@ -290,7 +315,8 @@ func TestUIAutomationBindingRowCountsOnlyStaleSelectors(t *testing.T) {
 	if !strings.Contains(bindingRow.Detail, "Review board selectors") {
 		t.Fatalf("binding detail = %q, want a neutral prompt", bindingRow.Detail)
 	}
-	if err := os.WriteFile(board, []byte(uiBindingBoardAfter("Done")), 0o600); err != nil {
+	duplicated := "---\nkanban-plugin: board\n---\n## To do\n- [ ] Alpha\n## Done\n- [ ] Beta\n## Done\n- [ ] Gamma\n"
+	if err := os.WriteFile(board, []byte(duplicated), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	rows = model.automationContextActions()

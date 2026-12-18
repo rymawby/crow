@@ -63,35 +63,35 @@ func (e Event) Value(field string) (string, bool) {
 	}
 }
 
-// EventMatchesColumn reports whether a rule selector resolves to this event's
-// column. The normal path compares exact stable identities. During a committed
-// local board move, the destination heading line can shift; the selector from
-// the reviewed pre-move revision is accepted only when the recorded heading
-// name and duplicate-heading fingerprint agree with the current column.
+// EventMatchesColumn reports whether a rule targets this event's column.
+// Workspace and Inbox selectors keep their exact stable identity. For boards,
+// identity is the board path plus the exact configured heading name; the
+// revision line id in ColumnID is only a hint and old duplicate-heading
+// fingerprints never authorize an ambiguous heading. Nameless legacy rules
+// never infer a target.
 func EventMatchesColumn(event Event, rule Rule) bool {
-	if rule.ColumnID == event.ColumnID {
-		return true
-	}
-	if event.PreviousColumnID == "" || rule.ColumnID != event.PreviousColumnID {
-		return false
-	}
-	configured := strings.TrimSpace(rule.ColumnName)
-	if configured != "" && configured != strings.TrimSpace(event.ColumnName) {
-		return false
-	}
-	if configured == "" && event.ColumnOccurrences == 0 {
-		return false
-	}
-	if event.ColumnOccurrences > 0 {
-		hasFingerprint := rule.ColumnOccurrence > 0 || rule.ColumnOccurrences > 0
-		if hasFingerprint {
-			return rule.ColumnOccurrence == event.ColumnOccurrence && rule.ColumnOccurrences == event.ColumnOccurrences
-		}
-		if event.ColumnOccurrences > 1 {
+	rpath, _, rok := ParseBoardSelector(rule.ColumnID)
+	epath, _, eok := ParseBoardSelector(event.ColumnID)
+	if rok || eok {
+		if !rok || !eok {
 			return false
 		}
+		configured := strings.TrimSpace(rule.ColumnName)
+		if configured == "" {
+			return false
+		}
+		if configured != strings.TrimSpace(event.ColumnName) {
+			return false
+		}
+		if CanonicalPath(rpath) != CanonicalPath(epath) {
+			return false
+		}
+		// A named board binding matches only a heading that is unique in the
+		// board revision carrying this event. Duplicate headings stay paused
+		// regardless of any old fingerprint.
+		return event.ColumnOccurrences == 1
 	}
-	return true
+	return rule.ColumnID == event.ColumnID
 }
 
 // Matches evaluates every declared condition with AND semantics.
