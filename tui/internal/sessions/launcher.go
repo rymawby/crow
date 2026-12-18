@@ -19,6 +19,16 @@ func defaultAgentLauncher(provider agents.ProviderID, conversationID string, res
 		directory = filepath.Dir(notePath)
 	}
 	switch provider {
+	case agents.ProviderPi:
+		args := []string{}
+		if conversationID != "" {
+			if resume {
+				args = append(args, "--session", conversationID)
+			} else {
+				args = append(args, "--session-id", conversationID)
+			}
+		}
+		return agents.Launch{Executable: "pi", Args: args, Dir: directory, Env: env}
 	case agents.ProviderOpenCode:
 		args := []string{"--standalone"}
 		if conversationID != "" {

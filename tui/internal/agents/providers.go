@@ -10,6 +10,7 @@ import (
 type ProviderID string
 
 const (
+	ProviderPi       ProviderID = "pi"
 	ProviderCodex    ProviderID = "codex"
 	ProviderClaude   ProviderID = "claude"
 	ProviderOpenCode ProviderID = "opencode"
@@ -17,6 +18,8 @@ const (
 
 func (p ProviderID) Title() string {
 	switch p {
+	case ProviderPi:
+		return "Pi"
 	case ProviderCodex:
 		return "Codex"
 	case ProviderClaude:
@@ -85,6 +88,9 @@ func CapabilityIn(provider ProviderID, executableExists func(string) bool, env I
 		capability.SupportsExactResume = true
 		capability.VerificationNote = portableProviderNote
 		return capability
+	case ProviderPi:
+		capability.UnavailableReason = "Pi is available in persistent sessions; the isolated draft adapter is not yet verified."
+		return capability
 	case ProviderClaude:
 		capability.SupportsEmbeddedTerminal = true
 		capability.SupportsEditablePrefill = true
@@ -104,7 +110,7 @@ func Capabilities(executableExists func(string) bool) []ProviderCapability {
 
 // CapabilitiesIn reports every adapter with an injected host probe.
 func CapabilitiesIn(executableExists func(string) bool, env IsolationEnv) []ProviderCapability {
-	providers := []ProviderID{ProviderCodex, ProviderClaude, ProviderOpenCode}
+	providers := []ProviderID{ProviderPi, ProviderCodex, ProviderClaude, ProviderOpenCode}
 	result := make([]ProviderCapability, 0, len(providers))
 	for _, provider := range providers {
 		result = append(result, CapabilityIn(provider, executableExists, env))

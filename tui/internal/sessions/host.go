@@ -565,7 +565,7 @@ func (s *Server) openAgent(sess *session, req Request) Response {
 		return Response{Error: "the agent working folder is missing or unavailable: " + working}
 	}
 	if req.Provider == "" {
-		req.Provider = agents.ProviderCodex
+		req.Provider = agents.ProviderPi
 	}
 	if !s.executable(req.Provider.ExecutableName()) {
 		return Response{Error: req.Provider.Title() + " CLI is not installed."}
@@ -807,7 +807,7 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 	sess.mu.Lock()
 	provider := sess.Provider
 	if provider == "" {
-		provider = agents.ProviderCodex
+		provider = agents.ProviderPi
 	}
 	notePath := sess.NotePath
 	boardPath := sess.BoardPath
@@ -820,7 +820,9 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 	}
 	conversationID := sess.ConversationID
 	if !resume || conversationID == "" {
-		if provider == agents.ProviderOpenCode {
+		if provider == agents.ProviderPi {
+			conversationID = "crow-" + randomID()
+		} else if provider == agents.ProviderOpenCode {
 			conversationID = "ses_" + randomID()
 		} else {
 			conversationID = ""
@@ -990,13 +992,17 @@ func (s *Server) resetAgent(sess *session) error {
 	}
 	provider := sess.Provider
 	if provider == "" {
-		provider = agents.ProviderCodex
+		provider = agents.ProviderPi
 	}
 	conversationID := sess.ConversationID
 	restorable := conversationID != ""
 	note := "transcript only; no resumable conversation id was captured"
 	if restorable {
 		note = "resumes conversation " + conversationID
+	}
+	if provider == agents.ProviderPi {
+		restorable = false
+		note = "transcript only; Pi session persistence was not verified; use Pi session selection"
 	}
 	if provider == agents.ProviderOpenCode && conversationID == "" {
 		restorable = false

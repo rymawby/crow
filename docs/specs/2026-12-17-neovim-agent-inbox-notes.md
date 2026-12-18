@@ -243,3 +243,7 @@ Real-PTY and real-editor coverage (temporary vaults/workspaces only):
 - Reference rewriting is limited to configured vault roots, supported wiki/embed and Markdown relative/angle/percent-encoded links, and exact old-path matches; symlinks and hidden directories are skipped per vault policy. Bare duplicate basenames across different vaults cannot always be disambiguated without a path and are not silently rewritten to a guessed target.
 - Truly concurrent writers that ignore advisory locks/expected revisions can still win the final atomic rename; Crow preserves snapshots/drafts and rolls back what it can, and records partial failures in the pending journal for explicit review.
 - Existing legacy `newMarkdown=true` without any capture folder keeps the old pending-folder prompt; normal captures now create notes immediately in the configured/default Crow application folder.
+
+### 2026-12-18 Pi amendment
+
+The persistent session default and provider choices are amended by [the Pi CLI spec](2026-12-18-pi-agent-cli.md) and [ADR 031](../adr/031-pi-terminal-agent.md). Explicit provider settings and existing histories remain intact.

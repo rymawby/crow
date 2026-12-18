@@ -74,10 +74,10 @@ type SettingsUpdate struct {
 }
 
 // AgentDefaultProvider resolves the configured default without probing the
-// host. An empty setting keeps the portable Codex default.
+// host. An empty setting uses Pi.
 func AgentDefaultProvider(configured agents.ProviderID) agents.ProviderID {
 	if configured == "" {
-		return agents.ProviderCodex
+		return agents.ProviderPi
 	}
 	return configured
 }
@@ -88,10 +88,10 @@ func AgentDefaultProvider(configured agents.ProviderID) agents.ProviderID {
 func ValidateAgentProvider(value string) (agents.ProviderID, error) {
 	provider := agents.ProviderID(strings.TrimSpace(value))
 	switch provider {
-	case "", agents.ProviderCodex, agents.ProviderClaude, agents.ProviderOpenCode:
+	case "", agents.ProviderPi, agents.ProviderCodex, agents.ProviderClaude, agents.ProviderOpenCode:
 		return provider, nil
 	default:
-		return "", fmt.Errorf("unknown agent provider %q; choose codex, claude or opencode", value)
+		return "", fmt.Errorf("unknown agent provider %q; choose pi, codex, claude or opencode", value)
 	}
 }
 

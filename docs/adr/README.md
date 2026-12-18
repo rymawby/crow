@@ -34,3 +34,5 @@ These records document current decisions and their consequences; they do not est
 - [022 — Inbox default, aggregate board retirement and standalone board width](022-terminal-inbox-default-and-aggregate-board-retirement.md)
 - [023 — Embedded Neovim editor and cursor-visible terminal split](023-embedded-nvim-editor-and-cursor-split.md)
 - [024 — Board agent status cues without misrepresenting process liveness](024-board-agent-status-cues.md)
+
+- [031 — Pi as the terminal agent default](031-pi-terminal-agent.md)

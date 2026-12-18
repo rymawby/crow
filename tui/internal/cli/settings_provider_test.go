@@ -39,3 +39,15 @@ func TestSettingsCLIPersistsDefaultAgentProvider(t *testing.T) {
 		t.Fatalf("invalid provider = %d %s, want a specific error", code, errOut)
 	}
 }
+
+func TestSettingsCLIAcceptsPi(t *testing.T) {
+	env := automationEnv(t, t.TempDir(), nil)
+	code, out, errOut := run(t, env, "settings", "set", "--agent-provider", "pi", "--json")
+	var saved map[string]any
+	if err := json.Unmarshal([]byte(out), &saved); err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || saved["AgentDefaultProvider"] != "pi" {
+		t.Fatalf("set Pi: code %d, out %s, error %s", code, out, errOut)
+	}
+}

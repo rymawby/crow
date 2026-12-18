@@ -291,7 +291,7 @@ func runSettings(args []string, env Env) int {
 		folder := flags.String("automation-folder", "", "automation rules/scripts folder")
 		projects := flags.String("t3-projects", "", "T3 project catalog path")
 		cliPath := flags.String("t3-cli", "", "T3 CLI executable path")
-		agentProvider := flags.String("agent-provider", "", "default agent provider: codex, claude or opencode")
+		agentProvider := flags.String("agent-provider", "", "default agent provider: pi, codex, claude or opencode")
 		asJSON := flags.Bool("json", false, "print JSON")
 		flagArgs, _ := splitArgs(flags, args[1:])
 		if err := flags.Parse(flagArgs); err != nil {

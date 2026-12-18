@@ -122,7 +122,10 @@ func (m *Model) configureAgent(opts Options) {
 		m.agentDefaultProvider = m.ws.AgentDefaultProvider
 	}
 	if m.agentDefaultProvider == "" {
-		m.agentDefaultProvider = agents.ProviderCodex
+		m.agentDefaultProvider = agents.ProviderPi
+		if opts.AgentStarter != nil && opts.SessionHost == nil {
+			m.agentDefaultProvider = agents.ProviderCodex
+		}
 	}
 	m.agentStagingRoot = opts.AgentStagingRoot
 	if m.agentStagingRoot == "" {
@@ -460,7 +463,7 @@ func (m *Model) agentProviderCapability(provider agents.ProviderID) agents.Provi
 func (m *Model) defaultAgentProvider() (agents.ProviderID, error) {
 	provider := m.agentDefaultProvider
 	if provider == "" {
-		provider = agents.ProviderCodex
+		provider = agents.ProviderPi
 	}
 	capability := m.agentProviderCapability(provider)
 	if capability.Available {
@@ -1638,6 +1641,11 @@ func (m *Model) openAgentProviderPicker(purpose agentProviderPurpose, spec agent
 	rows := make([]agentPickerRow, 0, 3)
 	cursor := 0
 	for _, capability := range m.agentProviderCapabilities() {
+		if purpose == agentProviderDefault && m.sessionsEnabled && capability.Provider == agents.ProviderPi {
+			capability.Available = true
+			capability.UnavailableReason = ""
+			capability.VerificationNote = "Persistent sessions; install Pi before opening."
+		}
 		detail := capability.UnavailableReason
 		if capability.Available {
 			detail = "available"

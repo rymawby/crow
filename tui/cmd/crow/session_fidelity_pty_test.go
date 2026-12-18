@@ -461,7 +461,7 @@ while IFS= read -r line; do
   printf 'AGENT_GOT:%s\n' "$line"
 done
 `
-	if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(fakeCodex), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "pi"), []byte(fakeCodex), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	workspacePath := filepath.Join(dir, "workspace.json")

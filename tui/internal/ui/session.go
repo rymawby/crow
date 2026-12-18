@@ -581,7 +581,7 @@ func (m *Model) openHostAgentTarget(target sessionTarget) tea.Cmd {
 func (m *Model) openHostAgentWithFolder(target sessionTarget, folder string) tea.Cmd {
 	provider := m.agentDefaultProvider
 	if provider == "" {
-		provider = agents.ProviderCodex
+		provider = agents.ProviderPi
 	}
 	if m.agentExecutable != nil && !m.agentExecutable(provider.ExecutableName()) {
 		m.setMessage(provider.Title()+" CLI is not installed. Install it or choose a configured default with crow settings.", true)
