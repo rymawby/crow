@@ -80,6 +80,9 @@ type SessionView struct {
 	CardKey        string         `json:"cardKey,omitempty"`
 	Title          string         `json:"title,omitempty"`
 	NotePath       string         `json:"notePath"`
+	BoardPath      string         `json:"boardPath,omitempty"`
+	ColumnKey      string         `json:"columnKey,omitempty"`
+	BoardColumn    int            `json:"boardColumn,omitempty"`
 	WorkingFolder  string         `json:"workingFolder,omitempty"`
 	Project        string         `json:"project,omitempty"`
 	Provider       string         `json:"provider,omitempty"`
@@ -126,6 +129,9 @@ type Request struct {
 	CardKey       string            `json:"cardKey,omitempty"`
 	Title         string            `json:"title,omitempty"`
 	NotePath      string            `json:"notePath,omitempty"`
+	BoardPath     string            `json:"boardPath,omitempty"`
+	ColumnKey     string            `json:"columnKey,omitempty"`
+	BoardColumn   int               `json:"boardColumn,omitempty"`
 	WorkingFolder string            `json:"workingFolder,omitempty"`
 	Project       string            `json:"project,omitempty"`
 	Provider      agents.ProviderID `json:"provider,omitempty"`

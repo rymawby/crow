@@ -1,5 +1,6 @@
 # Architecture decision records
 
+- [030 — Agent board skill, launch origin and lifecycle metadata](030-agent-board-skill-and-lifecycle.md)
 - [029 — Linked-note front matter automation action](029-linked-note-front-matter-automation.md)
 - [028 — Full-fidelity terminal session rendering and pane input forwarding](028-terminal-session-rendering-fidelity.md)
 - [026 — Cross-file board card transfers with a durable move journal](026-board-card-transfers.md)

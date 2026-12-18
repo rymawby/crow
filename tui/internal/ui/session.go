@@ -14,6 +14,7 @@ import (
 	"crow/tui/internal/capture"
 	"crow/tui/internal/display"
 	"crow/tui/internal/filing"
+	"crow/tui/internal/handoff"
 	"crow/tui/internal/locks"
 	"crow/tui/internal/markdown"
 	"crow/tui/internal/projects"
@@ -39,11 +40,14 @@ const (
 )
 
 type sessionTarget struct {
-	Key      string
-	CardKey  string
-	Title    string
-	NotePath string
-	Project  string
+	Key         string
+	CardKey     string
+	Title       string
+	NotePath    string
+	BoardPath   string
+	ColumnKey   string
+	BoardColumn int
+	Project     string
 }
 
 func (m *Model) configureSessions(opts Options) {
@@ -370,6 +374,20 @@ func (m *Model) convertSelectedBoardCard() (string, error) {
 	return notePath, nil
 }
 
+func (m *Model) sessionBoardColumn(itemID int) (markdown.Column, int, bool) {
+	if m.board == nil {
+		return markdown.Column{}, 0, false
+	}
+	for columnIndex, column := range m.board.board.Columns {
+		for _, item := range column.Cards {
+			if item.ID == itemID {
+				return column, columnIndex + 1, true
+			}
+		}
+	}
+	return markdown.Column{}, 0, false
+}
+
 func (m *Model) resolveSessionTarget(allowConvert bool) (sessionTarget, error) {
 	switch m.screen {
 	case ScreenBoard:
@@ -412,11 +430,15 @@ func (m *Model) resolveSessionTarget(allowConvert bool) (sessionTarget, error) {
 		if title == "" {
 			title = titleFor(canonical)
 		}
-		cardKey := "note:" + canonical
-		if member, ok := m.membershipFor(canonical); ok {
-			cardKey = member.ID
+		column, boardColumn, ok := m.sessionBoardColumn(item.ID)
+		if !ok {
+			return sessionTarget{}, errors.New("the originating board card is no longer available")
 		}
-		return sessionTarget{Key: sessions.NoteKey(canonical), CardKey: cardKey, Title: title, NotePath: canonical}, nil
+		cardKey := handoff.BoardKey(m.board.path, item.ID)
+		return sessionTarget{
+			Key: sessions.NoteKey(canonical), CardKey: cardKey, Title: title, NotePath: canonical,
+			BoardPath: m.board.path, ColumnKey: handoff.BoardKey(m.board.path, column.ID), BoardColumn: boardColumn,
+		}, nil
 	case ScreenInbox:
 		row := m.selectedInboxRow()
 		if row.item == nil {
@@ -500,7 +522,8 @@ func (m *Model) startHostEditTarget(target sessionTarget) tea.Cmd {
 	}
 	resp := m.sessionRequest(sessions.Request{
 		Op: "open-editor", Key: target.Key, CardKey: target.CardKey,
-		Title: target.Title, NotePath: target.NotePath,
+		Title: target.Title, NotePath: target.NotePath, BoardPath: target.BoardPath,
+		ColumnKey: target.ColumnKey, BoardColumn: target.BoardColumn,
 	})
 	if resp.Error != "" {
 		return nil
@@ -530,6 +553,10 @@ func (m *Model) openHostAgentSession() tea.Cmd {
 		m.setMessage(err.Error(), true)
 		return nil
 	}
+	return m.openHostAgentTarget(target)
+}
+
+func (m *Model) openHostAgentTarget(target sessionTarget) tea.Cmd {
 	snapshot, err := safeio.Read(target.NotePath)
 	if err != nil {
 		m.setMessage("The note could not be read for project resolution: "+err.Error(), true)
@@ -566,7 +593,8 @@ func (m *Model) openHostAgentWithFolder(target sessionTarget, folder string) tea
 	}
 	resp := m.sessionRequest(sessions.Request{
 		Op: "open-agent", Key: target.Key, CardKey: target.CardKey, Title: target.Title,
-		NotePath: target.NotePath, WorkingFolder: folder, Project: target.Project,
+		NotePath: target.NotePath, BoardPath: target.BoardPath, ColumnKey: target.ColumnKey,
+		BoardColumn: target.BoardColumn, WorkingFolder: folder, Project: target.Project,
 		Provider: provider,
 	})
 	if resp.Error != "" {

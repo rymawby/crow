@@ -338,6 +338,16 @@ func (m *Model) buildPaletteItems() []paletteItem {
 	command("cmd:new-card", "New card", "Text card or backing note", true, "")
 	command("cmd:automation-rules", "Rules and scripts…", "Inspect rules and edit plaintext sources", true, "")
 	command("cmd:automation-bindings", "Review column bindings", "Rebind stale board-column automation selectors", true, "")
+	newAgentEnabled := m.sessionsEnabled && m.screen == ScreenBoard && m.board != nil && m.boardLock() == nil
+	newAgentReason := ""
+	if !m.sessionsEnabled {
+		newAgentReason = "Persistent agent sessions are unavailable"
+	} else if m.screen != ScreenBoard || m.board == nil {
+		newAgentReason = "Open a standalone Kanban board first"
+	} else if lock := m.boardLock(); lock != nil {
+		newAgentReason = "Board is locked by " + lock.Owner
+	}
+	command("cmd:agent-new", "New agent session", "Create a linked card/note in this board · Space n a", newAgentEnabled, newAgentReason)
 	agentReason, agentEnabled := m.agentEligibility()
 	command("cmd:agent-open", "Open agent session", "Focused card or task · Space Shift+A", agentEnabled, agentReason)
 	joinEnabled := true
@@ -870,6 +880,9 @@ func (m *Model) dispatchPalette(id string) tea.Cmd {
 			m.openRuleReview()
 		case "cmd:automation-bindings":
 			m.openBindingReview()
+		case "cmd:agent-new":
+			_, cmd := m.runAgentAction("agent-new")
+			return cmd
 		case "cmd:agent-open":
 			_, cmd := m.runAgentAction("agent-open")
 			return cmd

@@ -2906,6 +2906,9 @@ func (m *Model) agentContextActions() []actionItem {
 func (m *Model) runAgentAction(id string) (bool, tea.Cmd) {
 	targetErr := func() error { _, err := m.agentTarget(); return err }()
 	switch id {
+	case "agent-new":
+		m.beginNewAgentSession()
+		return true, nil
 	case "agent-open":
 		if m.sessionsEnabled {
 			return true, m.openHostAgentSession()

@@ -8,11 +8,13 @@ import (
 	"strconv"
 	"strings"
 
+	"crow/tui/internal/agentboard"
 	"crow/tui/internal/automation"
 	"crow/tui/internal/cardcreation"
 	"crow/tui/internal/display"
 	"crow/tui/internal/markdown"
 	"crow/tui/internal/safeio"
+	"crow/tui/internal/sessions"
 	"crow/tui/internal/vaults"
 	"crow/tui/internal/workspace"
 )
@@ -21,7 +23,7 @@ import (
 // (folder choice, Add Column continuation, column chooser and partial-save
 // retry) so a retry reuses the same note and never creates a duplicate.
 type creationRequest struct {
-	kind             string // workspace-text, workspace-markdown, board-text, board-markdown
+	kind             string // workspace-text, workspace-markdown, board-text, board-markdown, board-agent
 	columnID         int
 	columnTitle      string
 	columnOccurrence int
@@ -65,6 +67,18 @@ func (m *Model) beginNewMarkdownCard() {
 	}
 	m.pendingCreation("workspace-markdown")
 	m.openPrompt("new-markdown", "New Markdown note", "", "Enter a title. The note is empty and is referenced by a workspace card.")
+}
+
+func (m *Model) beginNewAgentSession() {
+	if m.screen != ScreenBoard || m.board == nil {
+		m.setMessage("Open a standalone Kanban board before creating a board-level agent session.", true)
+		return
+	}
+	if !m.sessionsEnabled {
+		m.setMessage("Persistent agent sessions are unavailable in this configuration.", true)
+		return
+	}
+	m.beginBoardCreation("board-agent")
 }
 
 func (m *Model) pendingCreation(kind string) {
@@ -133,6 +147,8 @@ func (m *Model) resumeCreationPrompt() {
 		m.openPrompt("new-board-card", "New board card", "", "The card is inserted at the top of the chosen column.")
 	case "board-markdown":
 		m.openPrompt("new-markdown", "New Markdown note", "", "An empty note is created in the owning vault and referenced from the board.")
+	case "board-agent":
+		m.openPrompt("new-agent-card", "New agent session", "", "A linked note and unchecked card are created beside this board, then the agent session opens.")
 	case "workspace-markdown":
 		m.openPrompt("new-markdown", "New Markdown note", "", "Enter a title. The note is empty and is referenced by a workspace card.")
 	default:
@@ -395,6 +411,64 @@ func (m *Model) submitBoardText(text string) error {
 	m.reportCreated(true)
 	m.dispatchBoardCardAdded(m.board.path, columnID, result.ItemID)
 	return nil
+}
+
+func (m *Model) submitBoardAgent(raw string) (sessionTarget, error) {
+	if m.board == nil {
+		return sessionTarget{}, errors.New("no board is open")
+	}
+	if err := m.checkWriteLock(m.board.path); err != nil {
+		return sessionTarget{}, fmt.Errorf("new agent cards are blocked: %w", err)
+	}
+	if m.creation == nil || m.creation.kind != "board-agent" || !samePathish(m.creation.boardPath, m.board.path) {
+		return sessionTarget{}, errors.New("the agent-card destination is no longer known; reopen the composer")
+	}
+	if m.creationBoardChanged() {
+		return sessionTarget{}, staleBoardDestinationError()
+	}
+	columnID, ok := m.creationColumn()
+	if !ok {
+		return sessionTarget{}, errors.New("choose a board column first")
+	}
+	result, err := agentboard.Create(agentboard.CreateRequest{
+		BoardPath: m.board.path, Title: raw, ColumnID: columnID,
+		Expected: m.creation.boardRevision, SessionKeyForNote: sessions.NoteKey,
+		Now: m.now(), Guard: m.checkWriteLock,
+	})
+	if err != nil {
+		return sessionTarget{}, err
+	}
+	m.board.snapshot = result.BoardSnapshot
+	m.board.board = markdown.ParseBoard(result.BoardSnapshot.Text)
+	m.clampSelection()
+	column, boardColumn, found := m.sessionBoardColumn(result.ItemID)
+	if !found {
+		return sessionTarget{}, errors.New("the agent card was saved but its destination could not be projected")
+	}
+	hidden := true
+	for _, item := range column.Cards {
+		if item.ID == result.ItemID {
+			hidden = !markdown.TaskMatches(item, m.board.filter)
+			break
+		}
+	}
+	if !hidden {
+		m.board.selection = position{Col: boardColumn - 1, Row: 0}
+		m.board.activeColumn = m.board.selection.Col
+		m.adjustBoardColumns()
+	}
+	m.authorizeCreatedNote(result.NotePath, filepath.Dir(result.NotePath))
+	m.recordObservedBoard()
+	m.dispatchBoardCardAdded(m.board.path, columnID, result.ItemID)
+	title, err := cardcreation.ValidateTitle(raw)
+	if err != nil {
+		return sessionTarget{}, err
+	}
+	return sessionTarget{
+		Key: sessions.NoteKey(result.NotePath), CardKey: result.CardKey, Title: title,
+		NotePath: result.NotePath, BoardPath: result.BoardPath,
+		ColumnKey: result.ColumnKey, BoardColumn: boardColumn,
+	}, nil
 }
 
 func (m *Model) submitBoardMarkdown(raw string) error {

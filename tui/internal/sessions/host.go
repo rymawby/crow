@@ -18,6 +18,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"crow/tui/internal/agentboard"
 	"crow/tui/internal/agents"
 	"crow/tui/internal/display"
 	"crow/tui/internal/safeio"
@@ -43,6 +44,9 @@ type persistedSession struct {
 	CardKey        string         `json:"cardKey,omitempty"`
 	Title          string         `json:"title,omitempty"`
 	NotePath       string         `json:"notePath"`
+	BoardPath      string         `json:"boardPath,omitempty"`
+	ColumnKey      string         `json:"columnKey,omitempty"`
+	BoardColumn    int            `json:"boardColumn,omitempty"`
 	WorkingFolder  string         `json:"workingFolder,omitempty"`
 	Project        string         `json:"project,omitempty"`
 	Provider       string         `json:"provider,omitempty"`
@@ -75,6 +79,9 @@ type session struct {
 	CardKey        string
 	Title          string
 	NotePath       string
+	BoardPath      string
+	ColumnKey      string
+	BoardColumn    int
 	WorkingFolder  string
 	Project        string
 	Provider       agents.ProviderID
@@ -219,7 +226,8 @@ func (s *Server) loadState() {
 		}
 		sess := &session{
 			Key: stored.Key, CardKey: stored.CardKey, Title: stored.Title,
-			NotePath: stored.NotePath, WorkingFolder: stored.WorkingFolder,
+			NotePath: stored.NotePath, BoardPath: stored.BoardPath, ColumnKey: stored.ColumnKey,
+			BoardColumn: stored.BoardColumn, WorkingFolder: stored.WorkingFolder,
 			Project: stored.Project, Provider: agents.ProviderID(stored.Provider),
 			ConversationID: stored.ConversationID, History: append([]Conversation(nil), stored.History...),
 			Mode: normalizeMode(stored.Mode), Focus: normalizePane(stored.Focus),
@@ -250,6 +258,7 @@ func (s *Server) persistLocked() {
 		sess.mu.Lock()
 		entry := &persistedSession{
 			Key: sess.Key, CardKey: sess.CardKey, Title: sess.Title, NotePath: sess.NotePath,
+			BoardPath: sess.BoardPath, ColumnKey: sess.ColumnKey, BoardColumn: sess.BoardColumn,
 			WorkingFolder: sess.WorkingFolder, Project: sess.Project, Provider: string(sess.Provider),
 			ConversationID: sess.ConversationID, History: append([]Conversation(nil), sess.History...),
 			Mode: sess.Mode, Focus: sess.Focus, State: sess.State,
@@ -372,6 +381,15 @@ func (s *Server) ensureSessionLocked(req Request) (*session, string) {
 		if req.Title != "" {
 			sess.Title = req.Title
 		}
+		if req.BoardPath != "" {
+			sess.BoardPath = req.BoardPath
+		}
+		if req.ColumnKey != "" {
+			sess.ColumnKey = req.ColumnKey
+		}
+		if req.BoardColumn > 0 {
+			sess.BoardColumn = req.BoardColumn
+		}
 		sess.mu.Unlock()
 		return sess, ""
 	}
@@ -381,6 +399,7 @@ func (s *Server) ensureSessionLocked(req Request) (*session, string) {
 	}
 	sess := &session{
 		Key: key, CardKey: req.CardKey, Title: req.Title, NotePath: notePath,
+		BoardPath: req.BoardPath, ColumnKey: req.ColumnKey, BoardColumn: req.BoardColumn,
 		WorkingFolder: req.WorkingFolder, Project: req.Project,
 		Provider: req.Provider, Mode: ModeEditorFull, Focus: PaneEditor,
 		State: "running", activity: ActivityNeutral, UpdatedAt: s.now(),
@@ -791,6 +810,10 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 		provider = agents.ProviderCodex
 	}
 	notePath := sess.NotePath
+	boardPath := sess.BoardPath
+	cardKey := sess.CardKey
+	columnKey := sess.ColumnKey
+	boardColumn := sess.BoardColumn
 	working := sess.WorkingFolder
 	if working == "" {
 		working = filepath.Dir(notePath)
@@ -844,9 +867,33 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 	}
 	launch.Env = append(launch.Env,
 		"CROW_CARD_NOTE="+notePath,
+		"CROW_CARD_KEY="+cardKey,
 		"CROW_SESSION_KEY="+sess.Key,
 		"CROW_SESSION_ROOT="+s.root,
+		"CROW_WORKSPACE_PATH="+s.opts.WorkspacePath,
+		"CROW_AGENT_SKILL=crow-board",
 	)
+	if boardPath != "" {
+		launch.Env = append(launch.Env, "CROW_BOARD_PATH="+boardPath)
+	}
+	if columnKey != "" {
+		launch.Env = append(launch.Env, "CROW_COLUMN_KEY="+columnKey)
+	}
+	if boardColumn > 0 {
+		launch.Env = append(launch.Env, fmt.Sprintf("CROW_BOARD_COLUMN=%d", boardColumn))
+	}
+	if executable, executableErr := os.Executable(); executableErr == nil {
+		launch.Env = append(launch.Env, "CROW_CLI_PATH="+executable)
+	}
+	contextPrompt := agentboard.LaunchPrompt(agentboard.LaunchContext{
+		NotePath: notePath, BoardPath: boardPath, CardKey: cardKey, ColumnKey: columnKey,
+		BoardColumn: boardColumn, SessionKey: sess.Key, WorkspacePath: s.opts.WorkspacePath,
+	})
+	if provider == agents.ProviderOpenCode {
+		launch.Args = append(launch.Args, "--prompt", contextPrompt)
+	} else {
+		launch.Args = append(launch.Args, contextPrompt)
+	}
 	onChunk := func(chunk []byte) {
 		sess.mu.Lock()
 		if sess.agentGeneration != generation {
@@ -1095,6 +1142,7 @@ func (s *Server) viewLocked(sess *session, now time.Time) SessionView {
 	defer sess.mu.Unlock()
 	view := SessionView{
 		Key: sess.Key, CardKey: sess.CardKey, Title: sess.Title, NotePath: sess.NotePath,
+		BoardPath: sess.BoardPath, ColumnKey: sess.ColumnKey, BoardColumn: sess.BoardColumn,
 		WorkingFolder: sess.WorkingFolder, Project: sess.Project,
 		Provider: string(sess.Provider), ConversationID: sess.ConversationID,
 		History: append([]Conversation(nil), sess.History...),

@@ -242,6 +242,46 @@ func hasEnv(env []string, want string) bool {
 	return false
 }
 
+func TestAgentLaunchIncludesBoardOriginAndEmbeddedCrowBoardSkill(t *testing.T) {
+	server, starter, note, dir := testHost(t)
+	board := filepath.Join(dir, "Board.md")
+	cardKey := "board:" + board + "#7"
+	columnKey := "board:" + board + "#3"
+	response := server.Handle(Request{
+		Op: "open-agent", Key: NoteKey(note), CardKey: cardKey, Title: "Card",
+		NotePath: note, BoardPath: board, ColumnKey: columnKey, BoardColumn: 2,
+		WorkingFolder: dir, Provider: agents.ProviderCodex,
+	})
+	if response.Error != "" {
+		t.Fatal(response.Error)
+	}
+	launch := starter.launch(1)
+	for _, want := range []string{
+		"CROW_CARD_NOTE=" + note,
+		"CROW_CARD_KEY=" + cardKey,
+		"CROW_BOARD_PATH=" + board,
+		"CROW_COLUMN_KEY=" + columnKey,
+		"CROW_BOARD_COLUMN=2",
+		"CROW_SESSION_KEY=" + NoteKey(note),
+		"CROW_WORKSPACE_PATH=" + filepath.Join(dir, "workspace.json"),
+		"CROW_AGENT_SKILL=crow-board",
+	} {
+		if !hasEnv(launch.Env, want) {
+			t.Errorf("agent environment missing %q", want)
+		}
+	}
+	prompt := strings.Join(launch.Args, "\n")
+	for _, want := range []string{
+		"crow-board", note, board, cardKey, columnKey,
+		"agent_status", "input_required", "working", "done", "error",
+		"crow card status", "crow card create",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("provider context missing %q", want)
+		}
+	}
+}
+
 func TestFocusInputResizeAndIndependentResetsRetainHistory(t *testing.T) {
 	server, starter, note, _ := testHost(t)
 	key := NoteKey(note)
