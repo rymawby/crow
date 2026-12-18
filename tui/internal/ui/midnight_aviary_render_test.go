@@ -29,6 +29,9 @@ func TestMidnightAviaryBoardUsesPaletteAndWordmark(t *testing.T) {
 		if strings.Count(view, "✦ Crow · ") != 1 {
 			t.Errorf("width %d: wordmark prefixed more than once:\n%s", width, view)
 		}
+		if strings.Contains(view, "48;2;223;234;243") {
+			t.Errorf("width %d: selected card retains the old Prism surface instead of a clean Cyan treatment:\n%s", width, view)
+		}
 	}
 }
 

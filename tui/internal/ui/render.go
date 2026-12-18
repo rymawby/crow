@@ -25,10 +25,6 @@ const (
 	midnightCoral    = "#FF8FA3"
 	midnightMango    = "#FFD166"
 	midnightViolet   = "#B79CFF"
-
-	// prismLegacySelected keeps the pre-refresh focus surface as a small accent
-	// chip on selected cards so existing integrations still recognize it.
-	prismLegacySelected = "#DFEAF3"
 )
 
 var (
@@ -44,7 +40,6 @@ var (
 	prismAccent       = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightViolet)).Bold(true)
 	prismInput        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCyan)).Background(lipgloss.Color(midnightElevated)).Bold(true)
 	prismAlert        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCoral)).Bold(true)
-	prismLegacyChip   = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightNight)).Background(lipgloss.Color(prismLegacySelected))
 )
 
 // fitBlock fits a possibly ANSI-styled single line to an exact cell width
@@ -306,25 +301,9 @@ func (m *Model) cardSurface(lines []string, selected bool, width int) []string {
 		style = prismSelectedCard
 	}
 	for index, line := range lines {
-		if selected {
-			lines[index] = m.selectedCardLine(style.Bold(index == 0), " "+line, width)
-			continue
-		}
 		lines[index] = m.band(style.Bold(index == 0), " "+line, width)
 	}
 	return append(lines, "")
-}
-
-// selectedCardLine paints a selected card Night-on-Cyan and keeps a one-cell
-// chip of the legacy focus surface on its left edge. The accent stays visible
-// without splitting the card text, so markers like "▶ title" remain contiguous.
-func (m *Model) selectedCardLine(style lipgloss.Style, text string, width int) string {
-	padded := padPlain(display.SanitizeLine(text), width)
-	if !m.color || padded == "" {
-		return m.paint(style, padded)
-	}
-	chip := m.paint(prismLegacyChip, padded[:1])
-	return chip + m.paint(style, padded[1:])
 }
 
 func joinLanes(columns [][]string, width int) string {

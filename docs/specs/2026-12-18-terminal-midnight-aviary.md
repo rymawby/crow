@@ -42,12 +42,12 @@ Crow Terminal is capable but visually restrained. Make the complete terminal int
 - **Mango** `#FFD166`: warnings and highlights.
 - **Soft violet** `#B79CFF`: section identity and secondary emphasis.
 
-Use bold weight and symbol rhythm instead of inventing a typeface in a monospace terminal. Keep copy in sentence case. The memorable element is the compact `✦ CROW` identity plus colorful layered cards; avoid a large ASCII-art hero that consumes working space.
+Use bold weight and symbol rhythm instead of inventing a typeface in a monospace terminal. Keep copy in sentence case. The memorable element is the compact `✦ Crow` identity plus colorful layered cards; avoid a large ASCII-art hero that consumes working space. Selected cyan surfaces use Night ink, never paper text on cyan. Calculated design-token contrast is 6.22:1 or higher for all text/accent pairings on Night or Elevated ink; Warm paper on Night is 16.82:1 and Mist on Elevated ink is 7.99:1.
 
 ### Layout grammar
 
 ```text
-✦ CROW  Inbox                         3 active · 2 filed
+✦ Crow · Inbox                         3 active · 2 filed
 Fresh captures, sessions and boards in one place.
 
 ● Captures
@@ -75,4 +75,5 @@ The Charmbracelet Lip Gloss README and examples inform rounded borders, copied/i
 ## Evidence and remaining work
 
 - Baseline before implementation: `go test ./... -count=1` passed across the Go module on 2026-12-18.
+- Integration red evidence: `go test ./cmd/crow -run '^TestMidnightAviary' -count=1 -v` failed both new real-PTY tours because the old frame had no `✦ Crow` identity; a focused rerun of the board tour failed for the same intended reason.
 - Implementation and integrated verification evidence will be recorded here before completion.
