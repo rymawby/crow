@@ -93,7 +93,7 @@ flowchart LR
 
 ## Design and decisions
 
-Use the existing terminal-appropriate Prism styling and the [leader menu](2026-12-01-leader-key.md) for interaction; the native Prism/Sentinel design handoff and reference screenshots were retired with the native app ([ADR 032](../adr/032-retire-native-macos-app.md)). This draft wireframe shows the information the interaction needs. Inline versus sheet presentation remains open.
+Use the existing terminal-appropriate Prism styling and the [leader menu](2026-12-01-leader-key.md) for interaction; the native Prism/Sentinel design handoff and reference screenshots were retired with the native app ([ADR 033](../adr/033-retire-native-macos-app.md)). This draft wireframe shows the information the interaction needs. Inline versus sheet presentation remains open.
 
 ```text
 New Text Card

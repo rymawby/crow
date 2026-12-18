@@ -1,6 +1,6 @@
 # Crow — product and workspace specification
 
-Status: implementation specification, 28 November 2026, extended by section 14 on 1 December 2026. Section 14 supersedes conflicting exclusions for explicitly opened Obsidian Kanban boards. Approved visual direction: **Prism + A · Sentinel**. The native macOS Swift/AppKit app, Xcode project and native tests were retired on 2026-12-18; the Go terminal app under `tui/` is the maintained front end on macOS and Linux. Sections describing native UI implementation remain product history and are superseded by the [retirement feature spec](docs/specs/2026-12-18-retire-native-macos-app.md), [ADR 032](docs/adr/032-retire-native-macos-app.md) and the terminal feature specs.
+Status: implementation specification, 28 November 2026, extended by section 14 on 1 December 2026. Section 14 supersedes conflicting exclusions for explicitly opened Obsidian Kanban boards. Approved visual direction: **Prism + A · Sentinel**. The native macOS Swift/AppKit app, Xcode project, native tests and the remaining Swift/AppKit URL, Linkage menu-bar/hotkey and bookmark helpers were retired on 2026-12-18; the Go terminal app under `tui/` is the maintained front end on macOS and Linux. Sections describing native UI implementation remain product history and are superseded by the [retirement feature spec](docs/specs/2026-12-18-retire-native-macos-app.md), [ADR 033](docs/adr/033-retire-native-macos-app.md) and the terminal feature specs.
 
 ## 1. Product and v1 outcome
 
@@ -36,7 +36,7 @@ Local file reading and saving are part of this front end; there is no hosted bac
 
 ## 2. Existing work and precedence
 
-The original design studies, macOS design export, native Swift package, Xcode project and native tests were retired on 2026-12-18. Their product semantics remain in effect as amended and implemented by the Go terminal app under `tui/`; see the [retirement feature spec](docs/specs/2026-12-18-retire-native-macos-app.md), [ADR 032](docs/adr/032-retire-native-macos-app.md) and the terminal feature specs. Historical feature specs and handoffs remain records of earlier work and evidence, not active build instructions.
+The original design studies, macOS design export, native Swift package, Xcode project, native tests and the remaining Swift/AppKit URL, Linkage menu-bar/hotkey and bookmark helpers were retired on 2026-12-18. Their product semantics remain in effect as amended and implemented by the Go terminal app under `tui/`; see the [retirement feature spec](docs/specs/2026-12-18-retire-native-macos-app.md), [ADR 033](docs/adr/033-retire-native-macos-app.md) and the terminal feature specs. Historical feature specs and handoffs remain records of earlier work and evidence, not active build instructions.
 
 This spec takes precedence for v1 scope and data semantics. In particular, earlier studies allow inline checklist-entry cards; **v1 instead maps each imported file to exactly one card**. Importing an Obsidian Kanban board file therefore makes one card representing that document. Its headings, duplicate Archive sections, checklist entries, links and embedded references remain document content.
 
@@ -318,6 +318,6 @@ The native macOS Swift/AppKit application, Swift package, Xcode project, native 
 
 - Source Markdown and Obsidian boards remain independent and authoritative. Guarded writes still check revisions and advisory locks; removing a workspace membership or board card never deletes a linked note.
 - Legacy native workspace JSON and Linkage preferences remain explicit read-only migration sources through `crow migrate-native` and `crow link import`. The terminal workspace schema stays separate and never rewrites a legacy source file.
-- Thin SwiftUI-free macOS URL handler, Linkage menu-bar agent and bookmark-resolver adapters, the Linux desktop entry and the Alfred workflow remain supported CLI adapters. They forward explicit operations to the portable `crow` CLI and do not launch or depend on the retired native app.
+- No Swift/AppKit helper remains: the macOS URL handler, Linkage menu-bar/global-hotkey agent, launch-at-login item, bundled bookmark resolver and their installers were removed. Crow no longer installs a macOS `crow://`/`linkage://` handler or registers global hotkeys; the portable Go CLI/TUI, explicit `CROW_LINKAGE_CAPTURE_CMD`/`CROW_BOOKMARK_RESOLVER` hooks, Linux desktop entry, Alfred workflow through `CROW_CAPTURE_CLI` and `crow handle-url`/`capture`/`link` commands remain. Already installed third-party or older handlers are left untouched.
 - Go fixture and interop coverage for legacy workspace shapes, Linkage imports, capture staging/attachments, duplicate headings, revisions and locks remains; historical docs may cite earlier native builds/tests as past evidence, not active instructions.
-- See the [feature spec](docs/specs/2026-12-18-retire-native-macos-app.md) and [ADR 032](docs/adr/032-retire-native-macos-app.md).
+- See the [feature spec](docs/specs/2026-12-18-retire-native-macos-app.md) and [ADR 033](docs/adr/033-retire-native-macos-app.md).

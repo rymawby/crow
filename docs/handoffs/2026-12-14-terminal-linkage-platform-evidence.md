@@ -4,7 +4,9 @@ Date: 2026-12-14
 
 Track: TUI-only cutover, Linkage parity and OS-edge adapters.
 
-> Packaging follow-up (2026-12-15): the [packaging acceptance handoff](2026-12-15-terminal-packaging-acceptance-evidence.md) verifies `linkage://store`/`open` forwarding through a temp installed bundle, repeat-safe history, and no SwiftUI linkage or process. Live registration/default selection, the agent hotkeys/login item and real capture permissions remain unverified.
+> Packaging follow-up (2026-12-15): the [packaging acceptance handoff](2026-12-15-terminal-packaging-acceptance-evidence.md) verifies `linkage://store`/`open` forwarding through a temp installed bundle, repeat-safe history, and no SwiftUI linkage or process. Live registration/default selection, the agent hotkeys/login item and real capture permissions remained unverified.
+>
+> Historical note (2026-12-18): the macOS Swift helpers, menu-bar/hotkey agent, bookmark resolver and their installers documented below were removed by [ADR 033](../adr/033-retire-native-macos-app.md) in the Go-only cleanup. Commands and results below are retained as past evidence, not active installation instructions; portable Linkage actions, Go platform packages and the external resolver hook remain.
 
 Owned paths: `tui/internal/linkage`, `tui/internal/ui/linkage.go`, new Linkage UI tests, `tui/platform/clipboard`, `tui/platform/capture`, `tui/platform/bookmarks`, macOS shim/agent/resolver sources, URL installer scripts, and the existing `runLink` / Linkage branch of `runHandleURL` in `tui/internal/cli`.
 

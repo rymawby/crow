@@ -1,6 +1,6 @@
 # Architecture decision records
 
-- [032 — Retire the native macOS Swift/AppKit app and native tests](032-retire-native-macos-app.md)
+- [033 — Retire the native macOS Swift/AppKit app and macOS helper adapters](033-retire-native-macos-app.md)
 - [030 — Agent board skill, launch origin and lifecycle metadata](030-agent-board-skill-and-lifecycle.md)
 - [029 — Linked-note front matter automation action](029-linked-note-front-matter-automation.md)
 - [028 — Full-fidelity terminal session rendering and pane input forwarding](028-terminal-session-rendering-fidelity.md)
@@ -14,7 +14,7 @@ These records document current decisions and their consequences; they do not est
 - [002 — Safe coordinated Markdown writes](002-safe-markdown-writes.md)
 - [003 — Workspace cards and Obsidian board cards](003-board-models.md)
 - [004 — Multiple vaults and wiki resolution](004-vaults-and-wiki-links.md)
-- [005 — Native UI and fixture lock provider](005-native-ui-and-locks.md) (native UI superseded by [032](032-retire-native-macos-app.md); fixture lock remains)
+- [005 — Native UI and fixture lock provider](005-native-ui-and-locks.md) (native UI superseded by [033](033-retire-native-macos-app.md); fixture lock remains)
 - [006 — Source-registered leader commands](006-leader-command-registry.md)
 - [007 — Command palette, standalone recents and board views](007-command-palette-and-board-views.md)
 - [008 — In-Crow agent sessions, staging and edit merge](008-agent-session-isolation.md)

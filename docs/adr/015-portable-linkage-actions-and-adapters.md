@@ -2,7 +2,7 @@
 
 Date: 2026-12-14
 
-Status: accepted
+Status: accepted; the macOS SwiftUI-free URL shim, AppKit menu-bar/hotkey agent and bundled bookmark resolver described below were removed by [ADR 033](033-retire-native-macos-app.md) on 2026-12-18. Portable Linkage actions, Linux adapters and explicit relink guidance remain in force; macOS has no bundled global-hotkey or menu-bar installer.
 
 Related: [014 — Portable terminal ingress, capture receipts and native migration](014-terminal-ingress-and-migration.md), [010 — URL capture, Inbox, column automations and Linkage](010-url-capture-inbox-automations.md), [the Linkage contract](../specs/2026-12-04-linkage-integration.md).
 

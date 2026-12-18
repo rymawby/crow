@@ -4,7 +4,9 @@ Date: 2026-12-14
 
 Track: TUI-only cutover, portable capture, Inbox and Linkage migration.
 
-> Packaging follow-up (2026-12-15): the [packaging acceptance handoff](2026-12-15-terminal-packaging-acceptance-evidence.md) verifies installed macOS `open -a` forwarding and Linux GIO routing, repeat-safe capture/Linkage retries, incomplete recovery and no SwiftUI process. Default LaunchServices selection, live Alfred and a real desktop session remain unverified.
+> Packaging follow-up (2026-12-15): the [packaging acceptance handoff](2026-12-15-terminal-packaging-acceptance-evidence.md) verifies installed macOS `open -a` forwarding and Linux GIO routing, repeat-safe capture/Linkage retries, incomplete recovery and no SwiftUI process. Default LaunchServices selection, live Alfred and a real desktop session remained unverified.
+>
+> Historical note (2026-12-18): the macOS SwiftUI-free shim source, plist, build script and macOS app-bundle evidence below were removed by [ADR 033](../adr/033-retire-native-macos-app.md) in the Go-only cleanup. They are retained as past evidence, not active build or installation instructions; portable ingress, the Linux desktop entry and Alfred via the CLI remain.
 
 Owned paths: `tui/cmd/crow`, `tui/internal/workspace`, `tui/internal/capture`, `tui/internal/linkage`, portable `tui/internal/ingress`, shared `tui/internal/filing`, `tui/internal/ui` Inbox/Linkage integration, `alfred/CrowCapture` ingress bridge, `tui/platform`, and ingress scripts.
 

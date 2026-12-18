@@ -99,7 +99,7 @@ Leader menus are context-filtered: a row appears only when the focused card can 
 
 ### Popup layout
 
-Use the supplied LazyVim screenshot as a reference for placement, density, aligned key labels, visible submenu rows and a small dismissal footer. The approved native Prism design handoff was retired with the native app ([ADR 032](../adr/032-retire-native-macos-app.md)); use the existing terminal-appropriate Prism palette and spacing in the Go implementation. The wireframe shows illustrative keys and commands. Display single-letter keys in lowercase, matching the unshifted key; digits and named keys keep their usual labels.
+Use the supplied LazyVim screenshot as a reference for placement, density, aligned key labels, visible submenu rows and a small dismissal footer. The approved native Prism design handoff was retired with the native app ([ADR 033](../adr/033-retire-native-macos-app.md)); use the existing terminal-appropriate Prism palette and spacing in the Go implementation. The wireframe shows illustrative keys and commands. Display single-letter keys in lowercase, matching the unshifted key; digits and named keys keep their usual labels.
 
 ```text
 Board viewport

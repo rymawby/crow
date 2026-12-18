@@ -43,7 +43,7 @@ A keyboard-first Crow user should be able to find and launch a command from a si
 
 ## Design and decisions
 
-The approved native Prism design handoff was retired with the native app ([ADR 032](../adr/032-retire-native-macos-app.md)); preserve the existing terminal Prism palette and surfaces for visual changes. Use a paneled terminal list with a focused search field, a scrolling list and visible selection. Rows show the action or destination name and a second line only when context is needed, such as two saved views with the same label.
+The approved native Prism design handoff was retired with the native app ([ADR 033](../adr/033-retire-native-macos-app.md)); preserve the existing terminal Prism palette and surfaces for visual changes. Use a paneled terminal list with a focused search field, a scrolling list and visible selection. Rows show the action or destination name and a second line only when context is needed, such as two saved views with the same label.
 
 ```mermaid
 flowchart TD

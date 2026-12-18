@@ -1,6 +1,6 @@
 # Crow
 
-Crow is a keyboard-first terminal app for local Markdown and Obsidian Kanban on macOS and Linux. The [terminal parity audit](docs/TERMINAL-PARITY.md) tracks terminal coverage and remaining limits; the retired native macOS app and native tests are recorded in the [retirement spec](docs/specs/2026-12-18-retire-native-macos-app.md) and [ADR 032](docs/adr/032-retire-native-macos-app.md).
+Crow is a keyboard-first terminal app for local Markdown and Obsidian Kanban on macOS and Linux. The [terminal parity audit](docs/TERMINAL-PARITY.md) tracks terminal coverage and remaining limits; the retired native macOS app and native tests are recorded in the [retirement spec](docs/specs/2026-12-18-retire-native-macos-app.md) and [ADR 033](docs/adr/033-retire-native-macos-app.md).
 
 For contributors and new sessions, start with [AGENTS.md](AGENTS.md), [architecture](docs/ARCHITECTURE.md), and the [feature spec and TDD workflow](docs/FEATURES.md). Architectural decisions are indexed in [docs/adr](docs/adr/README.md); use the [feature spec template](docs/specs/TEMPLATE.md) for new work.
 
@@ -31,21 +31,15 @@ cp build/crow-terminal ~/bin/crow
 ~/bin/crow note.md vault/     # start with explicit paths
 ```
 
-Install OS routing only after the CLI works from a terminal. On macOS:
-
-```sh
-scripts/install-macos-url-handler.sh
-# Move build/Crow URL Handler.app to a stable location, then open it once
-# (or rerun with --register) and select Crow for crow:// and linkage://.
-```
-
-The bundle contains the portable CLI, so LaunchServices does not need a shell `PATH` or `CROW_CLI`. LaunchServices does not inherit shell variables; the bundled binary is used. An idle launch exits after a few seconds, so the installer's "open it once" step does not leave an invisible process. Building this optional SwiftUI-free adapter requires `swiftc` from the Xcode Command Line Tools. On Linux:
+Install OS routing only after the CLI works from a terminal. On Linux:
 
 ```sh
 CROW_CLI="$HOME/bin/crow" scripts/install-linux-desktop.sh --install
 ```
 
 This writes the per-user desktop entry and selects it for both schemes with `xdg-mime`. Without `CROW_CLI` the installer uses `build/crow-terminal`, then `build/crow`, then `crow` on PATH. Desktop dispatch comes from the desktop environment; a headless machine still uses the CLI directly.
+
+The macOS URL handler installer, Linkage menu-bar/global-hotkey agent, launch-at-login item and bundled bookmark resolver were removed in the Go-only cleanup. Crow no longer installs a macOS `crow://`/`linkage://` handler or registers global hotkeys. Use the portable CLI directly (`crow capture`, `crow handle-url`, `crow link ...`), configure Alfred with `CROW_CAPTURE_CLI`, or point a third-party URL handler/resolver at the portable CLI; already-installed old apps are not deleted. See the [retirement spec](docs/specs/2026-12-18-retire-native-macos-app.md) and [ADR 033](docs/adr/033-retire-native-macos-app.md).
 
 ### Startup and migration order
 
@@ -145,7 +139,7 @@ Use the portable CLI with or without the TUI running:
 
 The terminal starts in Inbox: press `i` to return to it, `b` to jump directly to a Kanban board, and `Ctrl+L` for Linkage history. Captures that arrive while the TUI is active appear automatically in Inbox with a quiet notice; `r` remains available as an explicit reload. Inbox cards Copy or Move to an open/recent standalone board column through the shared leader; the original capture, note and attachment files stay intact. Insertion shifts later destination line ids, so completed task-scoped automation history on later cards/columns is remapped with its run ids while agent state, drafts, active runs and live processes on shifted cards block with the board unchanged. Captures created by moving a standalone board task to Inbox also retain structured checkbox, indentation and line-ending details so a later Move to board restores the complete task block; existing captures remain compatible. Linkage history supports fuzzy search, open, `1`–`5` copy/loop actions, a chooser, Send to Inbox and explicit relinking. The macOS Linkage importer and Linux importer both accept binary and XML preference copies, including history UUIDs, loops and hotkey preferences.
 
-For Alfred, import the checked-in [Crow Capture workflow](<alfred/Crow Capture.alfredworkflow>) and set its **Crow terminal executable** configuration (`CROW_CAPTURE_CLI`) to the absolute path of `build/crow-terminal`. That sends captures directly to the terminal Inbox. See the [workflow source notes](alfred/CrowCapture/README.md). For OS-level `crow://` and `linkage://` links, [build the macOS URL handler](scripts/install-macos-url-handler.sh) or [preview the Linux desktop entry](scripts/install-linux-desktop.sh). [Build the macOS menu-bar/hotkey agent](scripts/install-macos-linkage-agent.sh) for global capture with a native chooser; it reads the imported hotkey pairs and opens Linkage history in the TUI. All adapters use the portable CLI. Registration, login items and hotkeys are separate explicit installation steps. See [ADR 014](docs/adr/014-terminal-ingress-and-migration.md), [ADR 015](docs/adr/015-portable-linkage-actions-and-adapters.md) and the [Linkage evidence](docs/handoffs/2026-12-14-terminal-linkage-platform-evidence.md).
+For Alfred, import the checked-in [Crow Capture workflow](<alfred/Crow Capture.alfredworkflow>) and set its **Crow terminal executable** configuration (`CROW_CAPTURE_CLI`) to the absolute path of `build/crow-terminal`. That sends captures directly to the terminal Inbox through the portable CLI without needing a URL registration. See the [workflow source notes](alfred/CrowCapture/README.md). For OS-level `crow://` and `linkage://` links, the [Linux desktop entry](scripts/install-linux-desktop.sh) remains available; on macOS the URL handler and Linkage menu-bar/global-hotkey agent were removed, so use `crow handle-url`/`crow link` directly or a third-party handler. Imported Linkage hotkey preferences remain visible in `crow link prefs` and migration, but Crow no longer registers menu-bar or global hotkeys. See [ADR 014](docs/adr/014-terminal-ingress-and-migration.md), [ADR 015](docs/adr/015-portable-linkage-actions-and-adapters.md) and [ADR 033](docs/adr/033-retire-native-macos-app.md); the [Linkage evidence](docs/handoffs/2026-12-14-terminal-linkage-platform-evidence.md) and [packaging handoff](docs/handoffs/2026-12-15-terminal-packaging-acceptance-evidence.md) are historical records.
 
 ### Automation and T3
 
@@ -182,8 +176,8 @@ Independent PTY runs of the macOS ARM64 and Linux ARM64 binaries covered normal 
 
 ## Compatibility, platform adapters and migration
 
-The native Swift/AppKit app, Swift package, Xcode project, native tests, native build script and app-only design handoff were retired on 2026-12-18; see the [retirement spec](docs/specs/2026-12-18-retire-native-macos-app.md) and [ADR 032](docs/adr/032-retire-native-macos-app.md). Historical native feature specs and handoffs remain as records of past evidence, not active build instructions.
+The native Swift/AppKit app, Swift package, Xcode project, native tests, native build script and app-only design handoff were retired on 2026-12-18. The remaining Swift/AppKit URL handler, Linkage menu-bar/global-hotkey agent, launch-at-login item and bundled bookmark resolver, their installer scripts, and macOS app-bundle packaging tests were then removed as well; see the [retirement spec](docs/specs/2026-12-18-retire-native-macos-app.md) and [ADR 033](docs/adr/033-retire-native-macos-app.md). Historical native feature specs and handoffs remain as records of past evidence, not active build or installation instructions.
 
 Copied legacy workspace JSON and Linkage preferences remain explicit read-only import sources through `crow migrate-native` and `crow link import`; the terminal workspace schema stays separate and never rewrites legacy files. Go fixture and interop tests for legacy workspace shapes, Linkage imports, capture staging, duplicate headings, revisions and locks remain in `tui/`.
 
-The supported macOS URL handler, Linkage menu-bar agent and bookmark resolver are narrow SwiftUI-free CLI adapters under `tui/platform/macos/`; they are built by their install scripts with `swiftc` from the Xcode Command Line Tools, bundle the portable `crow` CLI and never launch the retired native app. The Linux desktop entry and Alfred workflow likewise target the portable CLI. Live LaunchServices/desktop registration, real Alfred import, hotkey permissions and real security-scoped bookmark resolution keep their documented verification limits in [the packaging handoff](docs/handoffs/2026-12-15-terminal-packaging-acceptance-evidence.md) and [the Linkage evidence](docs/handoffs/2026-12-14-terminal-linkage-platform-evidence.md).
+The maintained adapters are Go-only: the Linux desktop entry/installer, the Alfred workflow through `CROW_CAPTURE_CLI`, the portable `crow` TUI/CLI on macOS and Linux, and the explicit `CROW_BOOKMARK_RESOLVER` hook for a user-supplied external bookmark resolver. No macOS app-bundle handler, menu-bar agent, global hotkey/login-item installer or bundled bookmark resolver ships with Crow, and no installed app is removed automatically. Live Linux desktop dispatch, real Alfred import, third-party macOS handler registration and external bookmark resolution keep their documented verification limits in [the packaging handoff](docs/handoffs/2026-12-15-terminal-packaging-acceptance-evidence.md) and [the Linkage evidence](docs/handoffs/2026-12-14-terminal-linkage-platform-evidence.md); the macOS bundle checks recorded there are historical.
