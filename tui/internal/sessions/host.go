@@ -564,13 +564,19 @@ func (s *Server) openAgent(sess *session, req Request) Response {
 	if err != nil || !info.IsDir() {
 		return Response{Error: "the agent working folder is missing or unavailable: " + working}
 	}
-	if req.Provider == "" {
-		req.Provider = agents.ProviderCodex
-	}
-	if !s.executable(req.Provider.ExecutableName()) {
-		return Response{Error: req.Provider.Title() + " CLI is not installed."}
-	}
 	sess.mu.Lock()
+	provider := sess.Provider
+	if provider == "" {
+		provider = req.Provider
+	}
+	if provider == "" {
+		provider = agents.ProviderPi
+	}
+	agentLive := sess.agent != nil && sess.agent.State().Live()
+	if !agentLive && !s.executable(provider.ExecutableName()) {
+		sess.mu.Unlock()
+		return Response{Error: provider.Title() + " CLI is not installed."}
+	}
 	if req.Title != "" {
 		sess.Title = req.Title
 	}
@@ -579,9 +585,8 @@ func (s *Server) openAgent(sess *session, req Request) Response {
 	}
 	sess.WorkingFolder = working
 	sess.Project = req.Project
-	sess.Provider = req.Provider
+	sess.Provider = provider
 	editorLive := sess.editor != nil && sess.editor.State().Live()
-	agentLive := sess.agent != nil && sess.agent.State().Live()
 	if !(editorLive && agentLive) {
 		// A new split starts on the agent pane; reattaching an existing split
 		// restores the pane the user last focused.
@@ -807,7 +812,7 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 	sess.mu.Lock()
 	provider := sess.Provider
 	if provider == "" {
-		provider = agents.ProviderCodex
+		provider = agents.ProviderPi
 	}
 	notePath := sess.NotePath
 	boardPath := sess.BoardPath
@@ -820,7 +825,9 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 	}
 	conversationID := sess.ConversationID
 	if !resume || conversationID == "" {
-		if provider == agents.ProviderOpenCode {
+		if provider == agents.ProviderPi {
+			conversationID = "crow-" + randomID()
+		} else if provider == agents.ProviderOpenCode {
 			conversationID = "ses_" + randomID()
 		} else {
 			conversationID = ""
@@ -990,13 +997,17 @@ func (s *Server) resetAgent(sess *session) error {
 	}
 	provider := sess.Provider
 	if provider == "" {
-		provider = agents.ProviderCodex
+		provider = agents.ProviderPi
 	}
 	conversationID := sess.ConversationID
 	restorable := conversationID != ""
 	note := "transcript only; no resumable conversation id was captured"
 	if restorable {
 		note = "resumes conversation " + conversationID
+	}
+	if provider == agents.ProviderPi {
+		restorable = false
+		note = "transcript only; Pi session persistence was not verified; use Pi session selection"
 	}
 	if provider == agents.ProviderOpenCode && conversationID == "" {
 		restorable = false

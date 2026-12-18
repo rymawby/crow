@@ -762,7 +762,7 @@ Usage:
   crow automation poll [--json]
   crow automation complete --run <id> [--json]
   crow settings show [--json]
-  crow settings set [--automation-folder DIR] [--t3-projects PATH] [--agent-provider codex|claude|opencode]
+  crow settings set [--automation-folder DIR] [--t3-projects PATH] [--agent-provider pi|codex|claude|opencode]
                       [--t3-cli PATH] [--json]
   crow t3 draft --project <id> [--title T] [--payload TEXT] [--json]
   crow t3 start --project <id> --card <key> [--column ID] [--title T]

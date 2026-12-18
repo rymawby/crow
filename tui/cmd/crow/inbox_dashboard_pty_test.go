@@ -24,7 +24,7 @@ func TestInboxDashboardReattachesBackgroundAgentAndOpensRecentBoardInPTY(t *test
 	files := map[string]string{
 		"Roadmap.md":    "---\nkanban-plugin: board\n---\n## To do\n- [ ] [[Draft plan]]\n",
 		"Draft plan.md": "# Draft plan\n",
-		"bin/codex": `#!/bin/sh
+		"bin/pi": `#!/bin/sh
 echo launched >> "$DASHBOARD_LAUNCHES"
 printf '\033]7501;state=waiting\007'
 echo DASHBOARD_READY
@@ -127,7 +127,7 @@ func TestInboxDashboardDiscoversSecondClientAgentAndRecoversAfterHostLossInPTY(t
 		"Draft plan.md":    "# Draft plan\n",
 		"Recovery.md":      "---\nkanban-plugin: board\n---\n## To do\n- [ ] [[Recovery plan]]\n",
 		"Recovery plan.md": "# Recovery plan\n",
-		"bin/codex": `#!/bin/sh
+		"bin/pi": `#!/bin/sh
 echo launched >> "$DASHBOARD_LAUNCHES"
 printf '\033]7501;state=waiting\007'
 echo DASHBOARD_READY
@@ -233,7 +233,7 @@ func TestInboxDashboardPassivePollingNeverLaunchesHostInPTY(t *testing.T) {
 		t.Fatal(err)
 	}
 	launches := filepath.Join(dir, "launches")
-	if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte("#!/bin/sh\necho launched >> \"$DASHBOARD_LAUNCHES\"\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "pi"), []byte("#!/bin/sh\necho launched >> \"$DASHBOARD_LAUNCHES\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	workspacePath := filepath.Join(dir, "workspace.json")

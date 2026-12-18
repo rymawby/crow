@@ -25,7 +25,7 @@ func TestBoardLevelAgentCreationAndStatusInARealPTY(t *testing.T) {
 	binDir := filepath.Join(dir, "bin")
 	_ = os.MkdirAll(binDir, 0o700)
 	agentLog := filepath.Join(dir, "agent.log")
-	fakeCodex := `#!/bin/sh
+	fakeAgent := `#!/bin/sh
 {
   echo "FAKE_START dir=$PWD"
   echo "note=$CROW_CARD_NOTE"
@@ -45,7 +45,7 @@ printf '\033]7501;state=waiting\007'
 printf 'FAKE_READY\n'
 while IFS= read -r line; do echo "AGENT_GOT:$line"; done
 `
-	if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(fakeCodex), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "pi"), []byte(fakeAgent), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	workspacePath := filepath.Join(dir, "workspace.json")
