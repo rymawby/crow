@@ -64,7 +64,7 @@ func TestInboxMidnightAviaryPaletteAndSymbols(t *testing.T) {
 		"Mist":     "38;2;184;194;224",
 		"Violet":   "48;2;183;156;255",
 		"Coral":    "48;2;255;143;163",
-		"Mango":    "38;2;255;209;102",
+		"Mango":    "48;2;255;209;102",
 	} {
 		if !strings.Contains(raw, sequence) {
 			t.Fatalf("Midnight Aviary Inbox missing %s palette sequence %q", name, sequence)
@@ -82,6 +82,16 @@ func TestInboxMidnightAviaryPaletteAndSymbols(t *testing.T) {
 	for _, line := range strings.Split(narrow, "\n") {
 		if width := ansi.StringWidth(line); width > 32 {
 			t.Fatalf("narrow Inbox line width = %d > 32: %q", width, ansi.Strip(line))
+		}
+	}
+}
+
+func TestInboxAttentionMarkerUsesHighContrastNightOnMango(t *testing.T) {
+	m := Model{color: true}
+	marker := m.paint(aviaryAttentionMark, "!")
+	for _, want := range []string{"38;2;16;20;38", "48;2;255;209;102"} {
+		if !strings.Contains(marker, want) {
+			t.Fatalf("attention marker lacks high-contrast Night-on-Mango sequence %q: %q", want, marker)
 		}
 	}
 }

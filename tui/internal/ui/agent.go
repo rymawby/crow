@@ -2718,7 +2718,7 @@ func (m *Model) agentEditorLabel(runtime *agentRuntime) string {
 	return "DRAFT"
 }
 
-// agentPaneBand highlights the focused pane with the Prism active-lane style.
+// agentPaneBand highlights the focused pane with the Midnight Aviary active-lane style.
 // A compact leading symbol names the pane kind so focus and identity survive
 // monochrome output; the band still pads to the exact requested width.
 func (m *Model) agentPaneBand(label string, width int, active bool) string {

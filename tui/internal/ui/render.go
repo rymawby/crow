@@ -30,6 +30,7 @@ const (
 var (
 	prismTitle        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCyan)).Background(lipgloss.Color(midnightNight)).Bold(true)
 	prismFooter       = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightNight))
+	prismFooterKey    = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCyan)).Background(lipgloss.Color(midnightElevated)).Bold(true)
 	prismMuted        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMist))
 	prismWarning      = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMango)).Bold(true)
 	prismLane         = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightElevated)).Bold(true)
@@ -245,7 +246,7 @@ func (m *Model) frame(title, status, body, footer string) string {
 		}
 		lines = append(lines, line)
 	}
-	lines = append(lines, m.band(prismFooter, " "+footer, width))
+	lines = append(lines, m.footerBand(footer, width))
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
@@ -264,6 +265,34 @@ func (m *Model) paint(style lipgloss.Style, text string) string {
 
 func (m *Model) band(style lipgloss.Style, text string, width int) string {
 	return m.paint(style, padPlain(display.SanitizeLine(text), width))
+}
+
+// footerBand turns each leading key into a compact cyan-on-elevated keycap.
+// The sanitized plain text is fitted before styling, so key labels, exact cell
+// widths and NO_COLOR output remain identical to the previous flat footer.
+func (m *Model) footerBand(footer string, width int) string {
+	plain := padPlain(display.SanitizeLine(" "+footer), width)
+	if !m.color || plain == "" {
+		return plain
+	}
+	groups := strings.Split(plain, "   ")
+	var rendered strings.Builder
+	for index, group := range groups {
+		if index > 0 {
+			rendered.WriteString(m.paint(prismFooter, "   "))
+		}
+		content := strings.TrimLeft(group, " ")
+		rendered.WriteString(m.paint(prismFooter, group[:len(group)-len(content)]))
+		if content == "" {
+			continue
+		}
+		key, description, found := strings.Cut(content, " ")
+		rendered.WriteString(m.paint(prismFooterKey, key))
+		if found {
+			rendered.WriteString(m.paint(prismFooter, " "+description))
+		}
+	}
+	return rendered.String()
 }
 
 // dialogLine gives palette input, warnings and dialog headings their Midnight

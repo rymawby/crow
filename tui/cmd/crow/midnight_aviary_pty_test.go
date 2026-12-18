@@ -65,7 +65,7 @@ func TestMidnightAviaryBoardTourInRealPTY(t *testing.T) {
 	h.expect("✦ Crow", 2*time.Second)
 	h.send("q")
 	h.expect("✦ Crow · Board · Flight plan", 2*time.Second)
-	h.expect("Shift+←↑↓→ move", 2*time.Second)
+	h.expect("Shift+←↑↓→", 2*time.Second)
 
 	h.send("\x10")
 	h.expect("Command palette", 2*time.Second)

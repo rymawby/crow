@@ -17,8 +17,8 @@ import (
 
 const recentCompletionWindow = 24 * time.Hour
 
-// Midnight Aviary tokens for the Inbox card wall. These stay local so the
-// visual refresh does not change the shared Prism styles or other surfaces.
+// Midnight Aviary tokens for the Inbox card wall. Section-specific accents stay
+// local while the shared frame and leader use the core palette in render.go.
 var (
 	aviaryCard = lipgloss.NewStyle().
 			Foreground(lipgloss.Color("#F7F4FF")).
@@ -44,8 +44,8 @@ var (
 				Background(lipgloss.Color("#FF8FA3")).
 				Bold(true)
 	aviaryAttentionMark = lipgloss.NewStyle().
-				Foreground(lipgloss.Color("#FFD166")).
-				Background(lipgloss.Color("#FF8FA3")).
+				Foreground(lipgloss.Color("#101426")).
+				Background(lipgloss.Color("#FFD166")).
 				Bold(true)
 	aviaryBoardsBand = lipgloss.NewStyle().
 				Foreground(lipgloss.Color("#101426")).

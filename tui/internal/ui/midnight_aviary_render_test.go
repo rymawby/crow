@@ -20,6 +20,7 @@ func TestMidnightAviaryBoardUsesPaletteAndWordmark(t *testing.T) {
 			"48;2;99;230;226",  // Cyan selection surface
 			"48;2;16;20;38",    // Night band
 			"38;2;247;244;255", // Paper footer text
+			"48;2;32;42;70",    // Elevated footer keycaps
 			"▶ Focus me",
 		} {
 			if !strings.Contains(view, want) {

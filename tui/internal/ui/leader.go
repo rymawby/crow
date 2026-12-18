@@ -408,13 +408,17 @@ func (m *Model) renderLeader() string {
 	maxRows := max(1, m.height-8)
 	start := clamp(page.cursor-maxRows+1, 0, max(0, len(page.items)-maxRows))
 	end := min(start+maxRows, len(page.items))
-	// Midnight Aviary: the compact Crow wordmark introduces every leader page,
-	// with the existing path and heading kept so navigation stays legible.
-	header := " ✦ Crow · " + page.path
+	// Keep the legacy path and spacing intact for muscle memory and narrow
+	// terminals. Add the aviary wordmark only when the whole heading fits;
+	// destination names such as "Choose column" take priority over decoration.
+	header := " " + page.path
 	if page.label != "" {
-		header += " · " + page.label
+		header += "  ·  " + page.label
 	} else {
-		header += " · Leader"
+		header += "  ·  Leader"
+	}
+	if branded := " ✦ Crow ·" + header; lipgloss.Width(branded) <= inner {
+		header = branded
 	}
 	lines := []string{m.band(prismTitle, header, inner)}
 	for index := start; index < end; index++ {

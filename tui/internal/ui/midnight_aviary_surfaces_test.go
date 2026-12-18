@@ -20,14 +20,14 @@ func TestMidnightLeaderPopupUsesCrowHeaderAndVioletBorder(t *testing.T) {
 	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
 
 	view := m.View().Content
-	if !strings.Contains(view, "✦ Crow · Space · Leader") {
+	if !strings.Contains(view, "✦ Crow · Space  ·  Leader") {
 		t.Fatalf("leader popup is missing the Midnight Aviary header:\n%s", view)
 	}
 	if !strings.Contains(view, "38;2;183;156;255") {
 		t.Fatalf("leader popup border is not the soft-violet accent:\n%s", view)
 	}
 	plain := ansi.Strip(view)
-	for _, want := range []string{"✦ Crow · Space · Leader", "Leader", "e → Edit card", "m → +Move", "Esc close"} {
+	for _, want := range []string{"✦ Crow · Space  ·  Leader", "Leader", "e → Edit card", "m → +Move", "Esc close"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("leader popup lost %q:\n%s", want, plain)
 		}
@@ -47,7 +47,7 @@ func TestMidnightLeaderPopupStaysReadableWithoutColor(t *testing.T) {
 	if strings.Contains(view, "\x1b[") {
 		t.Fatalf("NO_COLOR leader popup emitted ANSI styling:\n%q", view)
 	}
-	for _, want := range []string{"✦ Crow · Space m · Move", "›", "Esc close"} {
+	for _, want := range []string{"✦ Crow", "Space m  ·  Move", "›", "Esc close"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("monochrome leader popup is missing %q:\n%s", want, view)
 		}
