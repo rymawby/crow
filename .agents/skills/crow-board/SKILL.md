@@ -1,0 +1,1 @@
+../../../tui/internal/agentboard/SKILL.md

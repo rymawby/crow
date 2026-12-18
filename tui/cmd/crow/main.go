@@ -26,7 +26,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		case "--version":
 			fmt.Fprintln(stdout, "crow terminal "+version)
 			return 0
-		case "capture", "capture-url", "handle-url", "inbox", "link", "linkage", "migrate-native",
+		case "capture", "capture-url", "handle-url", "inbox", "card", "link", "linkage", "migrate-native",
 			"automation", "settings", "t3", "host":
 			return cli.Run(args, cli.Env{Stdout: stdout, Stderr: stderr, Stdin: os.Stdin})
 		}
@@ -65,6 +65,7 @@ Usage:
   crow capture-url <url>       handle one crow://add-card URL
   crow handle-url <url>        route crow:// and linkage:// at the OS edge
   crow inbox list|file|remove|resume|cancel
+  crow card create|status      create linked agent cards and update lifecycle metadata
   crow link import|list|open   import or open Linkage references
   crow migrate-native <copy>   explicitly import a native Crow workspace copy
   crow automation status|acknowledge|dispatch|poll|complete
@@ -100,6 +101,7 @@ Keys in the TUI:
   space                        leader popup
   space space                  edit the selected card note in Neovim full-screen
   space shift+A                open Neovim + agent CLI split (persistent)
+  space n a                    create a linked card/note, then open an agent session
   m                            full contextual action list
   i                            Inbox (default home; active and filed)
   ctrl+l                       Linkage history

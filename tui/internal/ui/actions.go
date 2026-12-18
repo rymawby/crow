@@ -183,6 +183,16 @@ func (m *Model) submitPrompt() tea.Cmd {
 		m.mode = ModeNormal
 		return m.openHostAgentWithFolder(*target, folder)
 	}
+	if kind == "new-agent-card" {
+		target, createErr := m.submitBoardAgent(value)
+		if createErr != nil {
+			return fail(createErr)
+		}
+		m.prompt = nil
+		m.creation = nil
+		m.mode = ModeNormal
+		return m.openHostAgentTarget(target)
+	}
 	var err error
 	switch kind {
 	case "inbox-link-note":
@@ -443,6 +453,7 @@ func (m *Model) contextActions() []actionItem {
 		items = append(items,
 			actionItem{ID: "new-card", Title: "New board card", Enabled: true},
 			actionItem{ID: "new-markdown", Title: "New Markdown card", Detail: "Create a note and reference it", Enabled: m.boardLock() == nil},
+			actionItem{ID: "agent-new", Title: "New agent session", Detail: "Create a linked card/note, then open Neovim + agent", Enabled: m.sessionsEnabled && m.boardLock() == nil},
 			actionItem{ID: "add-column", Title: "Add column…", Enabled: m.boardLock() == nil},
 			actionItem{ID: "reveal", Title: "Reveal source", Detail: "Show the owning board file", Enabled: true},
 			actionItem{ID: "remove-card", Title: "Remove card…", Detail: "Linked notes are kept", Enabled: item != nil && m.boardLock() == nil},

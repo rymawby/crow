@@ -65,6 +65,8 @@ func Run(args []string, env Env) int {
 		return runCapture(args[0], args[1:], env)
 	case "inbox":
 		return runInbox(args[1:], env)
+	case "card":
+		return runCard(args[1:], env)
 	case "link", "linkage":
 		return runLink(args[1:], env)
 	case "migrate-native":
@@ -737,6 +739,9 @@ Usage:
   crow inbox remove <id>
   crow inbox resume <id> --title <title>
   crow inbox cancel <id>
+  crow card create --title <title> [--board PATH] [--column 1-based] [--json]
+  crow card status --status <input_required|working|done|error>
+                       [--note PATH] [--detail TEXT] [--json]
   crow link import [--plist PATH] [--json]
   crow link list [--json]
   crow link open <id|linkage://open?...>
@@ -773,4 +778,6 @@ Exit codes: 0 success, 2 incomplete capture retained for recovery, 1 failure.
 CROW_WORKSPACE_PATH selects the terminal workspace. CROW_CAPTURE_STAGING,
 CROW_CAPTURE_ATTACHMENTS, CROW_INBOX_FOLDER, CROW_SESSION_ROOT,
 CROW_KEYBINDINGS_PATH and CROW_PROJECT_FOLDERS_PATH override the matching roots.
+Crow agent sessions also supply CROW_CARD_NOTE, CROW_CARD_KEY, CROW_BOARD_PATH,
+CROW_COLUMN_KEY, CROW_BOARD_COLUMN, CROW_SESSION_KEY and CROW_CLI_PATH.
 `
