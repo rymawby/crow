@@ -500,18 +500,18 @@ func (m *Model) renderScriptSplit() string {
 		}
 	} else {
 		if m.scriptTerminalLive() {
-			body = append(body, m.band(prismLane, " EDITOR", width))
+			body = append(body, m.scriptPaneBand(" EDITOR", width, false))
 			editorRows := max(2, (available-3)/2)
 			for _, line := range state.renderEditor(editorRows, width) {
 				body = append(body, line)
 			}
-			body = append(body, m.band(prismLane, " TERMINAL", width))
+			body = append(body, m.scriptPaneBand(" TERMINAL", width, true))
 			terminalRows := max(1, available-2-editorRows)
 			for _, line := range m.renderScriptTerminal(terminalRows, width) {
 				body = append(body, line)
 			}
 		} else {
-			body = append(body, m.band(prismLane, " EDITOR", width))
+			body = append(body, m.scriptPaneBand(" EDITOR", width, false))
 			editorRows := max(1, available-2)
 			for _, line := range state.renderEditor(editorRows, width) {
 				body = append(body, line)
@@ -531,12 +531,17 @@ func (m *Model) renderScriptSplit() string {
 }
 
 func (m *Model) scriptPaneBand(label string, width int, terminal bool) string {
+	symbol := "✎"
+	if terminal {
+		symbol = "▸"
+	}
+	text := " " + symbol + label
 	active := m.script != nil &&
 		((terminal && m.script.focus == scriptTerminalFocus) || (!terminal && m.script.focus == scriptEditorFocus))
 	if active {
-		return m.band(prismActiveLane, label, width)
+		return m.band(prismActiveLane, text, width)
 	}
-	return m.band(prismLane, label, width)
+	return m.band(prismLane, text, width)
 }
 
 func (s *scriptEditorState) renderEditor(rows, width int) []string {
