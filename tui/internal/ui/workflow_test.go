@@ -450,15 +450,15 @@ func TestCommandArrowChordsAreLeftToTheTerminalWithoutMovingOrChangingFocus(t *t
 	}
 }
 
-func TestPrismBoardStylesTheSelectedCardAtNarrowAndWideWidths(t *testing.T) {
+func TestMidnightAviaryBoardStylesTheSelectedCardAtNarrowAndWideWidths(t *testing.T) {
 	note := writeNote(t, t.TempDir(), "note.md", "# Focus me\n")
 	m := newLegacyTestModel(t, Options{Paths: []string{note}})
 	m.color = true
 	for _, width := range []int{32, 120} {
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 18})
 		view := m.View().Content
-		if !strings.Contains(view, "▶ Focus me") || !strings.Contains(view, "48;2;223;234;243") {
-			t.Errorf("width %d: expected a visible card with the Prism focus surface", width)
+		if !strings.Contains(view, "▶ Focus me") || !strings.Contains(view, "48;2;99;230;226") {
+			t.Errorf("width %d: expected a visible card with the Midnight Aviary Cyan focus surface", width)
 		}
 	}
 }

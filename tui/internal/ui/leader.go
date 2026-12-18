@@ -408,11 +408,17 @@ func (m *Model) renderLeader() string {
 	maxRows := max(1, m.height-8)
 	start := clamp(page.cursor-maxRows+1, 0, max(0, len(page.items)-maxRows))
 	end := min(start+maxRows, len(page.items))
+	// Keep the legacy path and spacing intact for muscle memory and narrow
+	// terminals. Add the aviary wordmark only when the whole heading fits;
+	// destination names such as "Choose column" take priority over decoration.
 	header := " " + page.path
 	if page.label != "" {
 		header += "  ·  " + page.label
 	} else {
 		header += "  ·  Leader"
+	}
+	if branded := " ✦ Crow ·" + header; lipgloss.Width(branded) <= inner {
+		header = branded
 	}
 	lines := []string{m.band(prismTitle, header, inner)}
 	for index := start; index < end; index++ {
@@ -447,7 +453,9 @@ func (m *Model) renderLeader() string {
 	lines = append(lines, m.band(prismFooter, hint, inner))
 	border := lipgloss.NewStyle().Border(lipgloss.RoundedBorder())
 	if m.color {
-		border = border.BorderForeground(lipgloss.Color("#BACBD7"))
+		// Soft violet keeps the popup distinct from cyan focus without the
+		// retired neutral outline.
+		border = border.BorderForeground(lipgloss.Color("#B79CFF"))
 	}
 	popup := border.Render(strings.Join(lines, "\n"))
 	return lipgloss.NewCompositor(

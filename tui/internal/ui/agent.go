@@ -2718,12 +2718,31 @@ func (m *Model) agentEditorLabel(runtime *agentRuntime) string {
 	return "DRAFT"
 }
 
-// agentPaneBand highlights the focused pane with the Prism active-lane style.
+// agentPaneBand highlights the focused pane with the Midnight Aviary active-lane style.
+// A compact leading symbol names the pane kind so focus and identity survive
+// monochrome output; the band still pads to the exact requested width.
 func (m *Model) agentPaneBand(label string, width int, active bool) string {
-	if active {
-		return m.band(prismActiveLane, label, width)
+	text := label
+	if symbol := agentPaneSymbol(label); symbol != "" {
+		text = " " + symbol + " " + strings.TrimLeft(label, " ")
 	}
-	return m.band(prismLane, label, width)
+	if active {
+		return m.band(prismActiveLane, text, width)
+	}
+	return m.band(prismLane, text, width)
+}
+
+// agentPaneSymbol picks the small pane-kind marker used in headers. Session
+// surfaces keep their own literal labels, so only the agent's editor and
+// terminal panes are marked here.
+func agentPaneSymbol(label string) string {
+	switch {
+	case strings.Contains(label, "TERMINAL"):
+		return "▸"
+	case strings.Contains(label, "EDITOR"), strings.Contains(label, "DRAFT"):
+		return "✎"
+	}
+	return ""
 }
 
 // agentCursorGlyph is the visible cursor overlaid on the focused pane. Under

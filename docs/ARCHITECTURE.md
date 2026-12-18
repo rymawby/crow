@@ -20,6 +20,8 @@ Domain packages under `tui/internal/` keep behavior testable without the UI:
 
 ## Terminal behavior and coordination
 
+Midnight Aviary styling is centralized in `tui/internal/ui/render.go`. Inbox accents, leader popups and pane treatments live beside their owning views. Lip Gloss renders the styles with explicit monochrome markers for selection and status.
+
 The terminal opens in Inbox unless an explicit marked Obsidian Kanban board or valid resumable `currentBoardPath` applies. [ADR 022](adr/022-terminal-inbox-default-and-aggregate-board-retirement.md) retires the fixed aggregate board from normal public navigation while keeping legacy workspace records, saved filters and headless filing compatible. Notes remain reachable through palette discovery and note detail; marked boards open explicitly from paths, recent/discovered board lists, the palette and leader destinations.
 
 The [Inbox dashboard](specs/2026-12-17-inbox-dashboard.md) and [card board layout](specs/2026-12-18-inbox-dashboard-card-boards.md) place Working, Needs attention and Recent boards beneath captures using the same responsive Prism card grid as captures. Session cards project host snapshots and reopen by session key. The Active Inbox polls a disconnected host on a one-second cadence and clears stale activity on connection loss; startup can restore persisted sessions as interrupted before regular polling. The host stores an agent activity timestamp so the 24-hour completion window is independent of later editor/pane interactions.

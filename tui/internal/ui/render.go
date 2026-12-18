@@ -14,16 +14,33 @@ import (
 	"crow/tui/internal/markdown"
 )
 
+// Midnight Aviary palette. These are the only colors the terminal interface
+// uses; the native app keeps its own approved Prism tokens.
+const (
+	midnightNight    = "#101426"
+	midnightElevated = "#202A46"
+	midnightPaper    = "#F7F4FF"
+	midnightMist     = "#B8C2E0"
+	midnightCyan     = "#63E6E2"
+	midnightCoral    = "#FF8FA3"
+	midnightMango    = "#FFD166"
+	midnightViolet   = "#B79CFF"
+)
+
 var (
-	prismTitle        = lipgloss.NewStyle().Foreground(lipgloss.Color("#A9DED3")).Background(lipgloss.Color("#172D43")).Bold(true)
-	prismFooter       = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDF5FA")).Background(lipgloss.Color("#172D43"))
-	prismMuted        = lipgloss.NewStyle().Foreground(lipgloss.Color("#BACBD7"))
-	prismWarning      = lipgloss.NewStyle().Foreground(lipgloss.Color("#F5D49A"))
-	prismLane         = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDF5FA")).Background(lipgloss.Color("#30495F")).Bold(true)
-	prismActiveLane   = lipgloss.NewStyle().Foreground(lipgloss.Color("#172D43")).Background(lipgloss.Color("#A9DED3")).Bold(true)
-	prismCard         = lipgloss.NewStyle().Foreground(lipgloss.Color("#BACBD7")).Background(lipgloss.Color("#30495F"))
-	prismSelectedCard = lipgloss.NewStyle().Foreground(lipgloss.Color("#20394A")).Background(lipgloss.Color("#DFEAF3"))
-	prismCursor       = lipgloss.NewStyle().Background(lipgloss.Color("#A9DED3")).Foreground(lipgloss.Color("#172D43"))
+	prismTitle        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCyan)).Background(lipgloss.Color(midnightNight)).Bold(true)
+	prismFooter       = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightNight))
+	prismFooterKey    = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCyan)).Background(lipgloss.Color(midnightElevated)).Bold(true)
+	prismMuted        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMist))
+	prismWarning      = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMango)).Bold(true)
+	prismLane         = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightElevated)).Bold(true)
+	prismActiveLane   = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightNight)).Background(lipgloss.Color(midnightCyan)).Bold(true)
+	prismCard         = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightElevated))
+	prismSelectedCard = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightNight)).Background(lipgloss.Color(midnightCyan))
+	prismCursor       = lipgloss.NewStyle().Background(lipgloss.Color(midnightCyan)).Foreground(lipgloss.Color(midnightNight))
+	prismAccent       = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightViolet)).Bold(true)
+	prismInput        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCyan)).Background(lipgloss.Color(midnightElevated)).Bold(true)
+	prismAlert        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCoral)).Bold(true)
 )
 
 // fitBlock fits a possibly ANSI-styled single line to an exact cell width
@@ -196,7 +213,8 @@ func (m *Model) frame(title, status, body, footer string) string {
 		bodyLines = nil
 	}
 	lines := make([]string, 0, height)
-	lines = append(lines, m.band(prismTitle, " "+title, width))
+	title = strings.TrimPrefix(title, "✦ ")
+	lines = append(lines, m.band(prismTitle, " ✦ "+title, width))
 	statusText := truncatePlain(display.SanitizeLine(status), width)
 	if m.messageError && status != "" {
 		statusText = m.paint(prismWarning, statusText)
@@ -221,12 +239,14 @@ func (m *Model) frame(title, status, body, footer string) string {
 				line = truncatePlain(display.SanitizeLine(line), width)
 				if strings.HasPrefix(line, "▶ ") {
 					line = m.band(prismSelectedCard, line, width)
+				} else {
+					line = m.dialogLine(line)
 				}
 			}
 		}
 		lines = append(lines, line)
 	}
-	lines = append(lines, m.band(prismFooter, " "+footer, width))
+	lines = append(lines, m.footerBand(footer, width))
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
@@ -245,6 +265,55 @@ func (m *Model) paint(style lipgloss.Style, text string) string {
 
 func (m *Model) band(style lipgloss.Style, text string, width int) string {
 	return m.paint(style, padPlain(display.SanitizeLine(text), width))
+}
+
+// footerBand turns each leading key into a compact cyan-on-elevated keycap.
+// The sanitized plain text is fitted before styling, so key labels, exact cell
+// widths and NO_COLOR output remain identical to the previous flat footer.
+func (m *Model) footerBand(footer string, width int) string {
+	plain := padPlain(display.SanitizeLine(" "+footer), width)
+	if !m.color || plain == "" {
+		return plain
+	}
+	groups := strings.Split(plain, "   ")
+	var rendered strings.Builder
+	for index, group := range groups {
+		if index > 0 {
+			rendered.WriteString(m.paint(prismFooter, "   "))
+		}
+		content := strings.TrimLeft(group, " ")
+		rendered.WriteString(m.paint(prismFooter, group[:len(group)-len(content)]))
+		if content == "" {
+			continue
+		}
+		key, description, found := strings.Cut(content, " ")
+		rendered.WriteString(m.paint(prismFooterKey, key))
+		if found {
+			rendered.WriteString(m.paint(prismFooter, " "+description))
+		}
+	}
+	return rendered.String()
+}
+
+// dialogLine gives palette input, warnings and dialog headings their Midnight
+// Aviary treatment after the frame has sanitized the plain text. Styling here
+// keeps untrusted content sanitized while still reading as part of the system.
+func (m *Model) dialogLine(line string) string {
+	trimmed := strings.TrimLeft(line, " ")
+	indent := line[:len(line)-len(trimmed)]
+	switch {
+	case trimmed == "":
+		return line
+	case strings.HasPrefix(trimmed, "✦ "):
+		return indent + m.paint(prismAccent, trimmed)
+	case strings.HasPrefix(trimmed, "> "):
+		return indent + m.paint(prismInput, trimmed)
+	case strings.HasPrefix(trimmed, "Warning: "):
+		return indent + m.paint(prismWarning, trimmed)
+	case strings.HasPrefix(trimmed, "Locked by "), strings.HasPrefix(trimmed, "Draft retained: "):
+		return indent + m.paint(prismAlert, trimmed)
+	}
+	return line
 }
 
 func (m *Model) laneHeader(text string, active bool, width int) string {
@@ -364,9 +433,9 @@ func (m *Model) renderWorkspaceScreen() string {
 		}
 		lines := []string{m.laneHeader(header, active, width), ""}
 		if len(cards) == 0 {
-			empty := "— empty —"
+			empty := "✦ — empty —"
 			if m.hasActiveFilter() {
-				empty = "no matches"
+				empty = "⌕ no matches"
 			}
 			lines = append(lines, truncatePlain("  "+empty, width))
 		} else {
@@ -390,7 +459,7 @@ func (m *Model) renderWorkspaceScreen() string {
 	if len(m.cards) == 0 && !m.hasActiveFilter() {
 		panelWidth := min(m.width, 49)
 		body = strings.Join([]string{
-			m.band(prismLane, "  Add your first card", panelWidth),
+			m.band(prismLane, "  ✦ Add your first card", panelWidth),
 			m.band(prismCard, "  a   Add a Markdown note", panelWidth),
 			m.band(prismCard, "  o   Open a Kanban board", panelWidth),
 			m.band(prismCard, "  n   Create a card", panelWidth),
@@ -534,9 +603,9 @@ func (m *Model) renderBoardScreen() string {
 		}
 		lines := []string{m.laneHeader(header, active, laneWidth), ""}
 		if len(cards) == 0 {
-			empty := "— empty —"
+			empty := "✦ — empty —"
 			if strings.TrimSpace(m.board.filter) != "" {
-				empty = "no matches"
+				empty = "⌕ no matches"
 			}
 			lines = append(lines, truncatePlain("  "+empty, laneWidth))
 		} else {
@@ -787,7 +856,7 @@ func (m *Model) renderPrompt() string {
 	runes := []rune(m.prompt.value)
 	cursor := clamp(m.prompt.cursor, 0, len(runes))
 	value := string(runes[:cursor]) + "▏" + string(runes[cursor:])
-	body := m.prompt.title + "\n\n> " + value + "\n"
+	body := "✦ " + m.prompt.title + "\n\n> " + value + "\n"
 	if m.prompt.err != "" {
 		body += "\nError: " + m.prompt.err + "\n"
 	}
@@ -813,7 +882,7 @@ func (m *Model) renderConfirm() string {
 
 func (m *Model) renderActionMenu() string {
 	var body strings.Builder
-	body.WriteString("Contextual actions\n\n")
+	body.WriteString("✦ Contextual actions\n\n")
 	if m.actionMenu != nil {
 		visible := max(1, m.bodyHeight()-4)
 		start := 0
@@ -844,7 +913,7 @@ func (m *Model) renderLinks() string {
 		return m.renderLinkChooser()
 	}
 	var body strings.Builder
-	body.WriteString("Wiki links and embeds\n\n")
+	body.WriteString("✦ Wiki links and embeds\n\n")
 	items := m.linksItems()
 	cursor := 0
 	if m.links != nil {
@@ -877,7 +946,7 @@ func (m *Model) renderLinks() string {
 func (m *Model) renderLinkChooser() string {
 	var body strings.Builder
 	link := m.links.choiceLink
-	body.WriteString("Choose an authorized target for [[" + display.SanitizeLine(link.reference) + "]]\n\n")
+	body.WriteString("✦ Choose an authorized target for [[" + display.SanitizeLine(link.reference) + "]]\n\n")
 	choices := link.choices
 	cursor := clamp(m.links.choiceCursor, 0, max(0, len(choices)-1))
 	visible := max(1, m.bodyHeight()-5)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/mattn/go-runewidth"
 
 	"crow/tui/internal/display"
@@ -15,6 +16,47 @@ import (
 )
 
 const recentCompletionWindow = 24 * time.Hour
+
+// Midnight Aviary tokens for the Inbox card wall. Section-specific accents stay
+// local while the shared frame and leader use the core palette in render.go.
+var (
+	aviaryCard = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#F7F4FF")).
+			Background(lipgloss.Color("#202A46"))
+	aviaryCardSecondary = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#B8C2E0")).
+				Background(lipgloss.Color("#202A46"))
+	aviaryCardSelected = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#101426")).
+				Background(lipgloss.Color("#63E6E2"))
+	aviaryCardCanvas = lipgloss.NewStyle().Background(lipgloss.Color("#101426"))
+
+	aviaryCaptureBand = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#101426")).
+				Background(lipgloss.Color("#63E6E2")).
+				Bold(true)
+	aviaryWorkingBand = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#101426")).
+				Background(lipgloss.Color("#B79CFF")).
+				Bold(true)
+	aviaryAttentionBand = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#101426")).
+				Background(lipgloss.Color("#FF8FA3")).
+				Bold(true)
+	aviaryAttentionMark = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#101426")).
+				Background(lipgloss.Color("#FFD166")).
+				Bold(true)
+	aviaryBoardsBand = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#101426")).
+				Background(lipgloss.Color("#FFD166")).
+				Bold(true)
+
+	aviaryCyanText   = lipgloss.NewStyle().Foreground(lipgloss.Color("#63E6E2"))
+	aviaryMistText   = lipgloss.NewStyle().Foreground(lipgloss.Color("#B8C2E0"))
+	aviaryMangoText  = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFD166"))
+	aviaryVioletText = lipgloss.NewStyle().Foreground(lipgloss.Color("#B79CFF"))
+)
 
 type inboxSection struct {
 	title, empty string
@@ -125,7 +167,9 @@ type inboxBlock struct {
 	start, end int
 	height     int
 	heading    string
+	accent     lipgloss.Style
 	empty      string
+	emptyStyle lipgloss.Style
 }
 
 func (m *Model) inboxLayout() ([]inboxRow, []inboxBlock) {
@@ -137,7 +181,11 @@ func (m *Model) inboxLayout() ([]inboxRow, []inboxBlock) {
 			if i > 0 {
 				label = section.title + " · " + label
 			}
-			layout = append(layout, inboxBlock{height: 1, empty: label})
+			layout = append(layout, inboxBlock{
+				height:     1,
+				empty:      inboxEmptyCopy(label),
+				emptyStyle: inboxEmptyStyle(section.title),
+			})
 			continue
 		}
 		columns := m.inboxWallColumns()
@@ -146,6 +194,7 @@ func (m *Model) inboxLayout() ([]inboxRow, []inboxBlock) {
 			block := inboxBlock{start: len(rows), end: len(rows) + end - start, height: inboxTileHeight}
 			if start == 0 && section.title != "" {
 				block.heading = section.title
+				block.accent = inboxSectionBand(section.title)
 				block.height++
 			}
 			layout = append(layout, block)
@@ -186,11 +235,15 @@ func (m *Model) renderInboxBody() string {
 
 func (m *Model) renderInboxBlock(block inboxBlock, rows []inboxRow, width int) []string {
 	if block.empty != "" {
-		return []string{m.paint(prismMuted, truncatePlain(block.empty, width))}
+		style := block.emptyStyle
+		if style.GetForeground() == nil {
+			style = aviaryMistText
+		}
+		return []string{m.paint(style, truncatePlain(block.empty, width))}
 	}
 	var lines []string
 	if block.heading != "" {
-		lines = append(lines, m.band(prismLane, " "+block.heading, width))
+		lines = append(lines, m.inboxSectionHeading(block.heading, block.accent, width))
 	}
 	columns := m.inboxWallColumns()
 	tileWidth := inboxTileWidth(width, columns)
@@ -199,6 +252,81 @@ func (m *Model) renderInboxBlock(block inboxBlock, rows []inboxRow, width int) [
 		cells = append(cells, m.inboxCardTile(row, block.start+i == m.inboxCursor, tileWidth))
 	}
 	return append(lines, strings.Split(joinInboxCardRow(cells, tileWidth, columns), "\n")...)
+}
+
+func inboxSectionBand(title string) lipgloss.Style {
+	switch title {
+	case "Captures":
+		return aviaryCaptureBand
+	case "Working":
+		return aviaryWorkingBand
+	case "Needs attention":
+		return aviaryAttentionBand
+	case "Recent boards":
+		return aviaryBoardsBand
+	}
+	return prismLane
+}
+
+func inboxSectionSymbol(title string) string {
+	switch title {
+	case "Captures":
+		return "●"
+	case "Working":
+		return "◆"
+	case "Needs attention":
+		return "!"
+	case "Recent boards":
+		return "▤"
+	}
+	return ""
+}
+
+func inboxEmptyStyle(title string) lipgloss.Style {
+	switch title {
+	case "Captures":
+		return aviaryCyanText
+	case "Working":
+		return aviaryVioletText
+	case "Needs attention", "Recent boards":
+		return aviaryMangoText
+	}
+	return aviaryMistText
+}
+
+func inboxEmptyCopy(label string) string {
+	switch label {
+	case "No active Inbox cards.":
+		return label + " Press n to add one, or b to jump to a board."
+	case "No filed Inbox cards yet.":
+		return label + " File an active card to keep its history here."
+	case "Working · No active agents":
+		return label + ". Start one from a card or open a session."
+	case "Needs attention · No sessions to review":
+		return label + ". Choose a card or board to keep work moving."
+	case "Recent boards · No recent boards":
+		return label + ". Press b to find or open a board."
+	}
+	return label
+}
+
+func (m *Model) inboxSectionHeading(title string, band lipgloss.Style, width int) string {
+	label := title
+	if symbol := inboxSectionSymbol(title); symbol != "" {
+		label = symbol + " " + title
+	}
+	if title != "Needs attention" {
+		return m.band(band, " "+label, width)
+	}
+	padded := padPlain(" "+label, width)
+	if !m.color {
+		return padded
+	}
+	marker, rest, ok := strings.Cut(padded, "!")
+	if !ok {
+		return m.paint(band, padded)
+	}
+	return m.paint(aviaryAttentionMark, marker+"!") + m.paint(band, rest)
 }
 
 func inboxCardMarker(selected bool) string {
@@ -210,6 +338,27 @@ func inboxCardMarker(selected bool) string {
 
 func inboxCardContentWidth(width int) int {
 	return max(1, width-1)
+}
+
+// inboxCardSurface layers Inbox cards on the Midnight Aviary canvas: four
+// content lines on an elevated surface plus an explicit blank canvas line.
+// Selection replaces the surface with cyan and Night text while keeping the
+// marker visible without color.
+func (m *Model) inboxCardSurface(lines []string, selected bool, width int) []string {
+	out := make([]string, 0, len(lines)+1)
+	for index, line := range lines {
+		style := aviaryCardSecondary
+		if selected {
+			style = aviaryCardSelected
+		} else if index == 0 {
+			style = aviaryCard
+		}
+		if index == 0 {
+			style = style.Bold(true)
+		}
+		out = append(out, m.band(style, " "+line, width))
+	}
+	return append(out, m.band(aviaryCardCanvas, "", width))
 }
 
 func (m *Model) inboxSessionCardTile(view *sessions.SessionView, selected bool, width int) []string {
@@ -235,7 +384,7 @@ func (m *Model) inboxSessionCardTile(view *sessions.SessionView, selected bool, 
 		truncatePlain("   "+strings.Join(meta, " · "), contentWidth),
 		"",
 	}
-	return m.cardSurface(lines, selected, width)
+	return m.inboxCardSurface(lines, selected, width)
 }
 
 func inboxSessionGlyph(view *sessions.SessionView) string {
@@ -275,7 +424,7 @@ func (m *Model) inboxBoardCardTile(boardPath, boardTitle string, selected bool, 
 		"",
 		"",
 	}
-	return m.cardSurface(lines, selected, width)
+	return m.inboxCardSurface(lines, selected, width)
 }
 
 func truncateInboxPathSuffix(value string, width int) string {
