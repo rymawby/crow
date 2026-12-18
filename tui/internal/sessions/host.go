@@ -564,13 +564,19 @@ func (s *Server) openAgent(sess *session, req Request) Response {
 	if err != nil || !info.IsDir() {
 		return Response{Error: "the agent working folder is missing or unavailable: " + working}
 	}
-	if req.Provider == "" {
-		req.Provider = agents.ProviderPi
-	}
-	if !s.executable(req.Provider.ExecutableName()) {
-		return Response{Error: req.Provider.Title() + " CLI is not installed."}
-	}
 	sess.mu.Lock()
+	provider := sess.Provider
+	if provider == "" {
+		provider = req.Provider
+	}
+	if provider == "" {
+		provider = agents.ProviderPi
+	}
+	agentLive := sess.agent != nil && sess.agent.State().Live()
+	if !agentLive && !s.executable(provider.ExecutableName()) {
+		sess.mu.Unlock()
+		return Response{Error: provider.Title() + " CLI is not installed."}
+	}
 	if req.Title != "" {
 		sess.Title = req.Title
 	}
@@ -579,9 +585,8 @@ func (s *Server) openAgent(sess *session, req Request) Response {
 	}
 	sess.WorkingFolder = working
 	sess.Project = req.Project
-	sess.Provider = req.Provider
+	sess.Provider = provider
 	editorLive := sess.editor != nil && sess.editor.State().Live()
-	agentLive := sess.agent != nil && sess.agent.State().Live()
 	if !(editorLive && agentLive) {
 		// A new split starts on the agent pane; reattaching an existing split
 		// restores the pane the user last focused.

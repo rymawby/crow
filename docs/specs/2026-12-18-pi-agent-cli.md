@@ -34,5 +34,6 @@ Test defaults, configuration, Pi launch arguments and session history with tempo
 - Red: the first `go test ./internal/host ./internal/sessions -run TestPi` showed the unset provider resolving to Codex and Pi launching Codex.
 - Green: `go test ./... -count=1`, `go build ./...`, and `go vet ./...` passed in `tui`; Pi-specific configuration, launch, reset and transcript-history tests passed.
 - `CROW_TEST_PI=<isolated Pi 1.10.0 binary> go test ./cmd/crow -run ^TestRealPiOpensInCrowPTY$ -count=1 -v` opened Pi in Crow from a disposable board with an isolated Pi configuration, saw `/login`, and returned to the board. A standalone isolated Pi PTY also showed login/model guidance.
+- Review regression: `TestReopenPreservesLiveProviderWhenDefaultChanges` first failed when a missing Pi blocked a live Codex session; it now passes, retaining Codex identity and history across reattachment and reset.
 - No authenticated model turn, Pi session persistence verification, model switching, narrow layout or mouse/accessibility pass was performed. Crow marks Pi history transcript-only. Pi's own session selector may open sessions it retained.
 - Existing provider settings and sessions were not migrated. The observed local terminal workspace had no provider preference, so the new fallback selects Pi after Crow and its detached host are updated.

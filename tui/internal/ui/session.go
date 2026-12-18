@@ -583,10 +583,6 @@ func (m *Model) openHostAgentWithFolder(target sessionTarget, folder string) tea
 	if provider == "" {
 		provider = agents.ProviderPi
 	}
-	if m.agentExecutable != nil && !m.agentExecutable(provider.ExecutableName()) {
-		m.setMessage(provider.Title()+" CLI is not installed. Install it or choose a configured default with crow settings.", true)
-		return nil
-	}
 	if _, err := m.ensureSessionClient(); err != nil {
 		m.setMessage(err.Error(), true)
 		return nil
