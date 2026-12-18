@@ -1,6 +1,6 @@
 # 013 — Terminal workspace, drafts and cooperative coordination
 
-Status: accepted; recorded 2026-12-14. The statement that no terminal action starts agent work is superseded by [ADR 016](016-portable-agent-pty-hosting.md).
+Status: accepted; recorded 2026-12-14. The statement that no terminal action starts agent work is superseded by [ADR 016](016-portable-agent-pty-hosting.md). The description of the macOS app as the remaining native surface is superseded by [ADR 032](032-retire-native-macos-app.md); the terminal workspace and coordination decision remains in force.
 
 ## Context
 

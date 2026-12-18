@@ -24,7 +24,7 @@ Use the existing session, card and join models. Keep Markdown source writes behi
 
 ## Design and decisions
 
-Reuse the [Prism handoff](../../exports/crow-macos-design/README.md) for visual changes. Verify existing persisted workspaces with fixture copies.
+The native Prism design handoff was retired with the native app ([ADR 032](../adr/032-retire-native-macos-app.md)); preserve the existing terminal-appropriate Prism styling in the Go implementation for visual changes. Verify existing persisted workspaces with fixture copies.
 
 ## Test plan
 

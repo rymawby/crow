@@ -1,6 +1,6 @@
-# Crow v1 — macOS front-end specification
+# Crow — product and workspace specification
 
-Status: implementation specification, 28 November 2026, extended by section 14 on 1 December 2026. Section 14 supersedes conflicting exclusions for explicitly opened Obsidian Kanban boards. Approved visual direction: **Prism + A · Sentinel**. No working application exists yet; the repository contains design studies and an exported design handoff.
+Status: implementation specification, 28 November 2026, extended by section 14 on 1 December 2026. Section 14 supersedes conflicting exclusions for explicitly opened Obsidian Kanban boards. Approved visual direction: **Prism + A · Sentinel**. The native macOS Swift/AppKit app, Xcode project and native tests were retired on 2026-12-18; the Go terminal app under `tui/` is the maintained front end on macOS and Linux. Sections describing native UI implementation remain product history and are superseded by the [retirement feature spec](docs/specs/2026-12-18-retire-native-macos-app.md), [ADR 032](docs/adr/032-retire-native-macos-app.md) and the terminal feature specs.
 
 ## 1. Product and v1 outcome
 
@@ -12,7 +12,7 @@ The interface should feel fast, calm and native while retaining a striking ident
 
 ### V1 scope
 
-- Native macOS front end with approved branding and styling.
+- Terminal front end on macOS and Linux (the original native Swift/AppKit front end was retired on 2026-12-18; see the amendment below).
 - Select multiple local `.md` files and maintain a persistent workspace containing them.
 - One unified Kanban board: one file, one card, with deterministic title, preview, workflow status, source, project and tags.
 - Full, Backlog, Triage and Work views, plus user-created saved filters.
@@ -36,19 +36,11 @@ Local file reading and saving are part of this front end; there is no hosted bac
 
 ## 2. Existing work and precedence
 
-Use these existing files rather than recreating the identity:
-
-- [Approved interactive study](design-handoff/prism-refined.html).
-- [Export README](exports/crow-macos-design/README.md).
-- [Design tokens](exports/crow-macos-design/Tokens/prism.json).
-- [SwiftUI styling primitives](exports/crow-macos-design/SwiftUI/CrowTheme.swift).
-- [Asset catalog](exports/crow-macos-design/Assets.xcassets/Contents.json).
-- [State references](exports/crow-macos-design/References/board.html), with sibling HTML and PNG files for Triage, Filtered, Focused, Markdown, External change and Locked.
-- [Earlier implementation guidance](exports/crow-macos-design/Specifications/Implementation.md).
+The original design studies, macOS design export, native Swift package, Xcode project and native tests were retired on 2026-12-18. Their product semantics remain in effect as amended and implemented by the Go terminal app under `tui/`; see the [retirement feature spec](docs/specs/2026-12-18-retire-native-macos-app.md), [ADR 032](docs/adr/032-retire-native-macos-app.md) and the terminal feature specs. Historical feature specs and handoffs remain records of earlier work and evidence, not active build instructions.
 
 This spec takes precedence for v1 scope and data semantics. In particular, earlier studies allow inline checklist-entry cards; **v1 instead maps each imported file to exactly one card**. Importing an Obsidian Kanban board file therefore makes one card representing that document. Its headings, duplicate Archive sections, checklist entries, links and embedded references remain document content.
 
-The HTML is a visual study. Some controls explain behavior instead of implementing it. The exported SwiftUI file provides styling, not navigation, file access or a complete app. Earlier reported verification covered SwiftUI type checking, image/catalog structure and archive integrity; native behavior and Xcode asset compilation still require implementation verification.
+Earlier HTML prototypes were visual studies and never implemented file operations or complete navigation. They are historical references, not proof of current behavior.
 
 ## 3. Platform and implementation shape
 
@@ -319,3 +311,13 @@ Agents use `crow card create` for the same guarded linked-card creation and `cro
 ### 2026-12-18 terminal agent default amendment
 
 The terminal's persistent card-agent session defaults to Pi when no provider is configured. An explicit provider preference and existing session history retain their provider. Pi's own configuration controls models and provider authentication. See [the Pi CLI feature spec](docs/specs/2026-12-18-pi-agent-cli.md).
+
+### 2026-12-18 native macOS app retirement amendment
+
+The native macOS Swift/AppKit application, Swift package, Xcode project, native app tests, native build script and app-only design export are retired. The standalone Go terminal app under `tui/` is the sole maintained Crow front end and domain runtime on macOS and Linux. The native UI implementation requirements elsewhere in this document (SwiftUI/AppKit windows, menus, native file panels and text editing, Xcode project, native UI tests and native visual/accessibility verification) are superseded by the terminal feature specs and later amendments. Product and data semantics, safety rules and compatibility contracts remain in force as implemented by the Go runtime.
+
+- Source Markdown and Obsidian boards remain independent and authoritative. Guarded writes still check revisions and advisory locks; removing a workspace membership or board card never deletes a linked note.
+- Legacy native workspace JSON and Linkage preferences remain explicit read-only migration sources through `crow migrate-native` and `crow link import`. The terminal workspace schema stays separate and never rewrites a legacy source file.
+- Thin SwiftUI-free macOS URL handler, Linkage menu-bar agent and bookmark-resolver adapters, the Linux desktop entry and the Alfred workflow remain supported CLI adapters. They forward explicit operations to the portable `crow` CLI and do not launch or depend on the retired native app.
+- Go fixture and interop coverage for legacy workspace shapes, Linkage imports, capture staging/attachments, duplicate headings, revisions and locks remains; historical docs may cite earlier native builds/tests as past evidence, not active instructions.
+- See the [feature spec](docs/specs/2026-12-18-retire-native-macos-app.md) and [ADR 032](docs/adr/032-retire-native-macos-app.md).
