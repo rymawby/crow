@@ -62,10 +62,11 @@ func SetRuleEnabled(text, ruleID string, enabled bool) (string, Rule, error) {
 	return updated, changed, nil
 }
 
-// AssignRuleColumn rewrites one rule's stable column identity, recorded name,
-// duplicate-heading occurrence fingerprint and scope. Only that rule node
-// changes; comments and unrelated rules remain. Workspace and Inbox identities
-// are stable, so their occurrence fingerprint is cleared.
+// AssignRuleColumn rewrites one rule's column identity, configured heading name
+// and scope. For board columns it writes the canonical name binding
+// "board:<path>" plus the exact columnName and clears obsolete occurrence
+// fingerprint fields. Only that rule node changes; comments and unrelated
+// rules remain. Workspace and Inbox identities are stable.
 func AssignRuleColumn(text, ruleID, columnID, columnName string, scope Scope, occurrence, occurrences int) (string, Rule, error) {
 	columnID = strings.TrimSpace(columnID)
 	columnName = strings.TrimSpace(columnName)
@@ -77,9 +78,13 @@ func AssignRuleColumn(text, ruleID, columnID, columnName string, scope Scope, oc
 	case ScopeInbox, ScopeWorkspace:
 		occurrence, occurrences = 0, 0
 	case ScopeBoard:
-		if occurrence < 1 || occurrences < occurrence {
-			return "", Rule{}, errors.New("a board column assignment needs its duplicate-heading occurrence")
+		path, _, ok := ParseBoardSelector(columnID)
+		if !ok {
+			return "", Rule{}, errors.New("a board column assignment needs a board selector")
 		}
+		columnID = BoardNameSelector(path)
+		// Duplicate headings remain ambiguous by name; no fingerprint is kept.
+		occurrence, occurrences = 0, 0
 	default:
 		return "", Rule{}, errors.New("a column assignment needs a known scope")
 	}
@@ -106,19 +111,20 @@ func AssignRuleColumn(text, ruleID, columnID, columnName string, scope Scope, oc
 	if err := setMappingValue(ruleNode, "column", columnID); err != nil {
 		return "", Rule{}, err
 	}
-	if err := setMappingValue(ruleNode, "columnName", columnName); err != nil {
-		return "", Rule{}, err
+	if scope == ScopeBoard {
+		if columnNode, err := mappingValue(ruleNode, "column"); err == nil {
+			columnNode.Tag = "!!str"
+			columnNode.Style = yaml.SingleQuotedStyle
+		}
 	}
 	if err := setMappingValue(ruleNode, "scope", string(scope)); err != nil {
 		return "", Rule{}, err
 	}
-	if scope == ScopeBoard {
-		setMappingInt(ruleNode, "columnOccurrence", occurrence)
-		setMappingInt(ruleNode, "columnOccurrences", occurrences)
-	} else {
-		removeMappingValue(ruleNode, "columnOccurrence")
-		removeMappingValue(ruleNode, "columnOccurrences")
+	if err := setMappingValue(ruleNode, "columnName", columnName); err != nil {
+		return "", Rule{}, err
 	}
+	removeMappingValue(ruleNode, "columnOccurrence")
+	removeMappingValue(ruleNode, "columnOccurrences")
 	updated, after, err := encodeAndDecodeRules(&root)
 	if err != nil {
 		return "", Rule{}, err

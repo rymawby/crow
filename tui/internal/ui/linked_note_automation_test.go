@@ -56,7 +56,7 @@ func boardNoteRules(t *testing.T, board string) string {
 	}
 	return "version: 1\nrules:\n  - id: project-crow\n    name: Set Crow project\n    column: '" +
 		automation.BoardColumnSelector(canonical, columnID) +
-		"'\n    event: added\n    action:\n      type: frontmatter\n      property: project\n      value: Crow\n"
+		"'\n    columnName: Backlog\n    event: added\n    action:\n      type: frontmatter\n      property: project\n      value: Crow\n"
 }
 
 func TestBoardMoveAddedEventRunsFrontMatterActionOnce(t *testing.T) {

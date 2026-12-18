@@ -81,7 +81,7 @@ func TestObservedBoardEditRunsOnlyAfterExactAcknowledgmentAndOncePerRevision(t *
 	}
 	columnID, itemID := testBoardIDs(t, board)
 	rules := "version: 1\nrules:\n  - id: board-edit\n    name: Board edit\n    column: '" +
-		observation.BoardColumnID(board, columnID) + "'\n    event: edited\n    action:\n      type: script\n      script: /scripts/edit.sh\n    completion: manual\n"
+		observation.BoardColumnID(board, columnID) + "'\n    columnName: To do\n    event: edited\n    action:\n      type: script\n      script: /scripts/edit.sh\n    completion: manual\n"
 	if err := os.WriteFile(filepath.Join(folder, "rules.yaml"), []byte(rules), 0o600); err != nil {
 		t.Fatal(err)
 	}

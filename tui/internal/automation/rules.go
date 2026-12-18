@@ -224,6 +224,9 @@ func DecodeRules(text string) (RuleSet, error) {
 		if strings.TrimSpace(raw.ID) == "" || strings.TrimSpace(raw.Column) == "" {
 			return RuleSet{}, &ConfigError{Kind: ConfigInvalid, Reason: fmt.Sprintf("Rule %d needs id and column.", index+1)}
 		}
+		if _, columnID, board := ParseBoardSelector(raw.Column); board && columnID < 0 && strings.TrimSpace(raw.ColumnName) == "" {
+			return RuleSet{}, &ConfigError{Kind: ConfigInvalid, Reason: fmt.Sprintf("Rule %s needs columnName for a board column.", raw.ID)}
+		}
 		event := EventAdded
 		if raw.Event != "" {
 			value := EventKind(strings.ToLower(raw.Event))

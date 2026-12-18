@@ -469,6 +469,7 @@ rules:
   - id: source-removed
     name: Source removed
     column: board:` + canonicalSource + `#3
+    columnName: To do
     event: removed
     action:
       type: script
@@ -478,6 +479,7 @@ rules:
   - id: destination-added
     name: Destination added
     column: board:` + canonicalDestination + `#3
+    columnName: Done
     event: added
     action:
       type: script
@@ -624,6 +626,7 @@ rules:
   - id: lock-source
     name: Lock source after destination write
     column: board:` + canonicalDestination + `#3
+    columnName: Done
     event: added
     action:
       type: script

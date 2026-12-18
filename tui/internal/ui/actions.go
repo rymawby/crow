@@ -769,7 +769,7 @@ func (m *Model) moveBoardToColumn(columnID int) {
 	if sourceColumn.ID == columnID {
 		return
 	}
-	source := boardAutomationEvent(m.board.path, sourceColumn, *item)
+	source := boardAutomationEvent(m.board.path, m.board.board.Columns, sourceColumn, *item)
 	updated, err := markdown.MoveTask(m.board.snapshot.Text, item.ID, columnID, 0)
 	if err != nil {
 		m.setMessage("The card could not be moved: "+err.Error(), true)

@@ -245,8 +245,8 @@ func TestAssignRuleColumnRecordsIdentityNameAndScopeForOnlyThatRule(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if changed.ColumnID != "board:/vault/Board.md#7" || changed.ColumnName != "Done" || changed.Scope != ScopeBoard ||
-		changed.ColumnOccurrence != 2 || changed.ColumnOccurrences != 2 {
+	if changed.ColumnID != "board:/vault/Board.md" || changed.ColumnName != "Done" || changed.Scope != ScopeBoard ||
+		changed.ColumnOccurrence != 0 || changed.ColumnOccurrences != 0 {
 		t.Fatalf("changed rule = %#v", changed)
 	}
 	after, err := DecodeRules(updated)
@@ -258,9 +258,10 @@ func TestAssignRuleColumnRecordsIdentityNameAndScopeForOnlyThatRule(t *testing.T
 	if !reflect.DeepEqual(gotWork, wantWork) {
 		t.Fatalf("another rule changed: got %#v, want %#v", gotWork, wantWork)
 	}
-	if !strings.Contains(updated, "scope: board") || !strings.Contains(updated, "columnName: Done") ||
-		!strings.Contains(updated, "columnOccurrence: 2") || !strings.Contains(updated, "columnOccurrences: 2") {
-		t.Errorf("assignment did not record the identity, name and occurrence:\n%s", updated)
+	if !strings.Contains(updated, "column: 'board:/vault/Board.md'") ||
+		!strings.Contains(updated, "columnName: Done") || !strings.Contains(updated, "scope: board") ||
+		strings.Contains(updated, "columnOccurrence") || strings.Contains(updated, "/vault/Board.md#") {
+		t.Errorf("assignment did not record the canonical name binding:\n%s", updated)
 	}
 	if _, _, err := AssignRuleColumn(updated, "inbox-script", "board:/vault/Board.md#7", "Done", ScopeBoard, 2, 2); err == nil {
 		t.Fatal("a repeated column assignment rewrote the document")

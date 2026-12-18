@@ -126,34 +126,39 @@ func TestFrontMatterFailureRecordsActionableFailureAndContinues(t *testing.T) {
 	}
 }
 
-func TestEventMatchesColumnCarriesLocalMoveSelectorOnlyWhenIdentityAgrees(t *testing.T) {
+func TestEventMatchesColumnUsesUniqueExactBoardNameNotLegacyLinePosition(t *testing.T) {
 	event := Event{
 		Kind: EventAdded, CardKey: "board:/b.md#4", ColumnID: "board:/b.md#4",
 		ColumnName: "Backlog", PreviousColumnID: "board:/b.md#5",
 		ColumnOccurrence: 1, ColumnOccurrences: 1,
 	}
-	plain := Rule{ID: "plain", ColumnID: "board:/b.md#5", Event: EventAdded}
-	if !EventMatchesColumn(event, plain) {
-		t.Fatal("a committed local move did not carry its reviewed unique selector")
+	named := Rule{ID: "named", ColumnID: "board:/b.md#5", ColumnName: "Backlog", Event: EventAdded}
+	if !EventMatchesColumn(event, named) {
+		t.Fatal("a unique named board column did not follow its shifted line")
+	}
+	canonical := Rule{ID: "canonical", ColumnID: "board:/b.md", ColumnName: "Backlog", Event: EventAdded}
+	if !EventMatchesColumn(event, canonical) {
+		t.Fatal("the canonical name binding did not match")
 	}
 	wrongName := Rule{ID: "wrong", ColumnID: "board:/b.md#5", ColumnName: "Done", Event: EventAdded}
 	if EventMatchesColumn(event, wrongName) {
 		t.Fatal("a renamed column selector was accepted")
 	}
+	nameless := Rule{ID: "plain", ColumnID: "board:/b.md#5", Event: EventAdded}
+	if EventMatchesColumn(event, nameless) {
+		t.Fatal("a nameless legacy binding inferred its target from a line id")
+	}
 	duplicate := event
 	duplicate.ColumnOccurrences = 2
-	if EventMatchesColumn(duplicate, plain) {
-		t.Fatal("an un-fingerprinted duplicate heading binding was accepted")
-	}
-	fingerprinted := Rule{ID: "fp", ColumnID: "board:/b.md#5", ColumnName: "Backlog", ColumnOccurrence: 2, ColumnOccurrences: 2, Event: EventAdded}
 	duplicate.ColumnOccurrence = 2
-	if !EventMatchesColumn(duplicate, fingerprinted) {
-		t.Fatal("a matching duplicate-heading fingerprint was rejected")
+	fingerprinted := Rule{ID: "fp", ColumnID: "board:/b.md#5", ColumnName: "Backlog", ColumnOccurrence: 2, ColumnOccurrences: 2, Event: EventAdded}
+	if EventMatchesColumn(duplicate, fingerprinted) {
+		t.Fatal("a duplicate heading matched through an old fingerprint")
 	}
-	if EventMatchesColumn(duplicate, Rule{ID: "other", ColumnID: "board:/b.md#5", ColumnName: "Backlog", ColumnOccurrence: 1, ColumnOccurrences: 2}) {
-		t.Fatal("a mismatched duplicate-heading fingerprint was accepted")
+	if EventMatchesColumn(event, Rule{ID: "wrong-board", ColumnID: "board:/other.md#4", ColumnName: "Backlog"}) {
+		t.Fatal("a same-named column on another board matched")
 	}
-	if EventMatchesColumn(Event{Kind: EventAdded, ColumnID: "board:/b.md#4"}, plain) {
-		t.Fatal("an ordinary moved line was accepted as the previous selector")
+	if EventMatchesColumn(Event{Kind: EventAdded, ColumnID: "board:/b.md#4", ColumnName: "Backlog"}, canonical) {
+		t.Fatal("an event without a uniqueness count was accepted")
 	}
 }

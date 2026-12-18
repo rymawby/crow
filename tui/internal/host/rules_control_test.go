@@ -246,17 +246,21 @@ func TestAssignRuleColumnRecordsTheDuplicateHeadingOccurrence(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule, ok := decoded.Rule("inbox-script")
-	if !ok || rule.ColumnID != second.ID || rule.ColumnOccurrence != 2 || rule.ColumnOccurrences != 2 {
+	if !ok || rule.ColumnID != automation.BoardNameSelector(boardPath) || rule.ColumnName != "Done" ||
+		rule.ColumnOccurrence != 0 || rule.ColumnOccurrences != 0 {
 		t.Fatalf("assigned duplicate rule = %#v", rule)
 	}
-	// The recorded occurrence proves this binding, so the new assignment
-	// does not immediately demand a rebind.
+	text := string(mustRead(t, filepath.Join(folder, "rules.yaml")))
+	if !strings.Contains(text, "column: 'board:"+boardPath+"'") || strings.Contains(text, "columnOccurrence") {
+		t.Fatalf("assignment did not write a canonical name binding:\n%s", text)
+	}
+	// Duplicate headings remain ambiguous automation targets after assignment.
 	report, err := h.ReviewRuleBindings()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Items) != 0 || report.Current != 1 {
-		t.Fatalf("review after assignment = %#v", report)
+	if len(report.Items) != 1 || report.Items[0].State != automation.BindingAmbiguous {
+		t.Fatalf("review after duplicate assignment = %#v", report)
 	}
 	if scripts.count() != 0 {
 		t.Fatal("assignment ran a script")
@@ -326,7 +330,7 @@ func TestAssignRuleColumnChecksRulesAndBoardRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	rule, ok := decoded.Rule("inbox-script")
-	if !ok || rule.ColumnID != boardChoice.ID || rule.ColumnName != "Done" || rule.Scope != automation.ScopeBoard {
+	if !ok || rule.ColumnID != automation.BoardNameSelector(boardPath) || rule.ColumnName != "Done" || rule.Scope != automation.ScopeBoard {
 		t.Fatalf("assigned rule = %#v", rule)
 	}
 	if scripts.count() != 0 {

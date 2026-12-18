@@ -89,10 +89,13 @@ func (f linkedNoteFixture) boardIDs(t *testing.T) (backlog, backlogColumn int) {
 
 func frontMatterRule(board string, columnID int) string {
 	id := automation.BoardColumnSelector(board, columnID)
+	name := ""
 	if columnID < 0 {
 		id = "workflow:backlog"
+	} else {
+		name = "    columnName: Backlog\n"
 	}
-	return "version: 1\nrules:\n  - id: project-crow\n    name: Set Crow project\n    column: '" + id + "'\n    event: added\n    action:\n      type: frontmatter\n      property: project\n      value: Crow\n"
+	return "version: 1\nrules:\n  - id: project-crow\n    name: Set Crow project\n    column: '" + id + "'\n" + name + "    event: added\n    action:\n      type: frontmatter\n      property: project\n      value: Crow\n"
 }
 
 func (f linkedNoteFixture) firstCardText(t *testing.T) string {
@@ -482,7 +485,8 @@ func TestFrontMatterActionRunsInOrderAfterScriptAndObservedMoveCarriesCardDetail
 	}
 	_ = coordinator.Observe(next, time.Unix(2, 0))
 	out := coordinator.Observe(next, time.Unix(3, 0))
-	if len(out.Changes) != 1 || out.Changes[0].Kind != observation.Added || out.Changes[0].ColumnName != "Backlog" || !strings.Contains(out.Changes[0].CardText, "[[Note]]") {
+	if len(out.Changes) != 2 || out.Changes[0].Kind != observation.Removed || out.Changes[0].ColumnName != "Work" ||
+		out.Changes[1].Kind != observation.Added || out.Changes[1].ColumnName != "Backlog" || !strings.Contains(out.Changes[1].CardText, "[[Note]]") {
 		t.Fatalf("observed changes = %+v", out.Changes)
 	}
 	outcome, err := h.DispatchObserved(out.Changes)

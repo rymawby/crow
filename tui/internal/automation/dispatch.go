@@ -278,7 +278,12 @@ func Dispatch(request DispatchRequest) Result {
 		if allowed != nil && !allowed[rule.ID] {
 			continue
 		}
-		if !rule.Enabled || rule.Event != request.Event.Kind || !EventMatchesColumn(request.Event, rule) {
+		if !rule.Enabled || rule.Event != request.Event.Kind {
+			continue
+		}
+		change, isPaused := paused[rule.ID]
+		matchesColumn := EventMatchesColumn(request.Event, rule)
+		if !matchesColumn && !(isPaused && bindingPauseAddressesEvent(request.Event, rule, change)) {
 			continue
 		}
 		if !request.Event.Matches(rule) {
@@ -291,12 +296,17 @@ func Dispatch(request DispatchRequest) Result {
 		if request.Recheck != nil {
 			changes = request.Recheck()
 			paused = pausedRules(changes, request.Rules)
+			change, isPaused = paused[rule.ID]
+			matchesColumn = EventMatchesColumn(request.Event, rule)
 		}
-		if change, ok := paused[rule.ID]; ok {
+		if isPaused {
 			runs = append(runs, newRun(rule, request.Event, RunSkipped, now, func(run *Run) {
 				run.Message = "Skipped: " + change.Message
 				run.FinishedAt = timePointer(now)
 			}))
+			continue
+		}
+		if !matchesColumn {
 			continue
 		}
 		if activeDuplicate(request.ActiveRuns, rule, request.Event) {
@@ -320,6 +330,37 @@ func Dispatch(request DispatchRequest) Result {
 		}
 	}
 	return Result{Runs: runs, PendingChanges: changes}
+}
+
+// bindingPauseAddressesEvent lets a paused binding record a skipped run when
+// its board/name target is the event's column even though duplicate or missing
+// headings made EventMatchesColumn return false. A nameless legacy rule only
+// addresses the exact selector line it still carries.
+func bindingPauseAddressesEvent(event Event, rule Rule, change PendingChange) bool {
+	if change.Kind != ChangeBinding {
+		return false
+	}
+	if rule.ColumnID == event.ColumnID {
+		return true
+	}
+	rpath, _, rok := ParseBoardSelector(rule.ColumnID)
+	epath, _, eok := ParseBoardSelector(event.ColumnID)
+	if !rok || !eok || CanonicalPath(rpath) != CanonicalPath(epath) {
+		return false
+	}
+	configured := strings.TrimSpace(rule.ColumnName)
+	eventName := strings.TrimSpace(event.ColumnName)
+	if configured == "" {
+		// A nameless legacy rule on this board has no safe target; pause it
+		// for events on the same board instead of guessing another column.
+		return true
+	}
+	if eventName == "" {
+		// The board could not supply a heading name (for example it became
+		// unreadable); a same-board event still surfaces the paused binding.
+		return true
+	}
+	return configured == eventName
 }
 
 // pausedRules maps rule ids to the pending change that pauses them. A changed

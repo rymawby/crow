@@ -103,38 +103,68 @@ type BindingReview struct {
 	SuggestedID         int
 }
 
-// ParseBoardSelector splits the durable board-column selector shape
-// "board:<path>#<column id>". It splits at the last hash so paths containing a
-// hash still resolve.
+// ParseBoardSelector parses a board-column selector. New bindings use the
+// canonical name selector "board:<path>" (columnID -1) with a required
+// columnName. Existing documents may still carry the revision line hint
+// "board:<path>#<column id>", which remains a migration hint only.
 func ParseBoardSelector(selector string) (string, int, bool) {
 	const prefix = "board:"
 	if !strings.HasPrefix(selector, prefix) {
 		return "", 0, false
 	}
 	rest := selector[len(prefix):]
-	index := strings.LastIndex(rest, "#")
-	if index <= 0 || index == len(rest)-1 {
+	if strings.TrimSpace(rest) == "" {
 		return "", 0, false
 	}
-	path := strings.TrimSpace(rest[:index])
+	if index := strings.LastIndex(rest, "#"); index > 0 && index < len(rest)-1 {
+		suffix := rest[index+1:]
+		if columnID, err := strconv.Atoi(suffix); err == nil {
+			if columnID < 0 {
+				return "", 0, false
+			}
+			path := strings.TrimSpace(rest[:index])
+			if path == "" {
+				return "", 0, false
+			}
+			return path, columnID, true
+		}
+		if len(suffix) > 1 && suffix[0] == '-' {
+			allDigits := true
+			for _, ch := range suffix[1:] {
+				if ch < '0' || ch > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				return "", 0, false
+			}
+		}
+	}
+	path := strings.TrimSpace(rest)
 	if path == "" {
 		return "", 0, false
 	}
-	columnID, err := strconv.Atoi(rest[index+1:])
-	if err != nil || columnID < 0 {
-		return "", 0, false
-	}
-	return path, columnID, true
+	return path, -1, true
 }
 
-// BoardColumnSelector renders the durable selector shape.
+// BoardColumnSelector renders a revision-scoped line selector used by events,
+// mutations and reviewed chooser targets. It is not authoritative for rule
+// identity once a rule records columnName.
 func BoardColumnSelector(path string, columnID int) string {
 	return "board:" + path + "#" + strconv.Itoa(columnID)
 }
 
+// BoardNameSelector renders the canonical durable board rule selector. The
+// exact heading name is recorded separately as columnName.
+func BoardNameSelector(path string) string {
+	return "board:" + strings.TrimSpace(path)
+}
+
 // ReviewBindings resolves every board-column rule against the supplied board
-// outlines. Rules that are not board selectors are ignored. The returned order
-// follows the configured rule order.
+// outlines. Rules that are not board selectors are ignored. Board identity is
+// the board path plus the exact configured heading name; the legacy line id is
+// only a hint. Duplicate headings are ambiguous targets and always pause.
 func ReviewBindings(rules RuleSet, outlines map[string]BoardOutline) []BindingReview {
 	var reviews []BindingReview
 	for _, rule := range rules.OrderedRules() {
@@ -162,110 +192,55 @@ func ReviewBindings(rules RuleSet, outlines map[string]BoardOutline) []BindingRe
 		}
 		review.BoardRevision = outline.Revision
 		review.Columns = columnChoices(outline)
-		configured := strings.TrimSpace(rule.ColumnName)
-		found := false
-		var resolved ColumnChoice
-		for _, choice := range review.Columns {
-			if choice.ID != columnID {
-				continue
+		if columnID >= 0 {
+			for _, choice := range review.Columns {
+				if choice.ID != columnID {
+					continue
+				}
+				review.ResolvedTitle = choice.Title
+				review.ResolvedOccurrence = choice.Occurrence
+				review.ResolvedOccurrences = choice.Occurrences
 			}
-			found = true
-			resolved = choice
-			review.ResolvedTitle = choice.Title
-			review.ResolvedOccurrence = choice.Occurrence
-			review.ResolvedOccurrences = choice.Occurrences
 		}
+		configured := strings.TrimSpace(rule.ColumnName)
 		for _, choice := range review.Columns {
 			if configured != "" && strings.TrimSpace(choice.Title) == configured {
 				review.Candidates = append(review.Candidates, choice)
 			}
 		}
-		hasOccurrence := rule.ColumnOccurrence != 0 || rule.ColumnOccurrences != 0
-		fingerprinted := rule.ColumnOccurrence > 0 && rule.ColumnOccurrences > 0 &&
-			rule.ColumnOccurrence <= rule.ColumnOccurrences
 		switch {
-		case configured == "" && !found:
-			review.State = BindingUnresolved
-			review.Reason = fmt.Sprintf("column %d is not a heading in the current board and the rule records no heading name; choose the intended column", columnID)
-		case configured == "" && resolved.Occurrences > 1:
-			// Without a recorded heading name there is nothing to compare.
-			// Duplicate headings make the line selector ambiguous, so pause
-			// instead of assuming the column is the intended one.
-			review.State = BindingAmbiguous
-			review.Reason = fmt.Sprintf("column %d currently resolves to %q (%d of %d); the rule records no heading name or occurrence, so choose the intended column", columnID, review.ResolvedTitle, resolved.Occurrence, resolved.Occurrences)
 		case configured == "":
-			// There is no recorded name to compare. The selector still
-			// resolves, so the binding is not paused, but the review surface
-			// shows the resolved heading for an explicit confirmation.
-			review.State = BindingCurrent
-			review.Reason = fmt.Sprintf("column %d currently resolves to %q; the rule records no heading name", columnID, review.ResolvedTitle)
-		case found && strings.TrimSpace(review.ResolvedTitle) == configured:
-			switch {
-			case fingerprinted && rule.ColumnOccurrence == resolved.Occurrence && rule.ColumnOccurrences == resolved.Occurrences:
-				review.State = BindingCurrent
-			case hasOccurrence && !fingerprinted:
+			// Legacy nameless rules cannot infer identity from a line id.
+			if review.ResolvedOccurrences > 1 {
 				review.State = BindingAmbiguous
-				review.Reason = fmt.Sprintf("column %d resolves to %q (%d of %d), but the rule records an incomplete occurrence fingerprint; review and choose the intended column",
-					columnID, review.ResolvedTitle, resolved.Occurrence, resolved.Occurrences)
-			case !fingerprinted && resolved.Occurrences == 1:
-				// An older rule document has no occurrence fingerprint. A
-				// unique heading still proves which column the selector
-				// reached, so keep it current without claiming more.
-				review.State = BindingCurrent
-			case !fingerprinted:
-				review.State = BindingAmbiguous
-				review.Reason = fmt.Sprintf("%d columns are named %q and the rule records no heading occurrence; review and choose the intended column", resolved.Occurrences, configured)
-			default:
-				// The heading text still matches, but the duplicate-heading
-				// fingerprint does not. The line index may now sit on another
-				// identically named column, which must never dispatch
-				// silently.
-				if rule.ColumnOccurrences == resolved.Occurrences {
-					var occurrenceMatch []ColumnChoice
-					for _, choice := range review.Columns {
-						if strings.TrimSpace(choice.Title) == configured && choice.Occurrence == rule.ColumnOccurrence {
-							occurrenceMatch = append(occurrenceMatch, choice)
-						}
-					}
-					if len(occurrenceMatch) == 1 {
-						review.State = BindingShifted
-						review.SuggestedID = occurrenceMatch[0].ID
-						review.Reason = fmt.Sprintf("column %d now resolves to %q (%d of %d), but the rule records %q occurrence %d of %d; %q is now column %d (%d of %d)",
-							columnID, review.ResolvedTitle, resolved.Occurrence, resolved.Occurrences,
-							configured, rule.ColumnOccurrence, rule.ColumnOccurrences,
-							occurrenceMatch[0].Title, occurrenceMatch[0].Position,
-							occurrenceMatch[0].Occurrence, occurrenceMatch[0].Occurrences)
-					} else {
-						review.State = BindingAmbiguous
-						review.Reason = fmt.Sprintf("column %d resolves to %q (%d of %d) but the rule records occurrence %d of %d; choose the intended column explicitly",
-							columnID, review.ResolvedTitle, resolved.Occurrence, resolved.Occurrences,
-							rule.ColumnOccurrence, rule.ColumnOccurrences)
-					}
-				} else {
-					review.State = BindingAmbiguous
-					review.Reason = fmt.Sprintf("column %d resolves to %q (%d of %d) but the rule records occurrence %d of %d; the duplicate-heading layout changed, so choose the intended column",
-						columnID, review.ResolvedTitle, resolved.Occurrence, resolved.Occurrences,
-						rule.ColumnOccurrence, rule.ColumnOccurrences)
-				}
-			}
-		case len(review.Candidates) == 1:
-			review.State = BindingShifted
-			review.SuggestedID = review.Candidates[0].ID
-			if found {
-				review.Reason = fmt.Sprintf("column %d now resolves to %q; %q is now column %d", columnID, review.ResolvedTitle, configured, review.Candidates[0].Position)
+				review.Reason = fmt.Sprintf("column %d currently resolves to %q (%d of %d) and the rule records no heading name; duplicate headings are ambiguous, so choose the intended column explicitly",
+					columnID, review.ResolvedTitle, review.ResolvedOccurrence, review.ResolvedOccurrences)
+			} else if review.ResolvedTitle != "" {
+				review.State = BindingUnresolved
+				review.Reason = fmt.Sprintf("column %d currently resolves to %q but the rule records no heading name; choose the intended heading explicitly",
+					columnID, review.ResolvedTitle)
 			} else {
-				review.Reason = fmt.Sprintf("column %d is not a heading in the current board; %q is now column %d", columnID, configured, review.Candidates[0].Position)
+				review.State = BindingUnresolved
+				review.Reason = fmt.Sprintf("column %d is not a heading in the current board and the rule records no heading name; choose the intended heading explicitly", columnID)
+			}
+		case len(review.Candidates) == 0:
+			review.State = BindingUnresolved
+			if review.ResolvedTitle != "" && columnID >= 0 {
+				review.Reason = fmt.Sprintf("the board has no column named %q (column %d now resolves to %q); choose the intended column explicitly",
+					configured, columnID, review.ResolvedTitle)
+			} else {
+				review.Reason = fmt.Sprintf("the board has no column named %q; choose the intended column explicitly", configured)
 			}
 		case len(review.Candidates) > 1:
 			review.State = BindingAmbiguous
-			review.Reason = fmt.Sprintf("%d columns are named %q; choose the intended column explicitly", len(review.Candidates), configured)
+			review.Reason = fmt.Sprintf("%d columns are named %q; duplicate heading names are ambiguous automation targets; resolve the duplicate heading or choose another column",
+				len(review.Candidates), configured)
 		default:
-			review.State = BindingUnresolved
-			if found {
-				review.Reason = fmt.Sprintf("column %d now resolves to %q and no column is named %q; confirm or choose the intended column", columnID, review.ResolvedTitle, configured)
-			} else {
-				review.Reason = fmt.Sprintf("column %d is not a heading in the current board and no column is named %q; choose the intended column", columnID, configured)
-			}
+			review.State = BindingCurrent
+			resolved := review.Candidates[0]
+			review.ResolvedTitle = resolved.Title
+			review.ResolvedOccurrence = resolved.Occurrence
+			review.ResolvedOccurrences = resolved.Occurrences
 		}
 		reviews = append(reviews, review)
 	}
@@ -325,12 +300,13 @@ var (
 	errRebindInvalid      = errors.New("a rebind needs an existing target column with a heading and occurrence")
 )
 
-// RebindColumn rewrites one rule's board selector, recorded heading name and
-// duplicate-heading occurrence fingerprint. It refuses when the selector changed
+// RebindColumn rewrites one rule to the canonical name binding for the chosen
+// column: its board path selector, exact heading name, and removal of obsolete
+// duplicate-heading fingerprint fields. It refuses when the selector changed
 // since review and verifies that nothing else in the document changed.
 func RebindColumn(text, ruleID, expectedSelector string, target ColumnChoice) (string, Rule, error) {
 	targetTitle := strings.TrimSpace(target.Title)
-	if target.ID < 0 || targetTitle == "" || target.Occurrence < 1 || target.Occurrences < target.Occurrence {
+	if target.ID < 0 || targetTitle == "" {
 		return "", Rule{}, errRebindInvalid
 	}
 	path, _, ok := ParseBoardSelector(expectedSelector)
@@ -348,9 +324,9 @@ func RebindColumn(text, ruleID, expectedSelector string, target ColumnChoice) (s
 	if previous.ColumnID != expectedSelector {
 		return "", Rule{}, errRebindStaleRule
 	}
-	targetSelector := BoardColumnSelector(path, target.ID)
+	targetSelector := BoardNameSelector(path)
 	if targetSelector == expectedSelector && strings.TrimSpace(previous.ColumnName) == targetTitle &&
-		previous.ColumnOccurrence == target.Occurrence && previous.ColumnOccurrences == target.Occurrences {
+		previous.ColumnOccurrence == 0 && previous.ColumnOccurrences == 0 {
 		return "", Rule{}, errRebindAlreadyBound
 	}
 
@@ -370,11 +346,13 @@ func RebindColumn(text, ruleID, expectedSelector string, target ColumnChoice) (s
 		return "", Rule{}, errRebindStaleRule
 	}
 	columnNode.Value = targetSelector
+	columnNode.Tag = "!!str"
+	columnNode.Style = yaml.SingleQuotedStyle
 	if err := setMappingValue(ruleNode, "columnName", targetTitle); err != nil {
 		return "", Rule{}, err
 	}
-	setMappingInt(ruleNode, "columnOccurrence", target.Occurrence)
-	setMappingInt(ruleNode, "columnOccurrences", target.Occurrences)
+	removeMappingValue(ruleNode, "columnOccurrence")
+	removeMappingValue(ruleNode, "columnOccurrences")
 
 	var buffer bytes.Buffer
 	encoder := yaml.NewEncoder(&buffer)
@@ -404,8 +382,8 @@ func RebindColumn(text, ruleID, expectedSelector string, target ColumnChoice) (s
 			seen = true
 			want.ColumnID = targetSelector
 			want.ColumnName = targetTitle
-			want.ColumnOccurrence = target.Occurrence
-			want.ColumnOccurrences = target.Occurrences
+			want.ColumnOccurrence = 0
+			want.ColumnOccurrences = 0
 			changed = got
 		}
 		if !reflect.DeepEqual(got, want) {

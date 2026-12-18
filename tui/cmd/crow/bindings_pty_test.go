@@ -66,7 +66,7 @@ func TestColumnBindingRebindInARealPTY(t *testing.T) {
 		t.Fatal(err)
 	}
 	rulesText := "version: 1\nrules:\n  - id: build\n    name: Build handoff\n    column: 'board:" + board + "#" + strconv.Itoa(oldDone) + "'\n" +
-		"    columnName: Done\n    event: added\n    action:\n      type: script\n      script: /unused/fixture.sh\n    completion: manual\n"
+		"    event: added\n    action:\n      type: script\n      script: /unused/fixture.sh\n    completion: manual\n"
 	rulesPath := filepath.Join(folder, "rules.yaml")
 	if err := os.WriteFile(rulesPath, []byte(rulesText), 0o600); err != nil {
 		t.Fatal(err)
@@ -84,7 +84,6 @@ func TestColumnBindingRebindInARealPTY(t *testing.T) {
 	if err := os.WriteFile(board, []byte(after), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	newDone := ptyColumnID(t, board, "Done")
 
 	command := exec.Command(os.Args[0], "-test.run=^TestCrowBindingsPTYHelperProcess$")
 	command.Env = append(os.Environ(),
@@ -168,13 +167,15 @@ func TestColumnBindingRebindInARealPTY(t *testing.T) {
 	expect("Review column bindings")
 	send("b")
 	expect("Rule bindings")
-	expect("heading moved")
+	expect("not resolved")
 	expect("Build handoff")
 
 	// Escape first to prove the chooser is reversible, then review and choose.
 	send("\r")
 	expect("Choose the column for rule")
-	expect("only heading match")
+	// Move from the first offered column to the unique Done heading.
+	send("\x1b[B")
+	send("\x1b[B")
 	send("\x1b")
 	expect("Nothing changes until a column")
 	unchanged, err := os.ReadFile(rulesPath)
@@ -186,6 +187,8 @@ func TestColumnBindingRebindInARealPTY(t *testing.T) {
 	}
 	send("\r")
 	expect("Choose the column for rule")
+	send("\x1b[B")
+	send("\x1b[B")
 	send("\r")
 	expect("Rebind automation column")
 	expect("No automation runs")
@@ -215,9 +218,12 @@ func TestColumnBindingRebindInARealPTY(t *testing.T) {
 	if !ok {
 		t.Fatalf("rules after rebind = %#v", decoded)
 	}
-	wantSelector := "board:" + board + "#" + strconv.Itoa(newDone)
+	wantSelector := automation.BoardNameSelector(board)
 	if rule.ColumnID != wantSelector || rule.ColumnName != "Done" || !rule.Enabled {
-		t.Fatalf("rebound rule = %#v, want %q and the Done heading", rule, wantSelector)
+		t.Fatalf("rebound rule = %#v, want canonical %q and the Done heading", rule, wantSelector)
+	}
+	if strings.Contains(string(data), "columnOccurrence") || strings.Contains(string(data), "/Board.md#") {
+		t.Fatalf("rebound rules are not canonical:\n%s", data)
 	}
 	boardAfter, err := os.ReadFile(board)
 	if err != nil {
