@@ -871,7 +871,7 @@ func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {
 			truncatePlain("   "+preview[0], contentWidth),
 			truncatePlain("   "+preview[1], contentWidth),
 		}
-		return m.cardSurface(lines, selected, width)
+		return m.inboxCardSurface(lines, selected, width)
 	}
 	item := row.item
 	var meta []string
@@ -923,7 +923,7 @@ func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {
 		truncatePlain("   "+preview[0], contentWidth),
 		truncatePlain("   "+preview[1], contentWidth),
 	}
-	return m.cardSurface(lines, selected, width)
+	return m.inboxCardSurface(lines, selected, width)
 }
 
 func inboxPreviewLines(body string, count int) []string {
