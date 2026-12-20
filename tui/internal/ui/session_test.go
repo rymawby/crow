@@ -39,6 +39,39 @@ func uiSessionHost(t *testing.T, dir string, starter *fakeAgentStarter, opts ses
 	return server, client
 }
 
+func TestCardActionRestartsAgentWithCurrentDefault(t *testing.T) {
+	dir := t.TempDir()
+	writeNote(t, dir, "Card.md", "# Card\n")
+	board := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Backlog\n- [ ] [[Card]]\n")
+	starter := &fakeAgentStarter{}
+	server, client := uiSessionHost(t, dir, starter, sessions.Options{})
+	m := newLegacyTestModel(t, Options{Paths: []string{board}, SessionHost: client, AgentDefaultProvider: agents.ProviderOpenCode})
+	press(m, tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+	press(m, tea.KeyPressMsg{Code: 'A', Text: "A", Mod: tea.ModShift})
+	if view, ok := m.currentSessionView(); !ok || view.Provider != "opencode" {
+		t.Fatalf("initial session = %+v", view)
+	}
+	m.agentDefaultProvider = agents.ProviderPi
+	press(m, tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl})
+	press(m, tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if m.actionMenu == nil {
+		t.Fatal("card actions did not open")
+	}
+	for range m.actionMenu.items {
+		item := m.actionMenu.items[m.actionMenu.cursor]
+		if item.Title == "Restart agent with default provider (Pi)" {
+			press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			view := server.Handle(sessions.Request{Op: "snapshot"}).Snapshot.Sessions[0]
+			if starter.StartCount() != 3 || view.Provider != "pi" || !view.EditorLive || !view.AgentLive {
+				t.Fatalf("restart did not replace only the agent: %+v", view)
+			}
+			return
+		}
+		press(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	t.Fatal("restart with default provider was not offered")
+}
+
 func TestDoubleLeaderConvertsUnlinkedBoardCardAndOpensNeovimFullScreen(t *testing.T) {
 	dir := t.TempDir()
 	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## To do\n- [x] Plan the launch\n  Launch description.\n  Origin: Slack\n  Custom: kept\n- [ ] Other\n")
