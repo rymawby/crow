@@ -53,3 +53,7 @@ and contradicted "never silently switch".
 - Red/green behavior tests, the real-PTY fixture and the disposable-binary PTY
   run are recorded in
   [the provider selection handoff](../handoffs/2026-12-14-terminal-agent-provider-selection-evidence.md).
+
+## Explicit restart for detached sessions
+
+The existing provider remains pinned on reattach and ordinary reset. An explicit restart from the card menu can apply the current default to a detached session. Archive the prior conversation with its original provider and keep the editor process. See the [feature spec](../specs/2026-12-20-restart-agent-default.md).

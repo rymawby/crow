@@ -382,6 +382,9 @@ done
 	if err := os.WriteFile(filepath.Join(binDir, "pi"), []byte(fakeCodex), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(binDir, "opencode"), []byte("#!/bin/sh\necho SWITCHED_TO_OPENCODE\nwhile IFS= read -r line; do :; done\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	workspacePath := filepath.Join(dir, "workspace.json")
 	sessionRoot := filepath.Join(dir, "sessions")
 	projectMap := filepath.Join(dir, "project-folders.json")
@@ -525,4 +528,40 @@ done
 	h2.send("\x02")
 	h2.expect("Crow · Board · Board", 5*time.Second)
 	h2.quitUI()
+
+	// Changing the default preserves the detached session until the user
+	// explicitly restarts the agent from the card menu.
+	settings := exec.Command(binary, "settings", "set", "--agent-provider", "opencode")
+	settings.Env = h2.env
+	if output, err := settings.CombinedOutput(); err != nil {
+		t.Fatalf("set default agent: %v: %s", err, output)
+	}
+	h3 := startCrowPTY(t, binary, workspacePath, sessionRoot, env, boardPath)
+	h3.expect("Crow · Board · Board", 10*time.Second)
+	h3.send(" ")
+	h3.expect("Space  ·  Leader", 5*time.Second)
+	h3.send("A")
+	h3.expect("FAKE_READY", 5*time.Second)
+	h3.send("\x02")
+	h3.expect("Crow · Board · Board", 5*time.Second)
+	h3.resize(86, 25)
+	h3.send("m")
+	selected := "▶ Restart agent with default provider (OpenCode)"
+	for range 55 {
+		if strings.Contains(h3.screen(), selected) {
+			break
+		}
+		h3.send("\x1b[B")
+		time.Sleep(35 * time.Millisecond)
+	}
+	h3.expect(selected, 2*time.Second)
+	h3.send("\r")
+	h3.expect("Started a new conversation with OpenCode", 5*time.Second)
+	h3.send(" ")
+	h3.expect("Space  ·  Leader", 5*time.Second)
+	h3.send("A")
+	h3.expect("SWITCHED_TO_OPENCODE", 5*time.Second)
+	h3.send("\x02")
+	h3.expect("Crow · Board · Board", 5*time.Second)
+	h3.quitUI()
 }

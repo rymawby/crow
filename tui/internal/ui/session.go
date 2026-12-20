@@ -579,10 +579,7 @@ func (m *Model) openHostAgentTarget(target sessionTarget) tea.Cmd {
 }
 
 func (m *Model) openHostAgentWithFolder(target sessionTarget, folder string) tea.Cmd {
-	provider := m.agentDefaultProvider
-	if provider == "" {
-		provider = agents.ProviderPi
-	}
+	provider := m.persistentDefaultProvider()
 	if _, err := m.ensureSessionClient(); err != nil {
 		m.setMessage(err.Error(), true)
 		return nil
@@ -606,6 +603,13 @@ func (m *Model) openHostAgentWithFolder(target sessionTarget, folder string) tea
 		m.sessionWasKey = view.Key
 	}
 	return m.sessionPollCmd()
+}
+
+func (m *Model) persistentDefaultProvider() agents.ProviderID {
+	if m.agentDefaultProvider == "" {
+		return agents.ProviderPi
+	}
+	return m.agentDefaultProvider
 }
 
 // --- Session input ----------------------------------------------------------
@@ -1436,6 +1440,12 @@ func (m *Model) sessionContextActions() []actionItem {
 		{ID: "session-reset-agent", Title: "Reset agent conversation", Detail: "Start a new conversation; previous stays in history", Enabled: true},
 		{ID: "session-reset-both", Title: "Reset editor and agent", Detail: "Immediate editor reset and new agent conversation", Enabled: true},
 	}
+	if view.Provider != "" {
+		items = append(items, actionItem{
+			ID: "session-restart-default-provider", Title: "Restart agent with default provider (" + m.persistentDefaultProvider().Title() + ")",
+			Detail: "Stop the current agent and keep its conversation in history", Enabled: true,
+		})
+	}
 	if view.Interrupted {
 		items = append(items, actionItem{ID: "session-fresh-start", Title: "Start a fresh session", Detail: "Previous host was interrupted; saved files and history remain", Enabled: true})
 	}
@@ -1490,6 +1500,13 @@ func (m *Model) runSessionAction(id string) bool {
 		ok = true
 	}
 	if !ok {
+		return true
+	}
+	if id == "session-restart-default-provider" {
+		response := m.sessionRequest(sessions.Request{Op: "restart-agent-provider", Key: view.Key, Provider: m.persistentDefaultProvider()})
+		if response.Error == "unknown session request restart-agent-provider" {
+			m.setMessage("The detached session host needs updating. Save edits and finish active agents before restarting it.", true)
+		}
 		return true
 	}
 	op := map[string]string{

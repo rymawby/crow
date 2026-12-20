@@ -412,7 +412,7 @@ func (s *Server) ensureSessionLocked(req Request) (*session, string) {
 func (s *Server) handleLocked(req Request) Response {
 	switch req.Op {
 	case "open-editor", "open-agent", "set-mode", "focus", "input", "mouse", "paste", "resize", "reset-editor",
-		"reset-agent", "reset-both", "fresh-start", "resume-history", "resolve-conflict":
+		"reset-agent", "restart-agent-provider", "reset-both", "fresh-start", "resume-history", "resolve-conflict":
 	default:
 		return Response{Error: "unknown session request " + req.Op}
 	}
@@ -421,7 +421,7 @@ func (s *Server) handleLocked(req Request) Response {
 		return Response{Error: errText}
 	}
 	sess.mu.Lock()
-	if sess.Interrupted {
+	if sess.Interrupted && req.Op != "restart-agent-provider" {
 		message := "Session interrupted: the previous host did not survive. Press r to start a fresh session; saved files and history were preserved."
 		if req.Op == "fresh-start" {
 			sess.Interrupted = false
@@ -484,6 +484,23 @@ func (s *Server) handleLocked(req Request) Response {
 			return Response{Error: err.Error()}
 		}
 		return Response{Message: "Agent reset; the previous conversation is in history."}
+	case "restart-agent-provider":
+		switch req.Provider {
+		case agents.ProviderPi, agents.ProviderCodex, agents.ProviderClaude, agents.ProviderOpenCode:
+		default:
+			return Response{Error: "Choose a supported default agent provider."}
+		}
+		if !s.executable(req.Provider.ExecutableName()) {
+			return Response{Error: req.Provider.Title() + " CLI is not installed. The current agent is unchanged."}
+		}
+		if err := s.resetAgentWithProvider(sess, req.Provider); err != nil {
+			return Response{Error: err.Error()}
+		}
+		sess.mu.Lock()
+		sess.Interrupted = false
+		sess.State = "running"
+		sess.mu.Unlock()
+		return Response{Message: "Started a new conversation with " + req.Provider.Title() + ". The previous conversation is in history."}
 	case "reset-both":
 		if err := s.startEditor(sess, true); err != nil {
 			return Response{Error: err.Error()}
@@ -984,6 +1001,10 @@ func (s *Server) applyAgentActivityLocked(sess *session, state string) {
 }
 
 func (s *Server) resetAgent(sess *session) error {
+	return s.resetAgentWithProvider(sess, "")
+}
+
+func (s *Server) resetAgentWithProvider(sess *session, nextProvider agents.ProviderID) error {
 	sess.mu.Lock()
 	if sess.agent != nil {
 		// Capture a discoverable Codex conversation id before stopping.
@@ -1020,6 +1041,9 @@ func (s *Server) resetAgent(sess *session) error {
 	}
 	sess.History = append(sess.History, entry)
 	sess.ConversationID = ""
+	if nextProvider != "" {
+		sess.Provider = nextProvider
+	}
 	sess.mu.Unlock()
 	return s.startAgent(sess, false)
 }

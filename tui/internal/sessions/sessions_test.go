@@ -282,6 +282,31 @@ func TestAgentLaunchIncludesBoardOriginAndEmbeddedCrowBoardSkill(t *testing.T) {
 	}
 }
 
+func TestRestartAgentWithDefaultProviderRetainsEditorAndHistory(t *testing.T) {
+	server, starter, note, _ := testHost(t)
+	key := NoteKey(note)
+	opened := server.Handle(Request{Op: "open-agent", Key: key, NotePath: note, WorkingFolder: filepath.Dir(note), Provider: agents.ProviderOpenCode})
+	if opened.Error != "" {
+		t.Fatal(opened.Error)
+	}
+	oldConversation := opened.Snapshot.Sessions[0].ConversationID
+	invalid := server.Handle(Request{Op: "restart-agent-provider", Key: key, Provider: agents.ProviderID("missing")})
+	if invalid.Error == "" || starter.count() != 2 {
+		t.Fatalf("invalid provider interrupted the session: %+v", invalid)
+	}
+	restarted := server.Handle(Request{Op: "restart-agent-provider", Key: key, Provider: agents.ProviderPi})
+	if restarted.Error != "" {
+		t.Fatal(restarted.Error)
+	}
+	view := restarted.Snapshot.Sessions[0]
+	if view.Provider != "pi" || !view.AgentLive || !view.EditorLive || starter.count() != 3 {
+		t.Fatalf("want only the agent restarted with Pi: %+v", view)
+	}
+	if len(view.History) != 1 || view.History[0].Provider != "opencode" || view.History[0].ConversationID != oldConversation {
+		t.Fatalf("original conversation not archived: %+v", view.History)
+	}
+}
+
 func TestFocusInputResizeAndIndependentResetsRetainHistory(t *testing.T) {
 	server, starter, note, _ := testHost(t)
 	key := NoteKey(note)
