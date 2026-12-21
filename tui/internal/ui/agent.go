@@ -2871,7 +2871,7 @@ func (m *Model) renderAgentPicker() string {
 	for index, row := range picker.rows {
 		marker := " "
 		if index == picker.cursor {
-			marker = "›"
+			marker = "▶"
 		}
 		state := row.Detail
 		if !row.Enabled {

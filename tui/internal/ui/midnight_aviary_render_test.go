@@ -16,20 +16,16 @@ func TestMidnightAviaryBoardUsesPaletteAndWordmark(t *testing.T) {
 		view := m.View().Content
 		for _, want := range []string{
 			"✦ Crow · ",
-			"38;2;16;20;38",                  // Night ink
-			"48;2;16;20;38",                  // Night band
-			"38;2;247;244;255",               // Paper footer text
-			"38;2;247;244;255;48;2;32;42;70", // Paper title on Elevated
-			"38;2;184;194;224;48;2;32;42;70", // Mist metadata on Elevated
-			"48;2;32;42;70",                  // Elevated surface
+			"38;2;16;20;38",                 // Night ink
+			"48;2;16;20;38",                 // Night band
+			"38;2;247;244;255",              // Paper footer text
+			"38;2;16;20;38;48;2;99;230;226", // Night ink on Cyan selection
+			"48;2;32;42;70",                 // Elevated surface
 			"▶ Focus me",
 		} {
 			if !strings.Contains(view, want) {
 				t.Errorf("width %d: view missing %q:\n%s", width, want, view)
 			}
-		}
-		if strings.Contains(view, "48;2;99;230;226") {
-			t.Errorf("width %d: selected neutral card still uses the superseded Cyan surface:\n%s", width, view)
 		}
 		if strings.Count(view, "✦ Crow · ") != 1 {
 			t.Errorf("width %d: wordmark prefixed more than once:\n%s", width, view)

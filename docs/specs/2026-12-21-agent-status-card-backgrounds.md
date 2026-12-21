@@ -14,7 +14,7 @@ Kanban and Inbox cards show textual agent cues, but their backgrounds do not com
 
 - Presentation only: use existing legacy agent records, persistent-host snapshots and Inbox session projections. Do not change polling, provider launches, activity detection, process lifecycle, persistence or guarded writes.
 - Apply the status surface to standalone board cards, legacy workspace cards and Inbox session cards. Other cards and board rows keep the current blue treatment.
-- Selection must not hide status. A selected card keeps its status background and gains the existing `▶` marker plus bold text; lane accents remain independent.
+- Selection takes precedence over status: the [obvious selection amendment](2026-12-21-obvious-card-selection-highlight.md) supersedes the original rule that selected cards keep their status background. Selected cards use the turquoise highlight with `▶` and bold rows; unselected cards retain their status tone. Lane accents remain independent.
 - Preserve textual activity labels/glyphs, exact widths, row heights, scrolling, responsive layouts and `NO_COLOR` output.
 
 ## Behavior and acceptance criteria
@@ -29,12 +29,12 @@ Kanban and Inbox cards show textual agent cues, but their backgrounds do not com
 
 - Error/interrupted takes precedence over other activity. An editor conflict is needs-input orange rather than a provider error.
 - Unknown neutral activity is not presented as working. Completed means the existing completed/finished state; no new timeout or lifecycle inference is added.
-- Selected and unselected cards use the same status background. Selection remains explicit in monochrome through `▶` and bold text.
+- Selected cards use the turquoise selection surface; unselected cards show their status background. Selection remains explicit in monochrome through `▶` and bold text.
 - Status changes repaint an already-visible board or Inbox on the next existing snapshot update, without reopening or restarting a session.
 
 ## Design and decisions
 
-This amendment deliberately supersedes the earlier Cyan-filled selected-card treatment wherever an agent-status surface is rendered. Cyan remains available for lane focus, palette selection and unrelated controls. Bright status cards always use Night text; only the blue idle surface uses Paper/Mist. Color is redundant with, never a replacement for, the existing textual activity indicator.
+This amendment originally superseded Cyan-filled selection so status would remain visible. The [obvious selection amendment](2026-12-21-obvious-card-selection-highlight.md) restores Cyan as the selected-card highlight because status-colored cards made the cursor hard to find. Unselected bright status cards always use Night text; only the blue idle surface uses Paper/Mist. Color is redundant with, never a replacement for, the existing textual activity indicator.
 
 ## Test plan
 
