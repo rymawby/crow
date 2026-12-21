@@ -128,7 +128,7 @@ func TestFlightDeckBoardLaneHeadingsUseDistinctBrightBandsWithNightInk(t *testin
 		seen[background] = headerText
 	}
 	// The first lane is focused, so it keeps its own Sky accent with an explicit
-	// marker instead of merging into the selected card's cyan surface.
+	// marker instead of merging into the selected card's status surface.
 	activeRow := flightLineContaining(t, view, "To do (1)")
 	if got := flightBackgroundOf(t, flightStyleContaining(t, activeRow, "To do (1)")); got != flightSkyBg {
 		t.Errorf("active lane background = %q, want Sky %q", got, flightSkyBg)
@@ -149,11 +149,19 @@ func TestFlightDeckBoardCardsUseQuietSurfacesSeparateFromLaneHeadings(t *testing
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 	view := m.View().Content
 
-	// Focused card keeps the Night-on-Cyan selection surface.
+	// A selected neutral card keeps the quiet Paper-on-Elevated status
+	// surface; the explicit marker carries selection instead of Cyan.
 	selectedLine := flightLineContaining(t, view, "▶ Alpha card")
 	selectedStyle := flightStyleContaining(t, selectedLine, "▶ Alpha card")
-	if !strings.Contains(selectedStyle, flightCyanBg) || !strings.Contains(selectedStyle, flightNightFg) {
-		t.Errorf("selected card lost Night-on-Cyan focus treatment: style=%q", selectedStyle)
+	if !strings.Contains(selectedStyle, flightElevBg) || !strings.Contains(selectedStyle, flightPaperFg) {
+		t.Errorf("selected neutral card is not Paper on Elevated: style=%q", selectedStyle)
+	}
+	if strings.Contains(selectedStyle, flightCyanBg) {
+		t.Errorf("selected neutral card still uses the superseded Cyan selection surface: style=%q", selectedStyle)
+	}
+	selectedMetaStyle := flightStyleContaining(t, flightLineContaining(t, view, "alpha detail"), "alpha detail")
+	if !strings.Contains(selectedMetaStyle, flightElevBg) || !strings.Contains(selectedMetaStyle, flightMistFg) {
+		t.Errorf("selected neutral card metadata is not Mist on Elevated: style=%q", selectedMetaStyle)
 	}
 
 	// The lane heading, unselected card title and card metadata each read as a
@@ -372,8 +380,8 @@ func TestFlightDeckWorkspaceLanesUseAccentBandsAndMutedCardBodies(t *testing.T) 
 		seen[background] = heading
 	}
 
-	// An unselected workspace card title is Paper and its metadata Mist on the
-	// quiet Elevated surface, while the focused card stays Night-on-Cyan.
+	// Both selected and unselected workspace cards keep the quiet
+	// Paper/Mist-on-Elevated neutral status surface; selection is the marker.
 	titleLine := flightLineContaining(t, view, "Backlog card")
 	if strings.Contains(ansi.Strip(titleLine), "▶ Backlog card") {
 		t.Fatalf("expected Backlog card to be unselected: %q", titleLine)
@@ -406,24 +414,27 @@ func TestFlightDeckWorkspaceLanesUseAccentBandsAndMutedCardBodies(t *testing.T) 
 	}
 	quietMeta := 0
 	for _, style := range metaStyles {
-		if strings.Contains(style, flightCyanBg) && strings.Contains(style, flightNightFg) {
-			// The focused Triage card keeps Night-on-Cyan across all its rows.
+		if strings.Contains(style, flightCyanBg) {
+			t.Errorf("neutral workspace card metadata still uses the superseded Cyan surface: style=%q", style)
 			continue
 		}
 		if !strings.Contains(style, flightElevBg) || !strings.Contains(style, flightMistFg) {
-			t.Errorf("unselected workspace card metadata is not Mist on Elevated: style=%q", style)
+			t.Errorf("neutral workspace card metadata is not Mist on Elevated: style=%q", style)
 			continue
 		}
 		if strings.Contains(style, flightPaperFg) {
-			t.Errorf("unselected workspace card metadata should be muted Mist, not Paper: style=%q", style)
+			t.Errorf("workspace card metadata should be muted Mist, not Paper: style=%q", style)
 		}
 		quietMeta++
 	}
-	if quietMeta != len(notes)-1 {
-		t.Errorf("quiet metadata segments = %d, want %d", quietMeta, len(notes)-1)
+	if quietMeta != len(notes) {
+		t.Errorf("quiet metadata segments = %d, want %d", quietMeta, len(notes))
 	}
 	selectedTitle := flightStyleContaining(t, flightLineContaining(t, view, "▶ Triage card"), "▶ Triage card")
-	if !strings.Contains(selectedTitle, flightCyanBg) || !strings.Contains(selectedTitle, flightNightFg) {
-		t.Errorf("selected workspace card lost Night-on-Cyan focus: style=%q", selectedTitle)
+	if !strings.Contains(selectedTitle, flightElevBg) || !strings.Contains(selectedTitle, flightPaperFg) {
+		t.Errorf("selected neutral workspace card is not Paper on Elevated: style=%q", selectedTitle)
+	}
+	if strings.Contains(selectedTitle, flightCyanBg) {
+		t.Errorf("selected neutral workspace card still uses the superseded Cyan surface: style=%q", selectedTitle)
 	}
 }

@@ -27,6 +27,7 @@ const (
 	midnightViolet   = "#B79CFF"
 	midnightSky      = "#8EB8FF"
 	midnightMint     = "#A9E5BB"
+	midnightOrange   = "#FFB86B"
 )
 
 // laneBand builds a bright lane heading band. Bright accents always carry
@@ -486,18 +487,14 @@ func (m *Model) laneHeader(text string, accent lipgloss.Style, width int) string
 	return m.band(accent, " "+text, width)
 }
 
-// cardSurface layers each card on the quiet Elevated surface: title rows are
-// Paper and supporting rows are muted Mist. A selected card stays Night-on-Cyan.
-func (m *Model) cardSurface(lines []string, selected bool, width int) []string {
+// cardSurface layers each card on its status surface. A selected card keeps
+// the status background; the caller's marker and bold title carry selection.
+func (m *Model) cardSurface(lines []string, width int, tone agentStatusTone) []string {
+	titleStyle, bodyStyle := agentStatusCardStyles(tone)
 	for index, line := range lines {
-		style := prismCardBody
-		switch {
-		case selected && index == 0:
-			style = prismSelectedCard.Bold(true)
-		case selected:
-			style = prismSelectedCard
-		case index == 0:
-			style = prismCardTitle
+		style := bodyStyle
+		if index == 0 {
+			style = titleStyle
 		}
 		lines[index] = m.band(style, " "+line, width)
 	}
@@ -700,7 +697,7 @@ func (m *Model) workspaceCardLines(card Card, selected bool, width int) []string
 	if joined := m.agentJoinedLine(agents.Target{CardID: card.Membership.ID}, width); joined != "" {
 		lines = append(lines, truncatePlain("   "+joined, width))
 	}
-	return m.cardSurface(lines, selected, width)
+	return m.cardSurface(lines, width, m.agentCardStatusTone(card.Membership.ID, nil))
 }
 
 func (m *Model) statusLine() string {
@@ -828,7 +825,7 @@ func (m *Model) boardCardLines(item markdown.Item, selected bool, width int) []s
 	if joined := m.agentBoardItemJoinedLine(item, width); joined != "" {
 		lines = append(lines, truncatePlain("   "+joined, width))
 	}
-	return m.cardSurface(lines, selected, width)
+	return m.cardSurface(lines, width, m.agentBoardItemStatusTone(item))
 }
 
 func (m *Model) boardStatusLine() string {
