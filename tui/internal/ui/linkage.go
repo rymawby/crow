@@ -14,13 +14,7 @@ import (
 	"crow/tui/internal/linkage"
 )
 
-// Flight Deck result accents. Sky and Mint extend the Midnight Aviary palette
-// for secondary surfaces; Night text stays on every bright band.
-const (
-	midnightSky  = "#8EB8FF"
-	midnightMint = "#A9E5BB"
-)
-
+// Flight Deck result accents use the shared Midnight Aviary tokens.
 var (
 	flightSection     = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightViolet)).Bold(true)
 	flightAvailable   = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMint)).Bold(true)
