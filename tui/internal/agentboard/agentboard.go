@@ -16,6 +16,8 @@ import (
 	"crow/tui/internal/handoff"
 	"crow/tui/internal/markdown"
 	"crow/tui/internal/safeio"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Status is the agent-managed lifecycle stored in agent_status. It is
@@ -42,7 +44,10 @@ type CreateRequest struct {
 	Expected          safeio.Revision
 	SessionKey        string
 	SessionKeyForNote func(notePath string) string
-	InitialBody       string
+	// Project is an optional front matter project value. When empty the
+	// project field is omitted from the new note.
+	Project     string
+	InitialBody string
 	// Body is an optional alias for InitialBody.
 	Body         string
 	Status       Status
@@ -97,6 +102,65 @@ func ParseStatus(raw string) (Status, error) {
 	default:
 		return "", fmt.Errorf("unknown agent status %q; choose input_required, working, done or error", raw)
 	}
+}
+
+// NormalizeProject trims an optional project value and rejects control
+// characters that cannot be represented safely as a single-line project name.
+// An absent or blank value normalizes to the empty string.
+func NormalizeProject(raw string) (string, error) {
+	if strings.ContainsAny(raw, "\r\n") {
+		return "", errors.New("project must be a single-line value")
+	}
+	trimmed := strings.TrimSpace(raw)
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("project contains an invalid control character")
+		}
+	}
+	return trimmed, nil
+}
+
+// BoardProject returns the explicit project declared in a board's own front
+// matter. Absent project metadata returns an empty string. Malformed front
+// matter, duplicate project keys, non-string values or an empty project field
+// return an error so callers fail closed instead of treating them as absent.
+func BoardProject(text string) (string, error) {
+	document, err := frontmatter.Parse(text)
+	if err != nil {
+		return "", fmt.Errorf("board front matter is invalid: %w", err)
+	}
+	normalized := strings.ReplaceAll(text, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	if !document.HasFrontMatter && (strings.HasPrefix(normalized, "---\n") || normalized == "---") {
+		return "", errors.New("board front matter is not closed")
+	}
+	found := false
+	project := ""
+	for _, field := range document.Fields {
+		if field.Key != "project" {
+			continue
+		}
+		if found {
+			return "", errors.New("board front matter defines project more than once")
+		}
+		found = true
+		node := field.Node
+		if node == nil || node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
+			return "", errors.New("board project metadata must be a non-empty string")
+		}
+		if node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) != 0 {
+			return "", errors.New("board project metadata must be a single-line string")
+		}
+		value, normalizeErr := NormalizeProject(node.Value)
+		if normalizeErr != nil {
+			return "", fmt.Errorf("board project metadata is invalid: %w", normalizeErr)
+		}
+		if value == "" {
+			return "", errors.New("board project metadata must be a non-empty string")
+		}
+		project = value
+	}
+	return project, nil
 }
 
 func canonicalFilePath(raw, label string) (string, error) {
@@ -169,6 +233,10 @@ func Create(request CreateRequest) (CreateResult, error) {
 	if err != nil {
 		return CreateResult{}, err
 	}
+	project, err := NormalizeProject(request.Project)
+	if err != nil {
+		return CreateResult{}, fmt.Errorf("the project is invalid: %w", err)
+	}
 	snapshot, err := safeio.Read(boardPath)
 	if err != nil {
 		return CreateResult{}, err
@@ -202,14 +270,19 @@ func Create(request CreateRequest) (CreateResult, error) {
 		fields := []frontmatter.Field{
 			{Key: "title", Node: frontmatter.String(title)},
 			{Key: "origin", Node: frontmatter.String("board")},
-			{Key: "agent_status", Node: frontmatter.String(string(status))},
-			{Key: "agent_status_detail", Node: frontmatter.String(statusDetail)},
-			{Key: "agent_board", Node: frontmatter.String(boardPath)},
-			{Key: "agent_card", Node: frontmatter.String(cardKey)},
-			{Key: "agent_column", Node: frontmatter.String(columnKey)},
-			{Key: "agent_created", Node: frontmatter.String(now)},
-			{Key: "agent_updated", Node: frontmatter.String(now)},
 		}
+		if project != "" {
+			fields = append(fields, frontmatter.Field{Key: "project", Node: frontmatter.String(project)})
+		}
+		fields = append(fields,
+			frontmatter.Field{Key: "agent_status", Node: frontmatter.String(string(status))},
+			frontmatter.Field{Key: "agent_status_detail", Node: frontmatter.String(statusDetail)},
+			frontmatter.Field{Key: "agent_board", Node: frontmatter.String(boardPath)},
+			frontmatter.Field{Key: "agent_card", Node: frontmatter.String(cardKey)},
+			frontmatter.Field{Key: "agent_column", Node: frontmatter.String(columnKey)},
+			frontmatter.Field{Key: "agent_created", Node: frontmatter.String(now)},
+			frontmatter.Field{Key: "agent_updated", Node: frontmatter.String(now)},
+		)
 		sessionKey := strings.TrimSpace(request.SessionKey)
 		if sessionKey == "" && request.SessionKeyForNote != nil {
 			sessionKey = strings.TrimSpace(request.SessionKeyForNote(notePath))

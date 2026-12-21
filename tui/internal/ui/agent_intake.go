@@ -8,19 +8,25 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"crow/tui/internal/agentboard"
 	"crow/tui/internal/agents"
 	"crow/tui/internal/display"
+	"crow/tui/internal/markdown"
+	"crow/tui/internal/projects"
+	"crow/tui/internal/safeio"
 	"crow/tui/internal/sessions"
 )
 
-// intakeDraft carries the board target, working folder, exact provider
-// setting and provisional conversation identity for one natural-language
-// intake composer. The UI does not create a card, note or provider itself:
-// submission sends the request to the session host, which owns the guarded
-// creation and association flow.
+// intakeDraft carries the board target, opening board revision, working
+// folder, project, exact provider setting and provisional conversation
+// identity for one natural-language intake composer. The UI does not create a
+// card, note or provider itself: submission sends the request to the session
+// host, which owns the guarded creation and association flow.
 type intakeDraft struct {
 	boardPath     string
+	boardRevision safeio.Revision
 	workingFolder string
+	project       string
 	provider      agents.ProviderID
 	key           string
 }
@@ -48,6 +54,7 @@ func (m *Model) beginAgentIntake() {
 	}
 	m.intake = &intakeDraft{
 		boardPath:     m.board.path,
+		boardRevision: m.board.snapshot.Revision,
 		workingFolder: filepath.Dir(m.board.path),
 		provider:      provider,
 		key:           "intake:" + newID(),
@@ -77,6 +84,35 @@ func (m *Model) submitAgentIntake(value string) (tea.Cmd, error) {
 	if err := m.checkWriteLock(draft.boardPath); err != nil {
 		return nil, fmt.Errorf("new cards with agent are blocked: %w", err)
 	}
+	// Re-read and resolve the board on submission rather than trusting the
+	// project context captured when the composer opened.
+	snapshot, err := safeio.Read(draft.boardPath)
+	if err != nil {
+		return nil, fmt.Errorf("the board could not be read for project resolution: %w", err)
+	}
+	if snapshot.Revision != draft.boardRevision {
+		if m.board != nil && samePathish(m.board.path, draft.boardPath) {
+			m.board.snapshot = snapshot
+			m.board.board = markdown.ParseBoard(snapshot.Text)
+			m.clampSelection()
+			m.adjustBoardColumns()
+		}
+		draft.boardRevision = snapshot.Revision
+		return nil, errors.New("the board changed while composing; review the updated board and retry. Your request was kept.")
+	}
+	boardProject, err := agentboard.BoardProject(snapshot.Text)
+	if err != nil {
+		return nil, fmt.Errorf("the board's project metadata is malformed or invalid; fix it before starting an agent session. Your request was kept: %w", err)
+	}
+	workingFolder, project, err := projects.Resolve(snapshot.Text, draft.boardPath, m.projectsPath)
+	if err != nil {
+		return nil, fmt.Errorf("the board project could not be resolved: %w", err)
+	}
+	if project != boardProject {
+		return nil, errors.New("the board project could not be resolved consistently; no agent was started")
+	}
+	draft.workingFolder = workingFolder
+	draft.project = project
 	if draft.key == "" {
 		draft.key = "intake:" + newID()
 	}
@@ -86,10 +122,6 @@ func (m *Model) submitAgentIntake(value string) (tea.Cmd, error) {
 		if provider == "" {
 			provider = agents.ProviderPi
 		}
-	}
-	workingFolder := draft.workingFolder
-	if strings.TrimSpace(workingFolder) == "" {
-		workingFolder = filepath.Dir(draft.boardPath)
 	}
 	client, err := m.ensureSessionClient()
 	if err != nil {
@@ -101,6 +133,7 @@ func (m *Model) submitAgentIntake(value string) (tea.Cmd, error) {
 		InitialPrompt: value,
 		BoardPath:     draft.boardPath,
 		WorkingFolder: workingFolder,
+		Project:       project,
 		Provider:      provider,
 	})
 	if err != nil {

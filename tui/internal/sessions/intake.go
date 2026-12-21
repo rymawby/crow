@@ -164,6 +164,9 @@ func (s *Server) openProvisionalAgentLocked(req Request) Response {
 		}
 		existingKey := existing.Key
 		provider := existing.Provider
+		existingBoard := existing.BoardPath
+		existingProject := existing.Project
+		existingFolder := existing.WorkingFolder
 		agent := existing.agent
 		existing.mu.Unlock()
 		if kind != SessionKindProvisional {
@@ -171,6 +174,11 @@ func (s *Server) openProvisionalAgentLocked(req Request) Response {
 		}
 		if !samePrompt {
 			return Response{Error: "the provisional session already exists with a different initial prompt"}
+		}
+		if (req.BoardPath != "" && filepath.Clean(req.BoardPath) != filepath.Clean(existingBoard)) ||
+			(strings.TrimSpace(req.Project) != "" && strings.TrimSpace(req.Project) != strings.TrimSpace(existingProject)) ||
+			(req.WorkingFolder != "" && filepath.Clean(req.WorkingFolder) != filepath.Clean(existingFolder)) {
+			return Response{Error: "the provisional session already exists with a different board, project or working folder; reconcile the existing session before retrying"}
 		}
 		live := agent != nil && agent.State().Live()
 		terminalPrompt := promptState == PromptDelivered || promptState == PromptUncertain

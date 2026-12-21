@@ -106,8 +106,22 @@ func parseIntakeRevision(raw string) (safeio.Revision, error) {
 	return revision, nil
 }
 
-func resolveIntakeColumn(opID, boardPath string, expected safeio.Revision, title, request string, intent agentboard.IntakeKind, columnTitle string, ordinal int, record *agentboard.IntakeRecord) (int, error) {
+func validateIntakeBoardProject(text, expectedProject string) error {
+	boardProject, err := agentboard.BoardProject(text)
+	if err != nil {
+		return fmt.Errorf("the authenticated session board project metadata is invalid: %w", err)
+	}
+	if boardProject != expectedProject {
+		return fmt.Errorf("the board project %q does not match the intake session project %q; review the board and retry", boardProject, expectedProject)
+	}
+	return nil
+}
+
+func resolveIntakeColumn(opID, boardPath string, expected safeio.Revision, title, request string, intent agentboard.IntakeKind, project, columnTitle string, ordinal int, record *agentboard.IntakeRecord) (int, error) {
 	if record != nil {
+		if record.Project != project {
+			return 0, fmt.Errorf("%w: operation %s was created with project %q and cannot be reused with project %q", agentboard.ErrIntakeOperationConflict, opID, record.Project, project)
+		}
 		if record.Phase == agentboard.IntakePhaseCompleted {
 			// Completed creation is idempotent. Retrying association must not
 			// depend on the current board revision or column ordinal, which may
@@ -120,6 +134,7 @@ func resolveIntakeColumn(opID, boardPath string, expected safeio.Revision, title
 			record.Title == title &&
 			record.Request == request &&
 			record.Intent == intent &&
+			record.Project == project &&
 			record.ColumnTitle == columnTitle
 		if !matches {
 			return 0, fmt.Errorf("%w: operation %s is bound to a different intake request", agentboard.ErrIntakeOperationConflict, opID)
@@ -133,6 +148,12 @@ func resolveIntakeColumn(opID, boardPath string, expected safeio.Revision, title
 		snapshot, err := safeio.Read(boardPath)
 		if err != nil {
 			return 0, fmt.Errorf("the authenticated session board could not be read: %w", err)
+		}
+		if snapshot.Revision != expected {
+			return 0, fmt.Errorf("the board changed since revision %s was reviewed: %w", expected.String(), safeio.ErrChanged)
+		}
+		if err := validateIntakeBoardProject(snapshot.Text, record.Project); err != nil {
+			return 0, err
 		}
 		if !markdown.IsKanbanBoard(snapshot.Text) {
 			return 0, errors.New("the authenticated session board lacks an Obsidian Kanban board marker")
@@ -155,6 +176,9 @@ func resolveIntakeColumn(opID, boardPath string, expected safeio.Revision, title
 	if snapshot.Revision != expected {
 		return 0, fmt.Errorf("the board changed since revision %s was reviewed: %w", expected.String(), safeio.ErrChanged)
 	}
+	if err := validateIntakeBoardProject(snapshot.Text, project); err != nil {
+		return 0, err
+	}
 	if !markdown.IsKanbanBoard(snapshot.Text) {
 		return 0, errors.New("the authenticated session board lacks an Obsidian Kanban board marker")
 	}
@@ -169,7 +193,7 @@ func resolveIntakeColumn(opID, boardPath string, expected safeio.Revision, title
 	return column.ID, nil
 }
 
-func associateIntakeSession(client *sessions.Client, requestedKey string, result agentboard.IntakeResult, title string, ordinal int, boardPath string) (string, error) {
+func associateIntakeSession(client *sessions.Client, requestedKey string, result agentboard.IntakeResult, title string, ordinal int, boardPath, project string) (string, error) {
 	response, err := client.Do(sessions.Request{
 		Op:          "associate-note",
 		Key:         requestedKey,
@@ -178,6 +202,7 @@ func associateIntakeSession(client *sessions.Client, requestedKey string, result
 		ColumnKey:   result.ColumnKey,
 		BoardColumn: ordinal,
 		Title:       title,
+		Project:     project,
 		BoardPath:   boardPath,
 	})
 	if err != nil {
@@ -197,6 +222,9 @@ func associateIntakeSession(client *sessions.Client, requestedKey string, result
 	if lookup.Session == nil || lookup.Session.Intake == nil || !lookup.Session.Intake.Associated ||
 		!sameIntakePath(lookup.Session.NotePath, result.NotePath) {
 		return "", errors.New("the card and note were created, but the session host did not confirm association with the new note")
+	}
+	if strings.TrimSpace(lookup.Session.Project) != strings.TrimSpace(project) {
+		return "", fmt.Errorf("the card and note were created, but the session host project %q does not match project %q", lookup.Session.Project, project)
 	}
 	if strings.TrimSpace(lookup.Session.Key) != "" {
 		return lookup.Session.Key, nil
@@ -356,9 +384,10 @@ func cardIntakeCreate(args []string, env Env, h *host.Host) int {
 		if context.view.Intake.Associated {
 			return fail(env, fmt.Errorf("the intake session is already associated with note %s but has no durable host-root ownership claim; refusing to create another card", context.view.NotePath))
 		}
-		// Validate the reviewed board and exact column before claiming, but do
-		// not create any journal directory or record until the claim is durable.
-		if _, err := resolveIntakeColumn(opKey, context.boardPath, expected, normalizedTitle, context.request, intent, columnHeading, ordinal, nil); err != nil {
+		// Validate the reviewed board, its project and exact column before
+		// claiming, but do not create any journal directory or record until
+		// the claim is durable.
+		if _, err := resolveIntakeColumn(opKey, context.boardPath, expected, normalizedTitle, context.request, intent, context.project, columnHeading, ordinal, nil); err != nil {
 			return fail(env, err)
 		}
 		claim = intakeSessionClaim{
@@ -406,7 +435,7 @@ func cardIntakeCreate(args []string, env Env, h *host.Host) int {
 			return fail(env, fmt.Errorf("the intake session is already associated with note %s; refusing to create another card", context.view.NotePath))
 		}
 	}
-	columnID, err := resolveIntakeColumn(opKey, context.boardPath, expected, normalizedTitle, contextRequest, intent, columnHeading, ordinal, existingRecord)
+	columnID, err := resolveIntakeColumn(opKey, context.boardPath, expected, normalizedTitle, contextRequest, intent, context.project, columnHeading, ordinal, existingRecord)
 	if err != nil {
 		return fail(env, err)
 	}
@@ -418,6 +447,7 @@ func cardIntakeCreate(args []string, env Env, h *host.Host) int {
 		Title:       normalizedTitle,
 		Request:     contextRequest,
 		Intent:      intent,
+		Project:     context.project,
 		Now:         env.Now(),
 		Guard:       h.GuardAgentBoard,
 	})
@@ -438,7 +468,7 @@ func cardIntakeCreate(args []string, env Env, h *host.Host) int {
 	associatedKey := context.view.Key
 	associated := false
 	associationErr := error(nil)
-	if sessionKey, err := associateIntakeSession(context.client, context.key, result, normalizedTitle, ordinal, context.boardPath); err != nil {
+	if sessionKey, err := associateIntakeSession(context.client, context.key, result, normalizedTitle, ordinal, context.boardPath, context.project); err != nil {
 		associationErr = err
 	} else {
 		associated = true
@@ -463,6 +493,9 @@ func cardIntakeCreate(args []string, env Env, h *host.Host) int {
 		"intent":        intentLabel,
 		"sessionKey":    associatedKey,
 		"associated":    associated,
+	}
+	if result.Project != "" {
+		payload["project"] = result.Project
 	}
 	if associationErr != nil {
 		payload["error"] = associationErr.Error()

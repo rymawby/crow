@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"crow/tui/internal/agentboard"
 	"crow/tui/internal/handoff"
 	"crow/tui/internal/markdown"
 	"crow/tui/internal/safeio"
@@ -20,6 +21,7 @@ type intakeSessionContext struct {
 	view      sessions.SessionView
 	boardPath string
 	request   string
+	project   string
 }
 
 func canonicalIntakeBoardPath(raw string) (string, error) {
@@ -102,7 +104,11 @@ func lookupIntakeSession(env Env, sessionKey, expectedBoard string) (intakeSessi
 	if strings.TrimSpace(request) == "" {
 		return intakeSessionContext{}, errors.New("the intake session has no initial request to record")
 	}
-	return intakeSessionContext{client: client, key: key, view: view, boardPath: boardPath, request: request}, nil
+	project, err := agentboard.NormalizeProject(view.Project)
+	if err != nil {
+		return intakeSessionContext{}, fmt.Errorf("the intake session project is invalid: %w", err)
+	}
+	return intakeSessionContext{client: client, key: key, view: view, boardPath: boardPath, request: request, project: project}, nil
 }
 
 type intakeContextColumn struct {
@@ -134,6 +140,13 @@ func cardIntakeContext(args []string, env Env) int {
 	if err != nil {
 		return fail(env, fmt.Errorf("the authenticated session board could not be read: %w", err))
 	}
+	boardProject, err := agentboard.BoardProject(snapshot.Text)
+	if err != nil {
+		return fail(env, fmt.Errorf("the authenticated session board project metadata is invalid: %w", err))
+	}
+	if boardProject != context.project {
+		return fail(env, fmt.Errorf("the board project %q does not match the intake session project %q; review the board and retry", boardProject, context.project))
+	}
 	if !markdown.IsKanbanBoard(snapshot.Text) {
 		return fail(env, errors.New("the authenticated session board lacks an Obsidian Kanban board marker"))
 	}
@@ -160,11 +173,17 @@ func cardIntakeContext(args []string, env Env) int {
 		"boardRevision":  snapshot.Revision.String(),
 		"columns":        columns,
 	}
+	if boardProject != "" {
+		payload["project"] = boardProject
+	}
 	if *asJSON {
 		output(env, payload)
 		return 0
 	}
 	fmt.Fprintf(env.Stdout, "Board: %s\nRevision: %s\nSession: %s\n", context.boardPath, snapshot.Revision.String(), context.view.Key)
+	if boardProject != "" {
+		fmt.Fprintf(env.Stdout, "Project: %s\n", boardProject)
+	}
 	if context.view.Intake.Associated {
 		fmt.Fprintf(env.Stdout, "Associated note: %s\n", context.view.NotePath)
 	} else {

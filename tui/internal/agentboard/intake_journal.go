@@ -73,8 +73,11 @@ type IntakeCreateRequest struct {
 	Title       string
 	Request     string
 	Intent      IntakeKind
-	Now         time.Time
-	Guard       Guard
+	// Project must match the board's own front matter project. Empty means
+	// the board has no project metadata.
+	Project string
+	Now     time.Time
+	Guard   Guard
 }
 
 // IntakeResult is the durable metadata of a completed intake creation. It is
@@ -88,6 +91,7 @@ type IntakeResult struct {
 	ColumnKey     string
 	ItemID        int
 	ColumnID      int
+	Project       string
 	BoardRevision safeio.Revision
 	BoardMode     fs.FileMode
 }
@@ -102,6 +106,7 @@ type IntakeRecord struct {
 	Title         string
 	Request       string
 	Intent        IntakeKind
+	Project       string
 	Phase         IntakePhase
 	Error         string
 	Result        *IntakeResult
@@ -117,6 +122,7 @@ type intakeRecord struct {
 	Title         string              `json:"title"`
 	Request       string              `json:"request"`
 	Intent        string              `json:"intent"`
+	Project       string              `json:"project,omitempty"`
 	Phase         IntakePhase         `json:"phase"`
 	Error         string              `json:"error,omitempty"`
 	Result        *intakeResultRecord `json:"result,omitempty"`
@@ -297,6 +303,12 @@ func validateIntakeRecord(record intakeRecord, expectedID string) error {
 	if _, err := parseIntakeIntent(record.Intent); err != nil {
 		return corruptRecordf("%v", err)
 	}
+	if record.Project != "" {
+		project, err := NormalizeProject(record.Project)
+		if err != nil || project != record.Project {
+			return corruptRecordf("project is invalid")
+		}
+	}
 	if !validIntakePhase(record.Phase) {
 		return corruptRecordf("unknown phase %q", record.Phase)
 	}
@@ -460,6 +472,7 @@ func (j *IntakeJournal) recordResult(record intakeRecord) (IntakeResult, error) 
 		ColumnKey:     record.Result.ColumnKey,
 		ItemID:        record.Result.ItemID,
 		ColumnID:      record.Result.ColumnID,
+		Project:       record.Project,
 		BoardRevision: revision,
 		BoardMode:     fs.FileMode(record.Result.BoardMode),
 	}, nil
@@ -483,6 +496,7 @@ func (j *IntakeJournal) publicRecord(record intakeRecord) (IntakeRecord, error) 
 		Title:         record.Title,
 		Request:       record.Request,
 		Intent:        intent,
+		Project:       record.Project,
 		Phase:         record.Phase,
 		Error:         record.Error,
 	}
@@ -622,16 +636,20 @@ func intakeInitialBody(title, rawRequest string, intent IntakeKind, now time.Tim
 	return body.String(), nil
 }
 
-func reviewIntakeBoard(boardPath string, expected safeio.Revision, columnID int) (string, error) {
+func reviewIntakeBoard(boardPath string, expected safeio.Revision, columnID int) (string, string, error) {
 	snapshot, err := safeio.Read(boardPath)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if snapshot.Revision != expected {
-		return "", safeio.ErrChanged
+		return "", "", safeio.ErrChanged
+	}
+	project, err := BoardProject(snapshot.Text)
+	if err != nil {
+		return "", "", fmt.Errorf("the board project metadata is invalid: %w", err)
 	}
 	if !markdown.IsKanbanBoard(snapshot.Text) {
-		return "", errors.New("the destination lacks an Obsidian Kanban board marker")
+		return "", "", errors.New("the destination lacks an Obsidian Kanban board marker")
 	}
 	board := markdown.ParseBoard(snapshot.Text)
 	title := ""
@@ -643,18 +661,23 @@ func reviewIntakeBoard(boardPath string, expected safeio.Revision, columnID int)
 		}
 	}
 	if matches != 1 {
-		return "", fmt.Errorf("the exact intake column %d is no longer present: %w", columnID, markdown.ErrInvalidTarget)
+		return "", "", fmt.Errorf("the exact intake column %d is no longer present: %w", columnID, markdown.ErrInvalidTarget)
 	}
-	return title, nil
+	return title, project, nil
 }
 
-func intakeRequestMatches(record intakeRecord, boardPath, title, request string, intent string, columnID int, expected safeio.Revision) bool {
+func intakeProjectError(boardProject, requestProject string) error {
+	return fmt.Errorf("the board project %q does not match the requested intake project %q; review the board and retry", boardProject, requestProject)
+}
+
+func intakeRequestMatches(record intakeRecord, boardPath, title, request string, intent string, project string, columnID int, expected safeio.Revision) bool {
 	return record.BoardPath == boardPath &&
 		record.BoardRevision == expected.String() &&
 		record.ColumnID == columnID &&
 		record.Title == title &&
 		record.Request == request &&
-		record.Intent == intent
+		record.Intent == intent &&
+		record.Project == project
 }
 
 // Create runs one durable, guarded intake creation. The reviewed request,
@@ -684,6 +707,10 @@ func (j *IntakeJournal) Create(request IntakeCreateRequest) (IntakeResult, error
 	if err != nil {
 		return IntakeResult{}, err
 	}
+	project, err := NormalizeProject(request.Project)
+	if err != nil {
+		return IntakeResult{}, fmt.Errorf("the intake project is invalid: %w", err)
+	}
 	if request.Expected == (safeio.Revision{}) {
 		return IntakeResult{}, errors.New("the reviewed board revision is required")
 	}
@@ -705,7 +732,7 @@ func (j *IntakeJournal) Create(request IntakeCreateRequest) (IntakeResult, error
 		return IntakeResult{}, err
 	}
 	if exists {
-		if !intakeRequestMatches(record, boardPath, title, request.Request, intent, request.ColumnID, request.Expected) {
+		if !intakeRequestMatches(record, boardPath, title, request.Request, intent, project, request.ColumnID, request.Expected) {
 			return IntakeResult{}, ErrIntakeOperationConflict
 		}
 		switch record.Phase {
@@ -719,9 +746,12 @@ func (j *IntakeJournal) Create(request IntakeCreateRequest) (IntakeResult, error
 					return IntakeResult{}, err
 				}
 			}
-			columnTitle, err := reviewIntakeBoard(boardPath, request.Expected, request.ColumnID)
+			columnTitle, boardProject, err := reviewIntakeBoard(boardPath, request.Expected, request.ColumnID)
 			if err != nil {
 				return IntakeResult{}, err
+			}
+			if boardProject != record.Project {
+				return IntakeResult{}, intakeProjectError(boardProject, record.Project)
 			}
 			if columnTitle != record.ColumnTitle {
 				return IntakeResult{}, corruptRecordf("persisted column title does not match the reviewed revision")
@@ -735,9 +765,12 @@ func (j *IntakeJournal) Create(request IntakeCreateRequest) (IntakeResult, error
 				return IntakeResult{}, err
 			}
 		}
-		columnTitle, err := reviewIntakeBoard(boardPath, request.Expected, request.ColumnID)
+		columnTitle, boardProject, err := reviewIntakeBoard(boardPath, request.Expected, request.ColumnID)
 		if err != nil {
 			return IntakeResult{}, err
+		}
+		if boardProject != project {
+			return IntakeResult{}, intakeProjectError(boardProject, project)
 		}
 		record = intakeRecord{
 			Version:       intakeJournalVersion,
@@ -749,6 +782,7 @@ func (j *IntakeJournal) Create(request IntakeCreateRequest) (IntakeResult, error
 			Title:         title,
 			Request:       request.Request,
 			Intent:        intent,
+			Project:       project,
 			Phase:         IntakePhasePlanned,
 		}
 		if err := j.saveRecord(record); err != nil {
@@ -779,6 +813,7 @@ func (j *IntakeJournal) Create(request IntakeCreateRequest) (IntakeResult, error
 		Title:             record.Title,
 		ColumnID:          record.ColumnID,
 		Expected:          request.Expected,
+		Project:           record.Project,
 		Now:               now,
 		Guard:             request.Guard,
 		SessionKeyForNote: intakeSessionKeyForNote,
@@ -806,6 +841,7 @@ func (j *IntakeJournal) Create(request IntakeCreateRequest) (IntakeResult, error
 		ColumnKey:     created.ColumnKey,
 		ItemID:        created.ItemID,
 		ColumnID:      created.ColumnID,
+		Project:       record.Project,
 		BoardRevision: created.BoardSnapshot.Revision,
 		BoardMode:     created.BoardSnapshot.Mode,
 	}
