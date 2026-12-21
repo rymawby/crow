@@ -25,7 +25,15 @@ const (
 	midnightCoral    = "#FF8FA3"
 	midnightMango    = "#FFD166"
 	midnightViolet   = "#B79CFF"
+	midnightSky      = "#8EB8FF"
+	midnightMint     = "#A9E5BB"
 )
+
+// laneBand builds a bright lane heading band. Bright accents always carry
+// Night ink so headings read clearly against the quiet dark card bodies.
+func laneBand(accent string) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(midnightNight)).Background(lipgloss.Color(accent)).Bold(true)
+}
 
 var (
 	prismTitle        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCyan)).Background(lipgloss.Color(midnightNight)).Bold(true)
@@ -34,8 +42,13 @@ var (
 	prismMuted        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMist))
 	prismWarning      = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMango)).Bold(true)
 	prismLane         = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightElevated)).Bold(true)
-	prismActiveLane   = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightNight)).Background(lipgloss.Color(midnightCyan)).Bold(true)
+	prismActiveLane   = laneBand(midnightCyan)
+	prismLaneAccents  = []lipgloss.Style{laneBand(midnightSky), laneBand(midnightViolet), laneBand(midnightMango), laneBand(midnightMint), laneBand(midnightCoral)}
+	prismLaneDone     = laneBand(midnightMint)
+	prismLaneArchive  = laneBand(midnightMist)
 	prismCard         = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightElevated))
+	prismCardTitle    = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightElevated)).Bold(true)
+	prismCardBody     = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMist)).Background(lipgloss.Color(midnightElevated))
 	prismSelectedCard = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightNight)).Background(lipgloss.Color(midnightCyan))
 	prismCursor       = lipgloss.NewStyle().Background(lipgloss.Color(midnightCyan)).Foreground(lipgloss.Color(midnightNight))
 	prismAccent       = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightViolet)).Bold(true)
@@ -316,21 +329,47 @@ func (m *Model) dialogLine(line string) string {
 	return line
 }
 
-func (m *Model) laneHeader(text string, active bool, width int) string {
-	style := prismLane
+// laneAccent picks a deterministic bright heading band for the lane at its
+// position in the board, so adjacent columns always differ and scrolling does
+// not change a lane's identity. Active lanes keep the cyan focus band, while
+// unique Done and Archive lanes use the recognisable Mint and Mist bands.
+// Duplicate headings keep their independent position accents.
+func laneAccent(position int, title string, active, duplicate bool) lipgloss.Style {
 	if active {
-		style = prismActiveLane
+		return prismActiveLane
 	}
-	return m.band(style, " "+text, width)
+	if !duplicate {
+		switch strings.ToLower(strings.TrimSpace(title)) {
+		case "done", "complete", "completed":
+			return prismLaneDone
+		case "archive", "archived":
+			return prismLaneArchive
+		}
+	}
+	if position < 0 {
+		position = 0
+	}
+	return prismLaneAccents[position%len(prismLaneAccents)]
 }
 
+func (m *Model) laneHeader(text string, accent lipgloss.Style, width int) string {
+	return m.band(accent, " "+text, width)
+}
+
+// cardSurface layers each card on the quiet Elevated surface: title rows are
+// Paper and supporting rows are muted Mist. A selected card stays Night-on-Cyan.
 func (m *Model) cardSurface(lines []string, selected bool, width int) []string {
-	style := prismCard
-	if selected {
-		style = prismSelectedCard
-	}
 	for index, line := range lines {
-		lines[index] = m.band(style.Bold(index == 0), " "+line, width)
+		style := prismCardBody
+		switch {
+		case selected && index == 0:
+			style = prismSelectedCard.Bold(true)
+		case selected:
+			style = prismSelectedCard
+		case index == 0:
+			style = prismCardTitle
+		}
+		lines[index] = m.band(style, " "+line, width)
 	}
 	return append(lines, "")
 }
@@ -431,7 +470,8 @@ func (m *Model) renderWorkspaceScreen() string {
 		if len(cards) > rows {
 			header += fmt.Sprintf("  %d-%d", offset+1, min(offset+rows, len(cards)))
 		}
-		lines := []string{m.laneHeader(header, active, width), ""}
+		accent := laneAccent(index, workflow.Label(), active, false)
+		lines := []string{m.laneHeader(header, accent, width), ""}
 		if len(cards) == 0 {
 			empty := "✦ — empty —"
 			if m.hasActiveFilter() {
@@ -590,7 +630,8 @@ func (m *Model) renderBoardScreen() string {
 			marker = "● "
 		}
 		title := m.board.board.Columns[index].Title
-		if duplicateCount[title] > 1 {
+		duplicated := duplicateCount[title] > 1
+		if duplicated {
 			title = fmt.Sprintf("%s · %d", title, ordinals[index])
 		}
 		header := marker + title + fmt.Sprintf(" (%d)", len(cards))
@@ -601,7 +642,8 @@ func (m *Model) renderBoardScreen() string {
 		if len(cards) > rows {
 			header += fmt.Sprintf("  %d-%d", offset+1, min(offset+rows, len(cards)))
 		}
-		lines := []string{m.laneHeader(header, active, laneWidth), ""}
+		accent := laneAccent(index, m.board.board.Columns[index].Title, active, duplicated)
+		lines := []string{m.laneHeader(header, accent, laneWidth), ""}
 		if len(cards) == 0 {
 			empty := "✦ — empty —"
 			if strings.TrimSpace(m.board.filter) != "" {
