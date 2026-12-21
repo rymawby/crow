@@ -18,7 +18,51 @@ import (
 const (
 	ModeEditorFull = "editor-full"
 	ModeSplit      = "split"
+	ModeAgent      = "agent"
 )
+
+// SessionKind distinguishes note-backed sessions from agent-only provisional
+// intake conversations that do not yet own a note.
+type SessionKind string
+
+const (
+	SessionKindNote        SessionKind = "note"
+	SessionKindProvisional SessionKind = "provisional"
+)
+
+// PromptState is the durable delivery state of a provisional intake prompt.
+// Delivering is persisted before writing so a crash leaves an uncertain record
+// rather than silently replaying the first turn.
+type PromptState string
+
+const (
+	PromptPending    PromptState = "pending"
+	PromptDelivering PromptState = "delivering"
+	PromptDelivered  PromptState = "delivered"
+	PromptUncertain  PromptState = "uncertain"
+)
+
+// Intake holds durable provisional-session request, delivery and association
+// state. The supplied prompt is retained for recovery without duplicating the
+// provider conversation. Note-backed sessions leave this nil.
+type Intake struct {
+	ProvisionalKey    string      `json:"provisionalKey,omitempty"`
+	InitialPrompt     string      `json:"initialPrompt,omitempty"`
+	PromptState       PromptState `json:"promptState,omitempty"`
+	PromptAttempts    int         `json:"promptAttempts,omitempty"`
+	PromptError       string      `json:"promptError,omitempty"`
+	PromptDeliveredAt time.Time   `json:"promptDeliveredAt,omitempty"`
+	Associated        bool        `json:"associated,omitempty"`
+	AssociatedAt      time.Time   `json:"associatedAt,omitempty"`
+}
+
+func cloneIntake(value *Intake) *Intake {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
 
 const (
 	PaneEditor = "editor"
@@ -77,9 +121,11 @@ type Conflict struct {
 
 type SessionView struct {
 	Key            string         `json:"key"`
+	Kind           SessionKind    `json:"kind,omitempty"`
 	CardKey        string         `json:"cardKey,omitempty"`
 	Title          string         `json:"title,omitempty"`
 	NotePath       string         `json:"notePath"`
+	Intake         *Intake        `json:"intake,omitempty"`
 	BoardPath      string         `json:"boardPath,omitempty"`
 	ColumnKey      string         `json:"columnKey,omitempty"`
 	BoardColumn    int            `json:"boardColumn,omitempty"`
@@ -129,6 +175,7 @@ type Request struct {
 	CardKey       string            `json:"cardKey,omitempty"`
 	Title         string            `json:"title,omitempty"`
 	NotePath      string            `json:"notePath,omitempty"`
+	InitialPrompt string            `json:"initialPrompt,omitempty"`
 	BoardPath     string            `json:"boardPath,omitempty"`
 	ColumnKey     string            `json:"columnKey,omitempty"`
 	BoardColumn   int               `json:"boardColumn,omitempty"`
@@ -150,6 +197,7 @@ type Request struct {
 type Response struct {
 	Snapshot Snapshot         `json:"snapshot"`
 	Editor   *NoteEditorState `json:"editor,omitempty"`
+	Session  *SessionView     `json:"session,omitempty"`
 	Error    string           `json:"error,omitempty"`
 	Message  string           `json:"message,omitempty"`
 }
@@ -182,6 +230,9 @@ func sortedKeys[V any](values map[string]V) []string {
 func normalizeMode(mode string) string {
 	if mode == ModeEditorFull {
 		return ModeEditorFull
+	}
+	if mode == ModeAgent {
+		return ModeAgent
 	}
 	return ModeSplit
 }

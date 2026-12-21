@@ -33,6 +33,8 @@ const (
 type Guard func(path string) error
 
 // CreateRequest describes one exact board column in a reviewed revision.
+// InitialBody, Status and StatusDetail are optional initializers; when omitted
+// the legacy input_required note and default Activity body are preserved.
 type CreateRequest struct {
 	BoardPath         string
 	Title             string
@@ -40,8 +42,17 @@ type CreateRequest struct {
 	Expected          safeio.Revision
 	SessionKey        string
 	SessionKeyForNote func(notePath string) string
-	Now               time.Time
-	Guard             Guard
+	InitialBody       string
+	// Body is an optional alias for InitialBody.
+	Body         string
+	Status       Status
+	StatusDetail string
+	// InitialStatus and InitialStatusDetail are optional aliases for Status and
+	// StatusDetail.
+	InitialStatus       Status
+	InitialStatusDetail string
+	Now                 time.Time
+	Guard               Guard
 }
 
 // CreateResult identifies both durable halves of the new agent card.
@@ -109,6 +120,39 @@ func timestamp(now time.Time) string {
 	return now.UTC().Format(time.RFC3339)
 }
 
+func createLifecycle(request CreateRequest) (Status, string, error) {
+	status := request.Status
+	if status == "" {
+		status = request.InitialStatus
+	}
+	if status == "" {
+		status = StatusInputRequired
+	} else {
+		parsed, err := ParseStatus(string(status))
+		if err != nil {
+			return "", "", err
+		}
+		status = parsed
+	}
+	detail := strings.TrimSpace(request.StatusDetail)
+	if detail == "" {
+		detail = strings.TrimSpace(request.InitialStatusDetail)
+	}
+	if detail == "" {
+		switch status {
+		case StatusInputRequired:
+			detail = "Waiting for an initial task."
+		case StatusWorking:
+			detail = "Working on the requested task."
+		case StatusDone:
+			detail = "The requested task is complete."
+		case StatusError:
+			detail = "The requested task failed."
+		}
+	}
+	return status, detail, nil
+}
+
 // Create makes a linked note and unchecked board task. The note is created
 // exclusively, the board is saved against its reviewed revision, and a failed
 // board save removes only the new note when its bytes are still unchanged.
@@ -118,6 +162,10 @@ func Create(request CreateRequest) (CreateResult, error) {
 		return CreateResult{}, err
 	}
 	title, err := cardcreation.ValidateTitle(request.Title)
+	if err != nil {
+		return CreateResult{}, err
+	}
+	status, statusDetail, err := createLifecycle(request)
 	if err != nil {
 		return CreateResult{}, err
 	}
@@ -154,8 +202,8 @@ func Create(request CreateRequest) (CreateResult, error) {
 		fields := []frontmatter.Field{
 			{Key: "title", Node: frontmatter.String(title)},
 			{Key: "origin", Node: frontmatter.String("board")},
-			{Key: "agent_status", Node: frontmatter.String(string(StatusInputRequired))},
-			{Key: "agent_status_detail", Node: frontmatter.String("Waiting for an initial task.")},
+			{Key: "agent_status", Node: frontmatter.String(string(status))},
+			{Key: "agent_status_detail", Node: frontmatter.String(statusDetail)},
 			{Key: "agent_board", Node: frontmatter.String(boardPath)},
 			{Key: "agent_card", Node: frontmatter.String(cardKey)},
 			{Key: "agent_column", Node: frontmatter.String(columnKey)},
@@ -169,7 +217,13 @@ func Create(request CreateRequest) (CreateResult, error) {
 		if sessionKey != "" {
 			fields = append(fields, frontmatter.Field{Key: "agent_session", Node: frontmatter.String(sessionKey)})
 		}
-		body := "# " + title + "\n\n## Activity\n\n- " + now + " · input_required · Waiting for an initial task.\n"
+		body := request.InitialBody
+		if body == "" {
+			body = request.Body
+		}
+		if body == "" {
+			body = "# " + title + "\n\n## Activity\n\n- " + now + " · " + string(status) + " · " + statusDetail + "\n"
+		}
 		content, encodeErr := frontmatter.Encode(fields, body)
 		if encodeErr != nil {
 			return CreateResult{}, encodeErr

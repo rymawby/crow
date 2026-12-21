@@ -740,8 +740,17 @@ Usage:
   crow inbox resume <id> --title <title>
   crow inbox cancel <id>
   crow card create --title <title> [--board PATH] [--column 1-based] [--json]
+  crow card intake-context [--session KEY] [--board PATH] [--json]
+  crow card intake-create --session KEY --operation-key ID
+                       --revision SHA256 --column 1-based --column-title TITLE
+                       --title TITLE [--intent other|specification|implementation]
+                       [--request TEXT] [--board PATH] [--json]
   crow card status --status <input_required|working|done|error>
                        [--note PATH] [--detail TEXT] [--json]
+  crow card body --expected SHA256 [--note PATH] [--file PATH] [--json]
+                       (replacement Markdown body from stdin or --file)
+  crow card complete --result TEXT [--verification TEXT] [--limitations TEXT]
+                       [--note PATH] [--board PATH] [--json]
   crow link import [--plist PATH] [--json]
   crow link list [--json]
   crow link open <id|linkage://open?...>
@@ -775,7 +784,8 @@ Usage:
   crow host status|snapshot|stop [--root DIR] [--json]
 
 Exit codes: 0 success, 2 incomplete capture retained for recovery, 1 failure.
-CROW_WORKSPACE_PATH selects the terminal workspace. CROW_CAPTURE_STAGING,
+CROW_WORKSPACE_PATH selects the terminal workspace. Intake journals are stored
+under the session host root. CROW_CAPTURE_STAGING,
 CROW_CAPTURE_ATTACHMENTS, CROW_INBOX_FOLDER, CROW_SESSION_ROOT,
 CROW_KEYBINDINGS_PATH and CROW_PROJECT_FOLDERS_PATH override the matching roots.
 Crow agent sessions also supply CROW_CARD_NOTE, CROW_CARD_KEY, CROW_BOARD_PATH,

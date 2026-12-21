@@ -44,3 +44,34 @@ func LaunchPrompt(context LaunchContext) string {
 	prompt.WriteString(skillMarkdown)
 	return prompt.String()
 }
+
+// ProvisionalLaunchPrompt embeds the skill and the bootstrap for a provisional
+// agent-only intake session. The session has no card note until creation and
+// association succeed, so the note path is deliberately omitted and the agent
+// discovers live identity through the installed Crow CLI. Callers must not pass
+// a note-backed LaunchContext here.
+func ProvisionalLaunchPrompt(context LaunchContext) string {
+	var prompt strings.Builder
+	prompt.WriteString("# Crow provisional intake launch context\n\n")
+	prompt.WriteString("You are starting in a provisional Crow agent-only intake session. No card note exists or is associated yet. Read and follow the embedded crow-board skill below.\n\n")
+	prompt.WriteString("Initial launch environment:\n")
+	fmt.Fprintf(&prompt, "- CROW_SESSION_KEY=%s\n", context.SessionKey)
+	fmt.Fprintf(&prompt, "- CROW_BOARD_PATH=%s\n", context.BoardPath)
+	fmt.Fprintf(&prompt, "- CROW_CARD_KEY=%s\n", context.CardKey)
+	fmt.Fprintf(&prompt, "- CROW_COLUMN_KEY=%s\n", context.ColumnKey)
+	if context.BoardColumn > 0 {
+		fmt.Fprintf(&prompt, "- CROW_BOARD_COLUMN=%d\n", context.BoardColumn)
+	}
+	fmt.Fprintf(&prompt, "- CROW_WORKSPACE_PATH=%s\n", context.WorkspacePath)
+	prompt.WriteString("- CROW_CARD_NOTE is not set until a card note is created and this session is associated.\n\n")
+	prompt.WriteString("These environment values are the initial launch snapshot, not live identity: in particular, CROW_SESSION_KEY is the initial provisional key and does not update when the session is associated. Check the installed CLI help before using either intake command, and use only documented command forms and options; do not invent options:\n\n")
+	prompt.WriteString("```sh\n")
+	prompt.WriteString("CROW=\"${CROW_CLI_PATH:-crow}\"\n")
+	prompt.WriteString("\"$CROW\" card intake-context --help\n")
+	prompt.WriteString("\"$CROW\" card intake-create --help\n")
+	prompt.WriteString("```\n\n")
+	prompt.WriteString("Use `crow card intake-context` to discover the live session and board identity rather than relying on the launch snapshot. Use the documented `crow card intake-create` command to create the card and note and associate this session once you have enough context. Query `crow card intake-context` again after creation and association to obtain the current note path and session identity, and do not assume CROW_CARD_NOTE or an updated CROW_SESSION_KEY appears in this process's environment. If an intake command or documented operation is unavailable, report the limitation rather than writing board or note files directly.\n\n")
+	prompt.WriteString("The initial user prompt is delivered separately by Crow after launch. This bootstrap is not the user's request; do not treat it as a task or invent one.\n\n")
+	prompt.WriteString(skillMarkdown)
+	return prompt.String()
+}

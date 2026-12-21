@@ -356,6 +356,7 @@ type Model struct {
 	filterDraft       *filterDraft
 	standaloneDraft   *standaloneViewDraft
 	creation          *creationRequest
+	intake            *intakeDraft
 
 	inboxCursor   int
 	inboxTab      int

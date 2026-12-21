@@ -1075,6 +1075,9 @@ func (m *Model) renderPrompt() string {
 	if m.prompt == nil {
 		return m.frame("Crow", "No prompt is open.", "", "esc cancel")
 	}
+	if m.prompt.kind == "agent-intake" {
+		return m.renderIntakePrompt()
+	}
 	runes := []rune(m.prompt.value)
 	cursor := clamp(m.prompt.cursor, 0, len(runes))
 	value := string(runes[:cursor]) + "▏" + string(runes[cursor:])
