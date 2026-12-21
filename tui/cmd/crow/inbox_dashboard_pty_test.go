@@ -58,7 +58,7 @@ done
 		"DASHBOARD_LAUNCHES=" + launches,
 		"DASHBOARD_FINISH=" + finish,
 	}
-	h := startCrowPTY(t, binary, workspacePath, sessionRoot, env, filepath.Join(dir, "Roadmap.md"))
+	h := startCrowPTYColored(t, binary, workspacePath, sessionRoot, env, filepath.Join(dir, "Roadmap.md"))
 	defer func() { h.cleanupHost() }()
 	h.expect("Crow · Board · Roadmap", 10*time.Second)
 	h.send(" ")
@@ -70,6 +70,7 @@ done
 	h.send("\x1b")
 	h.expect("▶ Draft plan", 5*time.Second)
 	h.expect("◆ waiting for input", 5*time.Second)
+	requireAgentCardBackground(t, h, "Draft plan", 0xff, 0xb8, 0x6b)
 	h.send("\r")
 	h.expect("Crow · Session", 5*time.Second)
 	h.expect("ctrl+b Inbox", 5*time.Second)
@@ -78,9 +79,10 @@ done
 	h.send("\x02")
 	h.expect("Draft plan", 5*time.Second)
 	h.expect("● working", 5*time.Second)
+	requireAgentCardBackground(t, h, "Draft plan", 0xa9, 0xe5, 0xbb)
 	h.quitUI()
 
-	h = startCrowPTY(t, binary, workspacePath, sessionRoot, env)
+	h = startCrowPTYColored(t, binary, workspacePath, sessionRoot, env)
 	h.expect("Draft plan", 10*time.Second)
 	h.expect("● working", 5*time.Second)
 	h.resize(32, 14)
@@ -94,6 +96,7 @@ done
 	h.expect("Needs attention", 5*time.Second)
 	h.expect("▶ Draft plan", 5*time.Second)
 	h.expect("✓ completed", 5*time.Second)
+	requireAgentCardBackground(t, h, "Draft plan", 0xff, 0xd1, 0x66)
 	h.send("\r")
 	h.expect("Crow · Session", 5*time.Second)
 	h.resize(120, 30)
@@ -110,6 +113,13 @@ done
 	h.send("\r")
 	h.expect("Crow · Board · Roadmap", 5*time.Second)
 	h.quitUI()
+	note, err := os.ReadFile(filepath.Join(dir, "Draft plan.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(note) != "# Draft plan\n" {
+		t.Fatalf("agent color tour changed source Markdown:\n%s", note)
+	}
 }
 
 func TestInboxDashboardDiscoversSecondClientAgentAndRecoversAfterHostLossInPTY(t *testing.T) {

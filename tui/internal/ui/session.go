@@ -1314,9 +1314,7 @@ func (m *Model) handleSessionMouse(msg tea.MouseMsg) {
 	})
 }
 
-// hostAgentIndicator returns the live persistent-host activity cue for a card
-// if one exists; it never guesses when activity is unknown (neutral active).
-func (m *Model) hostAgentIndicator(notePath, cardKey string) string {
+func (m *Model) hostSessionView(notePath, cardKey string) *sessions.SessionView {
 	var view *sessions.SessionView
 	if notePath != "" {
 		view = m.hostSessionForNote(notePath)
@@ -1330,6 +1328,13 @@ func (m *Model) hostAgentIndicator(notePath, cardKey string) string {
 			}
 		}
 	}
+	return view
+}
+
+// hostAgentIndicator returns the live persistent-host activity cue for a card
+// if one exists; it never guesses when activity is unknown (neutral active).
+func (m *Model) hostAgentIndicator(notePath, cardKey string) string {
+	view := m.hostSessionView(notePath, cardKey)
 	if view == nil {
 		return ""
 	}
