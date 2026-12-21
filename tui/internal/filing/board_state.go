@@ -81,6 +81,72 @@ func boardWorkspaceDraftAt(ws *workspace.Workspace, boardPath string, match func
 	return 0, false
 }
 
+// boardCardPositions reports the source line positions that currently hold a
+// task card. Task-scoped agent state keyed to any other line is orphaned: it
+// cannot belong to a card that exists on this revision, so it must neither
+// block a line shift nor be reassigned to a newly inserted card.
+func boardCardPositions(board markdown.Board) map[int]bool {
+	positions := map[int]bool{}
+	for _, column := range board.Columns {
+		for _, card := range column.Cards {
+			positions[card.ID] = true
+		}
+	}
+	return positions
+}
+
+// pruneOrphanedBoardTaskState removes task-scoped agent state and exact board
+// drafts whose line positions no longer hold a card on the board. Workspace-
+// level state for a board file itself (no BoardItemID) and note-keyed state are
+// left unchanged. Legacy drafts without an exact positive item ID are kept so a
+// later write can still fail closed.
+func pruneOrphanedBoardTaskState(ws *workspace.Workspace, boardPath string, board markdown.Board) {
+	if ws == nil {
+		return
+	}
+	positions := boardCardPositions(board)
+	cardID := boardCardIdentityForPath(ws, boardPath)
+	for key, state := range ws.AgentState.Targets {
+		if !targetStateHasData(state) {
+			continue
+		}
+		relevant := false
+		attached := false
+		if itemID, ok := parseBoardAgentKey(key, cardID); ok {
+			relevant = true
+			if positions[itemID] {
+				attached = true
+			}
+		}
+		if state.Draft != nil && state.Draft.CardID == cardID && state.Draft.BoardItemID != nil {
+			relevant = true
+			if positions[*state.Draft.BoardItemID] {
+				attached = true
+			}
+		}
+		for _, session := range state.Sessions {
+			if session.CardID == cardID && session.BoardItemID != nil {
+				relevant = true
+				if positions[*session.BoardItemID] {
+					attached = true
+				}
+			}
+		}
+		if relevant && !attached {
+			delete(ws.AgentState.Targets, key)
+		}
+	}
+	canonical := boardIdentityPath(boardPath)
+	kept := ws.Drafts[:0]
+	for _, draft := range ws.Drafts {
+		if draft.TargetKind == "board" && boardIdentityPath(draft.TargetPath) == canonical && draft.ItemID > 0 && !positions[draft.ItemID] {
+			continue
+		}
+		kept = append(kept, draft)
+	}
+	ws.Drafts = kept
+}
+
 func boardShiftLocationLabel(board markdown.Board, itemID int) string {
 	for _, column := range board.Columns {
 		for _, card := range column.Cards {
@@ -141,10 +207,15 @@ func shiftedBoardAutomationError(verb, role, boardPath string, board markdown.Bo
 // Those keys are source line positions and are not migrated across transfers.
 func checkShiftedBoardState(ws *workspace.Workspace, boardPath string, board markdown.Board, match func(int) bool, role, verb string) error {
 	cardID := boardCardIdentityForPath(ws, boardPath)
-	if itemID, ok := boardAgentStateAt(ws, cardID, match); ok {
+	positions := boardCardPositions(board)
+	if itemID, ok := boardAgentStateAt(ws, cardID, func(id int) bool {
+		return positions[id] && match(id)
+	}); ok {
 		return shiftedBoardStateError(verb, role, boardPath, board, itemID, "agent")
 	}
-	if itemID, ok := boardWorkspaceDraftAt(ws, boardPath, match); ok {
+	if itemID, ok := boardWorkspaceDraftAt(ws, boardPath, func(id int) bool {
+		return positions[id] && match(id)
+	}); ok {
 		return shiftedBoardStateError(verb, role, boardPath, board, itemID, "draft")
 	}
 	return nil
@@ -466,13 +537,14 @@ func validateBoardTransferFinalState(ws *workspace.Workspace, record workspace.B
 	}
 	destinationBoard := markdown.ParseBoard(destinationSnapshot.Text)
 	destinationCardID := boardCardIdentityForPath(ws, record.DestinationPath)
+	destinationPositions := boardCardPositions(destinationBoard)
 	if itemID, ok := boardAgentStateAt(ws, destinationCardID, func(id int) bool {
-		return id > record.DestinationColumnID
+		return destinationPositions[id] && id > record.DestinationColumnID
 	}); ok {
 		return shiftedBoardStateError("move", "destination", record.DestinationPath, destinationBoard, itemID, "agent")
 	}
 	if itemID, ok := boardWorkspaceDraftAt(ws, record.DestinationPath, func(id int) bool {
-		return id > record.DestinationColumnID || id <= 0
+		return destinationPositions[id] && id > record.DestinationColumnID
 	}); ok {
 		return shiftedBoardStateError("move", "destination", record.DestinationPath, destinationBoard, itemID, "draft")
 	}

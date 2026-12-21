@@ -209,3 +209,37 @@ func testBoardRunForUI(path string, itemID int, active bool) automation.Run {
 		Completion: automation.CompletionT3Tracked, StartedAt: time.Unix(1, 0),
 	}
 }
+
+func TestInboxTransferUIAllowsOrphanedDestinationAgentState(t *testing.T) {
+	dir := t.TempDir()
+	boardPath := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Done\n\n\n- [ ] Existing\n")
+	m := newLegacyTestModel(t, Options{})
+	addInboxCapture(t, m, "Reading", time.Unix(1, 0))
+	seedTransferBoard(t, m, boardPath, "Board", true, true)
+	board := markdown.ParseBoard(readFile(t, boardPath))
+	orphanID := board.Columns[0].ID + 1
+	orphan := agents.Target{CardID: m.boardCardIdentityForPath(boardPath), ItemID: &orphanID}
+	m.ws.AgentState.AddJoinPrompt(orphan, "spec", "stale join")
+	m.ws.AgentState.NewSession(orphan, agents.ProviderCodex, "stale-conversation", "Deleted card")
+	if err := m.ws.Save(m.workspacePath); err != nil {
+		t.Fatal(err)
+	}
+	openInboxForTest(m)
+	startInboxTransfer(t, m, "m")
+	typeText(m, "1")
+	typeText(m, "1")
+	if !strings.Contains(m.message, "Moved") || strings.Contains(strings.ToLower(m.message), "blocked") {
+		t.Fatalf("Inbox-to-board message = %q", m.message)
+	}
+	updated := readFile(t, boardPath)
+	if !strings.Contains(updated, "- [ ] Reading") || strings.Contains(strings.ToLower(updated), "blocked") {
+		t.Fatalf("board after transfer:\n%s", updated)
+	}
+	reloaded, err := workspace.Load(m.workspacePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.AgentState.Targets[orphan.Key()]; ok {
+		t.Fatalf("orphaned state remained after transfer: %#v", reloaded.AgentState.Targets)
+	}
+}

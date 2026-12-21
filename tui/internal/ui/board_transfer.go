@@ -235,7 +235,7 @@ func (m *Model) prepareBoardMoveDestinationState(state *boardTransferState, colu
 	}
 	cardID := m.boardCardIdentityForPath(destinationPath)
 	destinationTarget := agents.Target{CardID: cardID, ItemID: &newItemID}
-	if m.agentTargetHasData(destinationTarget) {
+	if boardItemAt(state.board, newItemID) != nil && m.agentTargetHasData(destinationTarget) {
 		return move, errors.New("the destination has conflicting task-scoped agent state at the target position; clear it before retrying")
 	}
 	if err := m.boardRuntimeConflict(cardID, destinationPath, func(id int) bool {

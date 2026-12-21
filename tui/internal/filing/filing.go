@@ -482,6 +482,7 @@ func performTransfer(ws *workspace.Workspace, workspacePath, itemID, boardPath s
 	if err := validateInboxBoardInsertState(ws, canonical, board, column, insertedLines); err != nil {
 		return Result{}, err
 	}
+	pruneOrphanedBoardTaskState(ws, canonical, board)
 	plannedSum := sha256.Sum256([]byte(updated))
 	plannedRevision := safeio.Revision(plannedSum).String()
 	pending := &capture.PendingTransfer{

@@ -433,6 +433,10 @@ func MoveBoardCard(ws *workspace.Workspace, workspacePath string, request BoardM
 	if err := validateBoardMoveStateBeforeWrite(ws, record, sourceBoard, destinationBoard); err != nil {
 		return BoardMoveResult{}, err
 	}
+	pruneOrphanedBoardTaskState(ws, sourcePath, sourceBoard)
+	if record.Kind == BoardMoveKindBoard {
+		pruneOrphanedBoardTaskState(ws, record.DestinationPath, destinationBoard)
+	}
 	ws.AddBoardTransfer(record)
 	if err := ws.Save(workspacePath); err != nil {
 		ws.RemoveBoardTransfer(record.ID)

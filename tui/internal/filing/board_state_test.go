@@ -917,3 +917,94 @@ func TestInboxToBoardBlocksWhileAnotherTransferTouchesDestinationBoard(t *testin
 		t.Fatalf("pending conflict changed Inbox/journal: item=%#v pending=%#v", active, reloaded.PendingBoardTransfers)
 	}
 }
+
+func TestInboxToBoardIgnoresAndClearsOrphanedDestinationAgentState(t *testing.T) {
+	dir := t.TempDir()
+	workspacePath := filepath.Join(dir, "workspace.json")
+	boardPath := filepath.Join(dir, "Board.md")
+	original := "---\nkanban-plugin: board\n---\n## Done\n\n\n- [ ] Existing\n"
+	if err := os.WriteFile(boardPath, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	board := markdown.ParseBoard(original)
+	column := board.Columns[0]
+	orphanID := column.ID + 1 // blank line, not a card; also the insertion target
+	ws := workspace.New()
+	item := ws.CommitCapture(capture.Request{Title: "Reading", Body: "Body"}, "Reading", "", nil, nil, time.Unix(1, 0))
+	orphan := testBoardTarget(boardPath, orphanID)
+	if !strings.Contains(orphan.Key(), "#") {
+		t.Fatalf("orphan target key = %q", orphan.Key())
+	}
+	ws.AgentState.AddJoinPrompt(orphan, "spec", "stale join")
+	ws.AgentState.NewSession(orphan, agents.ProviderCodex, "stale-conversation", "Deleted card")
+	if err := ws.Save(workspacePath); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ToBoardAtRevision(ws, workspacePath, item.ID, boardPath, 0, "", time.Unix(2, 0), mustSnapshot(t, boardPath).Revision)
+	if err != nil {
+		t.Fatalf("orphaned destination state blocked Inbox-to-board transfer: %v", err)
+	}
+	if result.BoardItemID == nil || *result.BoardItemID != orphanID {
+		t.Fatalf("inserted board item ID = %v, want %d", result.BoardItemID, orphanID)
+	}
+	updated := read(t, boardPath)
+	if strings.Index(updated, "- [ ] Reading") < 0 || strings.Index(updated, "- [ ] Existing") < 0 {
+		t.Fatalf("updated board missing inserted or existing card:\n%s", updated)
+	}
+	reloaded, err := workspace.Load(workspacePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.AgentState.Targets[orphan.Key()]; ok {
+		t.Fatalf("orphaned state remained at destination insertion position: %#v", reloaded.AgentState.Targets)
+	}
+	inserted := testBoardTarget(boardPath, orphanID)
+	if len(reloaded.AgentState.Joins(inserted).Items) != 0 || len(reloaded.AgentState.Sessions(inserted)) != 0 {
+		t.Fatalf("inserted card inherited orphaned state: joins=%#v sessions=%#v", reloaded.AgentState.Joins(inserted), reloaded.AgentState.Sessions(inserted))
+	}
+}
+
+func TestBoardToBoardMoveIgnoresAndClearsOrphanedAgentStateOnBothBoards(t *testing.T) {
+	dir := t.TempDir()
+	workspacePath := filepath.Join(dir, "workspace.json")
+	sourcePath := filepath.Join(dir, "Source.md")
+	destinationPath := filepath.Join(dir, "Destination.md")
+	source := "---\nkanban-plugin: board\n---\n## To do\n- [ ] Moving\n\n- [ ] Later\n"
+	destination := "---\nkanban-plugin: board\n---\n## Done\n\n\n- [ ] Existing\n"
+	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destinationPath, []byte(destination), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sourceBoard := markdown.ParseBoard(source)
+	destinationBoard := markdown.ParseBoard(destination)
+	sourceOrphanID := sourceBoard.Columns[0].Cards[0].ID + 1 // blank line after Moving
+	destinationOrphanID := destinationBoard.Columns[0].ID + 1
+	ws := workspace.New()
+	sourceOrphan := testBoardTarget(sourcePath, sourceOrphanID)
+	destinationOrphan := testBoardTarget(destinationPath, destinationOrphanID)
+	ws.AgentState.AddJoinPrompt(sourceOrphan, "spec", "stale source join")
+	ws.AgentState.AddJoinPrompt(destinationOrphan, "spec", "stale destination join")
+	if err := ws.Save(workspacePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MoveBoardCard(ws, workspacePath, BoardMoveRequest{
+		SourcePath: sourcePath, SourceRevision: mustSnapshot(t, sourcePath).Revision,
+		SourceItemID: sourceBoard.Columns[0].Cards[0].ID,
+		DestinationPath: destinationPath, DestinationRevision: mustSnapshot(t, destinationPath).Revision,
+		DestinationColumnIndex: 0, Now: time.Unix(10, 0),
+	}, nil, BoardMoveHooks{}); err != nil {
+		t.Fatalf("orphaned state blocked board-to-board move: %v", err)
+	}
+	reloaded, err := workspace.Load(workspacePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.AgentState.Targets[sourceOrphan.Key()]; ok {
+		t.Fatalf("source orphan state remained: %#v", reloaded.AgentState.Targets)
+	}
+	if _, ok := reloaded.AgentState.Targets[destinationOrphan.Key()]; ok {
+		t.Fatalf("destination orphan state remained: %#v", reloaded.AgentState.Targets)
+	}
+}
