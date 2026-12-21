@@ -113,6 +113,13 @@ done
 	h.send("\r")
 	h.expect("Crow · Board · Roadmap", 5*time.Second)
 	h.quitUI()
+	note, err := os.ReadFile(filepath.Join(dir, "Draft plan.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(note) != "# Draft plan\n" {
+		t.Fatalf("agent color tour changed source Markdown:\n%s", note)
+	}
 }
 
 func TestInboxDashboardDiscoversSecondClientAgentAndRecoversAfterHostLossInPTY(t *testing.T) {

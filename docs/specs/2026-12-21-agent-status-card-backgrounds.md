@@ -1,6 +1,6 @@
 # Feature: Agent-status card backgrounds
 
-Status: in progress
+Status: implemented and verified in macOS ARM64 terminal fixtures
 
 Date: 2026-12-21
 
@@ -47,4 +47,9 @@ This amendment deliberately supersedes the earlier Cyan-filled selected-card tre
 
 - Baseline on latest `main`: `go test ./... -count=1` passed on 2026-12-21.
 - Integration red evidence: `go test ./cmd/crow -run '^TestInboxDashboardReattachesBackgroundAgentAndOpensRecentBoardInPTY$' -count=1 -v` failed on the selected waiting card using RGB `99,230,226` (Cyan) instead of needs-input RGB `255,184,107` (Orange). The same live fixture continues through working and completed assertions.
-- Slice red/green and final integrated verification evidence will be recorded before completion.
+- DeepSeek V4.1 Flash reported initial red tests on Cyan selection and missing status backgrounds, followed by green UI/module tests, targeted race tests, vet and build. Its shared `agent_status_surface.go` maps legacy records and persistent-host views through one status-tone helper, and `session.go` shares the existing host lookup between labels and backgrounds.
+- Integration selection review added a stronger selected-body bold assertion, fixed a test's SGR bold parser to avoid confusing RGB values with attributes, and passed after selected rows became bold without replacing their status surface.
+- Final `go test ./... -count=1` passed across the module, including the live dashboard PTY. `go test -race ./internal/ui -run 'AgentStatus|AgentCard|MidnightAviary|FlightDeck' -count=1`, `go vet ./...`, `go build ./...`, `gofmt -l .` and `git diff --check` passed.
+- The real provider fixture verified actual card cells at Orange `255,184,107` while waiting, Mint `169,229,187` while working and Mango `255,209,102` after completion, including selected cards and a 32-column layout. Reattachment preserved one provider launch across reopen, and the source note remained byte-for-byte unchanged. Model tests cover no/idle/neutral blue, dirty/conflict Orange, failed/interrupted/stopped Coral, finished Mango, legacy and host precedence, and ANSI-free `NO_COLOR`.
+- Contrast for Night text is 12.71:1 on Mint, 10.71:1 on Orange, 8.44:1 on Coral and 12.66:1 on Mango; Paper/Mist on Elevated blue is 13.06:1/7.99:1.
+- Remaining limits: verification used macOS ARM64 PTYs and a fixture provider, not live providers or non-Apple terminal emulators. No activity inference, polling, provider lifecycle, persistence or guarded-write behavior changed.

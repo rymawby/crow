@@ -55,8 +55,9 @@ func assertCardLineStyle(t *testing.T, view, needle, bg, fg string, wantBold boo
 	if !strings.Contains(style, fg) {
 		t.Errorf("card segment %q foreground missing %q: style=%q line=%q", needle, fg, style, line)
 	}
-	if wantBold && !strings.Contains(style, ";1") && !strings.HasPrefix(style, "1;") {
-		t.Errorf("card title segment %q lost bold styling: style=%q", needle, style)
+	bold := style == "1" || strings.HasPrefix(style, "1;") || strings.Contains(style, ";1;") || strings.HasSuffix(style, ";1")
+	if wantBold && !bold {
+		t.Errorf("card segment %q lost bold styling: style=%q", needle, style)
 	}
 }
 
@@ -161,7 +162,7 @@ func TestAgentStatusCardBackgroundsLegacyBoardStates(t *testing.T) {
 			// metadata rows keep their respective text hierarchy.
 			assertCardLineStyle(t, view, "Alpha task", tc.bg, tc.titleFg, true)
 			assertCardLineStyle(t, view, "Beta task", tc.bg, tc.titleFg, true)
-			assertCardLineStyle(t, view, "alpha unique detail", tc.bg, tc.bodyFg, false)
+			assertCardLineStyle(t, view, "alpha unique detail", tc.bg, tc.bodyFg, true)
 			assertCardLineStyle(t, view, "beta unique detail", tc.bg, tc.bodyFg, false)
 			if tc.bg != statusNeutralBg && strings.Contains(view, statusCyanBg) {
 				t.Errorf("bright status card still uses the superseded Cyan background:\n%s", view)
@@ -402,7 +403,7 @@ func TestAgentStatusCardBackgroundsHostSessionStatesOnLinkedBoardCards(t *testin
 			}
 			assertCardLineStyle(t, view, "[[Alpha]]", tc.bg, tc.titleFg, true)
 			assertCardLineStyle(t, view, "[[Beta]]", tc.bg, tc.titleFg, true)
-			assertCardLineStyle(t, view, "alpha unique detail", tc.bg, tc.bodyFg, false)
+			assertCardLineStyle(t, view, "alpha unique detail", tc.bg, tc.bodyFg, true)
 			assertCardLineStyle(t, view, "beta unique detail", tc.bg, tc.bodyFg, false)
 			if tc.bg != statusNeutralBg && strings.Contains(view, statusCyanBg) {
 				t.Errorf("bright linked card still uses superseded Cyan:\n%s", view)
