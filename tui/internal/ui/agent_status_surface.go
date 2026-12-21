@@ -9,8 +9,8 @@ import (
 
 // agentStatusTone is the presentation class for an agent-status card surface.
 // Neutral follows the quiet Elevated card surface; every other tone carries
-// Night text on a bright background so the status stays apparent even when
-// the card is selected.
+// Night text on a bright background while the card is unselected. Selection
+// always takes the turquoise highlight so the cursor is unmistakable.
 type agentStatusTone int
 
 const (
@@ -50,6 +50,17 @@ func agentStatusCardStyles(tone agentStatusTone) (title, body lipgloss.Style) {
 		return prismCardTitle, prismCardBody
 	}
 	return body.Bold(true), body
+}
+
+// agentCardSurfaceStyles applies selection precedence for every card surface:
+// a selected card is always Night-on-Cyan and bold on every row, regardless of
+// agent status. Unselected cards keep their status tone.
+func agentCardSurfaceStyles(tone agentStatusTone, selected bool) (title, body lipgloss.Style) {
+	if selected {
+		selectedStyle := prismSelectedCard.Bold(true)
+		return selectedStyle, selectedStyle
+	}
+	return agentStatusCardStyles(tone)
 }
 
 // hostSessionStatusTone maps one persistent-host view to its status tone. The

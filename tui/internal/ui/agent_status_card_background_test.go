@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"crow/tui/internal/agents"
+	"crow/tui/internal/capture"
 	"crow/tui/internal/markdown"
 	"crow/tui/internal/sessions"
 	"crow/tui/internal/workspace"
@@ -158,15 +159,12 @@ func TestAgentStatusCardBackgroundsLegacyBoardStates(t *testing.T) {
 			if strings.Contains(ansi.Strip(view), "▶ Beta task") {
 				t.Fatalf("unselected card unexpectedly has the selection marker:\n%s", ansi.Strip(view))
 			}
-			// Selected and unselected cards share the status surface; title and
-			// metadata rows keep their respective text hierarchy.
-			assertCardLineStyle(t, view, "Alpha task", tc.bg, tc.titleFg, true)
+			// Selected cards always use the turquoise highlight; the unselected
+			// card keeps its agent-status surface.
+			assertCardLineStyle(t, view, "Alpha task", statusCyanBg, statusNightFg, true)
 			assertCardLineStyle(t, view, "Beta task", tc.bg, tc.titleFg, true)
-			assertCardLineStyle(t, view, "alpha unique detail", tc.bg, tc.bodyFg, true)
+			assertCardLineStyle(t, view, "alpha unique detail", statusCyanBg, statusNightFg, true)
 			assertCardLineStyle(t, view, "beta unique detail", tc.bg, tc.bodyFg, false)
-			if tc.bg != statusNeutralBg && strings.Contains(view, statusCyanBg) {
-				t.Errorf("bright status card still uses the superseded Cyan background:\n%s", view)
-			}
 		})
 	}
 }
@@ -187,16 +185,13 @@ func TestAgentStatusCardBackgroundsLegacyLiveWorkingAndActive(t *testing.T) {
 
 	m.ws.AgentState.SetSessionStatus(recordID, agents.SessionRunning)
 	view := m.View().Content
-	assertCardLineStyle(t, view, "▶ Alpha card", statusWorkingBg, statusNightFg, true)
-	assertCardLineStyle(t, view, "Alpha preview", statusWorkingBg, statusNightFg, false)
+	assertCardLineStyle(t, view, "▶ Alpha card", statusCyanBg, statusNightFg, true)
+	assertCardLineStyle(t, view, "Alpha preview", statusCyanBg, statusNightFg, true)
 
 	m.ws.AgentState.SetSessionStatus(recordID, agents.SessionIdle)
 	view = m.View().Content
-	assertCardLineStyle(t, view, "▶ Alpha card", statusInputBg, statusNightFg, true)
-	assertCardLineStyle(t, view, "Alpha preview", statusInputBg, statusNightFg, false)
-	if strings.Contains(view, statusCyanBg) {
-		t.Errorf("selected active legacy card still uses Cyan background:\n%s", view)
-	}
+	assertCardLineStyle(t, view, "▶ Alpha card", statusCyanBg, statusNightFg, true)
+	assertCardLineStyle(t, view, "Alpha preview", statusCyanBg, statusNightFg, true)
 }
 
 func statusVaultBoardModel(t *testing.T, boardText string) (*Model, map[string]string) {
@@ -401,13 +396,10 @@ func TestAgentStatusCardBackgroundsHostSessionStatesOnLinkedBoardCards(t *testin
 			if strings.Contains(ansi.Strip(view), "▶ [[Beta]]") {
 				t.Fatalf("unselected linked card has selection marker:\n%s", ansi.Strip(view))
 			}
-			assertCardLineStyle(t, view, "[[Alpha]]", tc.bg, tc.titleFg, true)
+			assertCardLineStyle(t, view, "[[Alpha]]", statusCyanBg, statusNightFg, true)
 			assertCardLineStyle(t, view, "[[Beta]]", tc.bg, tc.titleFg, true)
-			assertCardLineStyle(t, view, "alpha unique detail", tc.bg, tc.bodyFg, true)
+			assertCardLineStyle(t, view, "alpha unique detail", statusCyanBg, statusNightFg, true)
 			assertCardLineStyle(t, view, "beta unique detail", tc.bg, tc.bodyFg, false)
-			if tc.bg != statusNeutralBg && strings.Contains(view, statusCyanBg) {
-				t.Errorf("bright linked card still uses superseded Cyan:\n%s", view)
-			}
 		})
 	}
 }
@@ -437,9 +429,10 @@ func TestAgentStatusCardBackgroundsHostSessionOverridesLegacyOnWorkspaceCards(t 
 	if strings.Contains(ansi.Strip(view), "▶ Beta card") {
 		t.Fatalf("unselected workspace card has selection marker:\n%s", ansi.Strip(view))
 	}
-	// Alpha's host waiting view wins over its legacy finished record.
-	assertCardLineStyle(t, view, "Alpha card", statusInputBg, statusNightFg, true)
-	assertCardLineStyle(t, view, "Alpha preview", statusInputBg, statusNightFg, false)
+	// Selected Alpha always uses Cyan; its host waiting tone is hidden only
+	// while selected, while unselected Beta keeps its finished Mango surface.
+	assertCardLineStyle(t, view, "Alpha card", statusCyanBg, statusNightFg, true)
+	assertCardLineStyle(t, view, "Alpha preview", statusCyanBg, statusNightFg, true)
 	// Beta's host neutral non-live view has no cue, matching the indicator
 	// fallback to the legacy finished record.
 	assertCardLineStyle(t, view, "Beta card", statusCompleteBg, statusNightFg, true)
@@ -581,15 +574,16 @@ func TestAgentStatusCardBackgroundsInboxSessionCards(t *testing.T) {
 				} else if strings.Contains(plainTitle, "▶") {
 					t.Errorf("unselected tile has selection marker: %q", plainTitle)
 				}
-				assertCardLineStyle(t, titleLine, "Session card", tc.bg, tc.titleFg, true)
+				wantBg, wantTitleFg, wantBodyFg, wantBodyBold := tc.bg, tc.titleFg, tc.bodyFg, false
+				if selected {
+					wantBg, wantTitleFg, wantBodyFg, wantBodyBold = statusCyanBg, statusNightFg, statusNightFg, true
+				}
+				assertCardLineStyle(t, titleLine, "Session card", wantBg, wantTitleFg, true)
 				statusLine := tile[1]
 				if !strings.Contains(ansi.Strip(statusLine), tc.wantLabel) {
 					t.Errorf("status line = %q, want label %q", ansi.Strip(statusLine), tc.wantLabel)
 				}
-				assertCardLineStyle(t, statusLine, tc.wantLabel, tc.bg, tc.bodyFg, false)
-				if tc.bg != statusNeutralBg && strings.Contains(strings.Join(tile, "\n"), statusCyanBg) {
-					t.Errorf("bright Inbox session tile still uses superseded Cyan")
-				}
+				assertCardLineStyle(t, statusLine, tc.wantLabel, wantBg, wantBodyFg, wantBodyBold)
 				// The blank canvas row stays on the Inbox canvas instead of
 				// inheriting the card's status surface.
 				if got := flightBackgroundOf(t, flightSegments(tile[len(tile)-1])[0].style); got != "48;2;16;20;38" {
@@ -619,12 +613,81 @@ func TestAgentStatusCardBackgroundsInboxDashboardSelectedAndUnselected(t *testin
 	if strings.Contains(ansi.Strip(view), "▶ Blocked card") {
 		t.Fatalf("unselected Inbox session card has selection marker:\n%s", ansi.Strip(view))
 	}
-	assertCardLineStyle(t, view, "Running card", statusWorkingBg, statusNightFg, true)
+	assertCardLineStyle(t, view, "Running card", statusCyanBg, statusNightFg, true)
 	assertCardLineStyle(t, view, "Blocked card", statusInputBg, statusNightFg, true)
 	assertCardLineStyle(t, view, "Failed card", statusErrorBg, statusNightFg, true)
 	assertCardLineStyle(t, view, "Finished card", statusCompleteBg, statusNightFg, true)
-	if strings.Contains(view, statusCyanBg) {
-		t.Errorf("Inbox session cards still use the superseded Cyan selection background:\n%s", view)
+}
+
+func TestAgentStatusCardBackgroundsMoveSelectionRestoresPreviousStatus(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".obsidian"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	board := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Todo\n- [ ] [[Alpha]]\n  alpha unique detail\n- [ ] [[Beta]]\n  beta unique detail\n")
+	alpha := writeNote(t, dir, "Alpha.md", "# Alpha note\n")
+	beta := writeNote(t, dir, "Beta.md", "# Beta note\n")
+	ws := workspace.New()
+	ws.AddVault("vault-1", dir)
+	workspacePath := filepath.Join(dir, "workspace.json")
+	if err := ws.Save(workspacePath); err != nil {
+		t.Fatal(err)
+	}
+	m := newLegacyTestModelAt(t, workspacePath, Options{Paths: []string{board}})
+	m.color = true
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	alphaKey := sessions.NoteKey(canonicalPathForTest(t, alpha))
+	betaKey := sessions.NoteKey(canonicalPathForTest(t, beta))
+	m.finishSessionPoll(sessionPollMsg{snapshot: sessions.Snapshot{Sessions: []sessions.SessionView{
+		{Key: alphaKey, Title: "Alpha", NotePath: alpha, Provider: "codex", Activity: sessions.ActivityWorking, AgentLive: true, UpdatedAt: now},
+		{Key: betaKey, Title: "Beta", NotePath: beta, Provider: "codex", Activity: sessions.ActivityWaiting, AgentLive: true, UpdatedAt: now},
+	}}})
+
+	before := m.View().Content
+	assertCardLineStyle(t, before, "▶ [[Alpha]]", statusCyanBg, statusNightFg, true)
+	assertCardLineStyle(t, before, "[[Beta]]", statusInputBg, statusNightFg, true)
+
+	press(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	after := m.View().Content
+	assertCardLineStyle(t, after, "[[Alpha]]", statusWorkingBg, statusNightFg, true)
+	assertCardLineStyle(t, after, "▶ [[Beta]]", statusCyanBg, statusNightFg, true)
+}
+
+func TestInboxCaptureSelectedCardUsesTurquoiseBoldEveryRow(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	note := writeNote(t, dir, "Fresh capture.md", "# Fresh capture\n")
+	m := newLegacyTestModel(t, Options{Now: func() time.Time { return now }})
+	m.color = true
+	m.width, m.height = 100, 30
+	m.ws.CommitCapture(capture.Request{
+		Title:  "Fresh capture",
+		Origin: "Terminal",
+		Body:   "Preview line for the selected capture.",
+	}, "Fresh capture", note, nil, nil, now)
+	m.openInbox()
+	view := m.View().Content
+	assertCardLineStyle(t, view, "▶ Fresh capture", statusCyanBg, statusNightFg, true)
+	assertCardLineStyle(t, view, "Preview line for the selected capture.", statusCyanBg, statusNightFg, true)
+}
+
+func TestAgentPickerSelectedRowUsesTurquoiseHighlight(t *testing.T) {
+	m := &Model{width: 100, height: 30, color: true, mode: ModeAgentPicker}
+	m.agentPicker = &agentPickerState{
+		kind:   agentPickerProviders,
+		rows:   []agentPickerRow{{ID: "claude", Title: "Claude", Detail: "unavailable", Enabled: false}, {ID: "codex", Title: "Codex", Detail: "available", Enabled: true}},
+		cursor: 1,
+	}
+	view := m.View().Content
+	selectedLine := flightLineContaining(t, view, "▶ 2  Codex")
+	selectedStyle := flightStyleContaining(t, selectedLine, "▶ 2  Codex")
+	if !strings.Contains(selectedStyle, flightCyanBg) || !strings.Contains(selectedStyle, flightNightFg) {
+		t.Errorf("selected agent picker row is not Night on Cyan: style=%q", selectedStyle)
+	}
+	unselectedLine := flightLineContaining(t, view, "1  Claude")
+	if strings.Contains(flightStyleContaining(t, unselectedLine, "1  Claude"), flightCyanBg) {
+		t.Errorf("unselected agent picker row uses the selection surface: %q", unselectedLine)
 	}
 }
 

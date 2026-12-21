@@ -367,12 +367,11 @@ func (m *Model) inboxCardSurface(lines []string, selected bool, width int) []str
 	for index, line := range lines {
 		style := aviaryCardSecondary
 		if selected {
-			style = aviaryCardSelected
-		} else if index == 0 {
-			style = aviaryCard
-		}
-		if index == 0 {
-			style = style.Bold(true)
+			style = aviaryCardSelected.Bold(true)
+		} else {
+			if index == 0 {
+				style = aviaryCard.Bold(true)
+			}
 		}
 		out = append(out, m.band(style, " "+line, width))
 	}
@@ -405,19 +404,16 @@ func (m *Model) inboxSessionCardTile(view *sessions.SessionView, selected bool, 
 	return m.inboxSessionCardSurface(lines, selected, width, sessionViewStatusTone(view))
 }
 
-// inboxSessionCardSurface keeps the session card's status surface across all
-// four content rows, including when selected, and leaves the trailing blank
-// row on the Inbox canvas. Selection makes every row bold without hiding tone.
+// inboxSessionCardSurface uses the turquoise highlight for a selected session
+// card and its status surface otherwise, leaving the trailing blank row on the
+// Inbox canvas.
 func (m *Model) inboxSessionCardSurface(lines []string, selected bool, width int, tone agentStatusTone) []string {
-	titleStyle, bodyStyle := agentStatusCardStyles(tone)
+	titleStyle, bodyStyle := agentCardSurfaceStyles(tone, selected)
 	out := make([]string, 0, len(lines)+1)
 	for index, line := range lines {
 		style := bodyStyle
 		if index == 0 {
 			style = titleStyle
-		}
-		if selected {
-			style = style.Bold(true)
 		}
 		out = append(out, m.band(style, " "+line, width))
 	}

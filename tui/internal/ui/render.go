@@ -487,17 +487,14 @@ func (m *Model) laneHeader(text string, accent lipgloss.Style, width int) string
 	return m.band(accent, " "+text, width)
 }
 
-// cardSurface layers each card on its status surface. Selection keeps the
-// status background and makes every row bold alongside the caller's ▶ marker.
+// cardSurface layers each card on its status surface. A selected card always
+// uses the turquoise highlight; unselected cards keep their status tone.
 func (m *Model) cardSurface(lines []string, selected bool, width int, tone agentStatusTone) []string {
-	titleStyle, bodyStyle := agentStatusCardStyles(tone)
+	titleStyle, bodyStyle := agentCardSurfaceStyles(tone, selected)
 	for index, line := range lines {
 		style := bodyStyle
 		if index == 0 {
 			style = titleStyle
-		}
-		if selected {
-			style = style.Bold(true)
 		}
 		lines[index] = m.band(style, " "+line, width)
 	}

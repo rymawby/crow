@@ -457,11 +457,8 @@ func TestMidnightAviaryBoardStylesTheSelectedCardAtNarrowAndWideWidths(t *testin
 	for _, width := range []int{32, 120} {
 		m.Update(tea.WindowSizeMsg{Width: width, Height: 18})
 		view := m.View().Content
-		if !strings.Contains(view, "▶ Focus me") || !strings.Contains(view, "38;2;247;244;255;48;2;32;42;70") {
-			t.Errorf("width %d: expected a visible selected neutral card with Paper on Elevated", width)
-		}
-		if strings.Contains(view, "48;2;99;230;226") {
-			t.Errorf("width %d: selected neutral card still uses the superseded Cyan surface", width)
+		if !strings.Contains(view, "▶ Focus me") || !strings.Contains(view, "38;2;16;20;38;48;2;99;230;226") {
+			t.Errorf("width %d: expected a visible selected card with Night on Cyan", width)
 		}
 	}
 }
