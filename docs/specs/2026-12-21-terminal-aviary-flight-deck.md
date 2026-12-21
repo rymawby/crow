@@ -1,6 +1,6 @@
 # Feature: Terminal Aviary Flight Deck UX polish
 
-Status: in progress
+Status: implemented and verified in macOS ARM64 terminal fixtures
 
 Date: 2026-12-21
 
@@ -67,4 +67,9 @@ The implementation may keep one line per result to preserve paging, but must pri
 
 - Baseline on latest `main` before this amendment: `go test ./... -count=1` passed on 2026-12-21.
 - Integration red evidence: `go test ./cmd/crow -run '^TestFlightDeckBoardAndJumpToBoardInRealPTY$' -count=1 -v` failed because the active lane and selected card both used RGB `99,230,226`; the same tour subsequently checks result icons, compact paths, narrow resizing, filtering, activation and unchanged source bytes.
-- Slice red/green and final integrated verification evidence will be recorded before completion.
+- Slice red/green evidence: the Kanban tests failed on shared lane/card surfaces and missing Mist metadata; palette tests failed on missing icons/badges, full absolute paths and a non-full-width input; Inbox/detail tests failed on missing section/status hierarchy; secondary tests failed on missing availability, loop, history and collision treatments. Each DeepSeek slice reported focused green tests and package/module verification before integration.
+- The first integrated real-PTY run still found the active lane and selected card sharing Cyan. The lane helper was corrected so active lanes retain their own accent and `●` while only selected cards use the Cyan fill; rendering and real-PTY assertions passed afterward. A shared-token redeclaration and a render-file merge conflict were resolved before final verification.
+- Final `go test ./... -count=1` passed across the module, including existing real-PTY board/Inbox transfers, dashboard, Linkage/rules, leader, agent-board and Neovim/session flows. `go test -race ./internal/ui -run 'TestFlightDeck|TestMidnight' -count=1`, `go vet ./...`, `go build ./...`, `gofmt -l .` and `git diff --check` all passed.
+- The new real-PTY tour passed at 120×30, 80×30 and 32×14 with truecolor enabled. It checked distinct lane/card cells, `▤` board rows, `[Board]` badges, compact long paths, filtering and opening a fixture board. Source bytes remained unchanged. Rendering tests cover NO_COLOR, exact widths, wide titles, recent/unavailable reasons, full-width inputs, detail/Inbox hierarchy and all secondary surfaces; existing PTYs retain functional coverage for those workflows.
+- Night text on every bright accent is at least 8.01:1; Sky and Mint measure 9.09:1 and 12.71:1 respectively. Color always has a textual icon, label or selection marker alongside it.
+- Remaining limits: verification used macOS ARM64 PTYs and fixture providers, not non-Apple terminal emulators or live providers. No animation or new dependency was added, and guarded writes, provider behavior and child PTY output were not changed.
