@@ -347,7 +347,7 @@ func TestFlightDeckWorkspaceLanesUseAccentBandsAndMutedCardBodies(t *testing.T) 
 	headerLine := flightLineContaining(t, view, "Triage (1)")
 	headings := []string{"Triage (1)", "Backlog (1)", "Work (1)", "Done (1)", "Archive (1)"}
 	wantBackgrounds := map[string]string{
-		"Triage (1)":  flightCyanBg,
+		"Triage (1)":  flightSkyBg,
 		"Backlog (1)": flightVioletBg,
 		"Work (1)":    flightMangoBg,
 		"Done (1)":    flightMintBg,
