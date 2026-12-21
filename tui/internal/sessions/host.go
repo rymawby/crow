@@ -41,9 +41,11 @@ type Options struct {
 
 type persistedSession struct {
 	Key            string         `json:"key"`
+	Kind           SessionKind    `json:"kind,omitempty"`
 	CardKey        string         `json:"cardKey,omitempty"`
 	Title          string         `json:"title,omitempty"`
 	NotePath       string         `json:"notePath"`
+	Intake         *Intake        `json:"intake,omitempty"`
 	BoardPath      string         `json:"boardPath,omitempty"`
 	ColumnKey      string         `json:"columnKey,omitempty"`
 	BoardColumn    int            `json:"boardColumn,omitempty"`
@@ -76,9 +78,11 @@ type session struct {
 	mu sync.Mutex
 
 	Key            string
+	Kind           SessionKind
 	CardKey        string
 	Title          string
 	NotePath       string
+	Intake         *Intake
 	BoardPath      string
 	ColumnKey      string
 	BoardColumn    int
@@ -225,8 +229,8 @@ func (s *Server) loadState() {
 			continue
 		}
 		sess := &session{
-			Key: stored.Key, CardKey: stored.CardKey, Title: stored.Title,
-			NotePath: stored.NotePath, BoardPath: stored.BoardPath, ColumnKey: stored.ColumnKey,
+			Key: stored.Key, Kind: stored.Kind, CardKey: stored.CardKey, Title: stored.Title,
+			NotePath: stored.NotePath, Intake: cloneIntake(stored.Intake), BoardPath: stored.BoardPath, ColumnKey: stored.ColumnKey,
 			BoardColumn: stored.BoardColumn, WorkingFolder: stored.WorkingFolder,
 			Project: stored.Project, Provider: agents.ProviderID(stored.Provider),
 			ConversationID: stored.ConversationID, History: append([]Conversation(nil), stored.History...),
@@ -238,6 +242,23 @@ func (s *Server) loadState() {
 		}
 		if sess.Key == "" {
 			sess.Key = key
+		}
+		if sess.Kind == SessionKindProvisional {
+			if sess.Intake == nil {
+				sess.Intake = &Intake{ProvisionalKey: sess.Key}
+			}
+			if sess.Intake.ProvisionalKey == "" {
+				sess.Intake.ProvisionalKey = sess.Key
+			}
+			if sess.Intake.InitialPrompt != "" && sess.Intake.PromptState == "" {
+				sess.Intake.PromptState = PromptPending
+			}
+			if sess.Intake.PromptState == PromptDelivering {
+				// Delivery was in progress when the previous host stopped. A write
+				// may have reached the provider, so never automatically replay it.
+				sess.Intake.PromptState = PromptUncertain
+				sess.Intake.PromptError = "the previous session host stopped while the initial prompt was being delivered; confirm delivery or explicitly retry"
+			}
 		}
 		if sess.State == "running" {
 			// The previous host did not survive; never claim live processes or
@@ -253,11 +274,16 @@ func (s *Server) loadState() {
 }
 
 func (s *Server) persistLocked() {
-	state := persistedState{Version: 1, Sessions: map[string]*persistedSession{}}
+	_ = s.persistLockedChecked()
+}
+
+func (s *Server) persistLockedChecked() error {
+	state := persistedState{Version: 2, Sessions: map[string]*persistedSession{}}
 	for key, sess := range s.sessions {
 		sess.mu.Lock()
 		entry := &persistedSession{
-			Key: sess.Key, CardKey: sess.CardKey, Title: sess.Title, NotePath: sess.NotePath,
+			Key: sess.Key, Kind: sess.Kind, CardKey: sess.CardKey, Title: sess.Title, NotePath: sess.NotePath,
+			Intake:    cloneIntake(sess.Intake),
 			BoardPath: sess.BoardPath, ColumnKey: sess.ColumnKey, BoardColumn: sess.BoardColumn,
 			WorkingFolder: sess.WorkingFolder, Project: sess.Project, Provider: string(sess.Provider),
 			ConversationID: sess.ConversationID, History: append([]Conversation(nil), sess.History...),
@@ -270,23 +296,44 @@ func (s *Server) persistLocked() {
 		sess.mu.Unlock()
 		state.Sessions[key] = entry
 	}
-	_ = os.MkdirAll(s.root, 0o700)
+	if err := os.MkdirAll(s.root, 0o700); err != nil {
+		return fmt.Errorf("create session state directory: %w", err)
+	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
-		return
+		return fmt.Errorf("encode session state: %w", err)
 	}
 	temp, err := os.CreateTemp(s.root, ".state-*.tmp")
 	if err != nil {
-		return
+		return fmt.Errorf("create temporary session state: %w", err)
 	}
 	name := temp.Name()
-	defer os.Remove(name)
-	_ = temp.Chmod(0o600)
-	if _, err := temp.Write(data); err == nil {
-		_ = temp.Sync()
+	removeTemp := true
+	defer func() {
+		if removeTemp {
+			_ = os.Remove(name)
+		}
+	}()
+	if err := temp.Chmod(0o600); err != nil {
 		_ = temp.Close()
-		_ = os.Rename(name, s.statePath())
+		return fmt.Errorf("protect temporary session state: %w", err)
 	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("write temporary session state: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return fmt.Errorf("sync temporary session state: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close temporary session state: %w", err)
+	}
+	if err := os.Rename(name, s.statePath()); err != nil {
+		return fmt.Errorf("replace session state: %w", err)
+	}
+	removeTemp = false
+	return nil
 }
 
 func (s *Server) Shutdown() {
@@ -373,6 +420,11 @@ func (s *Server) ensureSessionLocked(req Request) (*session, string) {
 	if key == "" {
 		return nil, "a card note identity is required"
 	}
+	if s.sessions[key] == nil {
+		if resolved, ok := s.resolveAliasKeyLocked(key); ok {
+			key = resolved
+		}
+	}
 	if sess, ok := s.sessions[key]; ok && sess != nil {
 		sess.mu.Lock()
 		if req.CardKey != "" {
@@ -411,10 +463,23 @@ func (s *Server) ensureSessionLocked(req Request) (*session, string) {
 
 func (s *Server) handleLocked(req Request) Response {
 	switch req.Op {
+	case "open-provisional-agent":
+		return s.openProvisionalAgentLocked(req)
+	case "associate-note":
+		return s.associateNoteLocked(req)
+	case "lookup-session":
+		return s.lookupSessionLocked(req)
+	case "reconcile-intake":
+		return s.reconcileIntakeLocked(req)
 	case "open-editor", "open-agent", "set-mode", "focus", "input", "mouse", "paste", "resize", "reset-editor",
 		"reset-agent", "restart-agent-provider", "reset-both", "fresh-start", "resume-history", "resolve-conflict":
 	default:
 		return Response{Error: "unknown session request " + req.Op}
+	}
+	if req.Op == "open-editor" || req.Op == "open-agent" {
+		if resp, blocked := s.rejectProvisionalNoteOpenLocked(req); blocked {
+			return resp
+		}
 	}
 	sess, errText := s.ensureSessionLocked(req)
 	if errText != "" {
@@ -530,8 +595,26 @@ func (s *Server) freshStart(sess *session, req Request) Response {
 	sess.mu.Lock()
 	mode := sess.Mode
 	focus := sess.Focus
-	hasAgent := sess.Provider != ""
+	provisionalOnly := sess.Kind == SessionKindProvisional && strings.TrimSpace(sess.NotePath) == ""
+	hasAgent := sess.Provider != "" || sess.agent != nil || sess.ConversationID != ""
 	sess.mu.Unlock()
+	if provisionalOnly {
+		sess.mu.Lock()
+		sess.Interrupted = false
+		sess.State = "running"
+		sess.Mode = ModeAgent
+		sess.Focus = PaneAgent
+		sess.UpdatedAt = s.now()
+		sess.mu.Unlock()
+		if hasAgent {
+			if err := s.resetAgent(sess); err != nil {
+				return Response{Error: err.Error()}
+			}
+		} else if err := s.startAgent(sess, false); err != nil {
+			return Response{Error: err.Error()}
+		}
+		return Response{Message: "Started a fresh session."}
+	}
 	if err := s.startEditor(sess, true); err != nil {
 		return Response{Error: err.Error()}
 	}
@@ -832,12 +915,13 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 		provider = agents.ProviderPi
 	}
 	notePath := sess.NotePath
+	kind := sess.Kind
 	boardPath := sess.BoardPath
 	cardKey := sess.CardKey
 	columnKey := sess.ColumnKey
 	boardColumn := sess.BoardColumn
 	working := sess.WorkingFolder
-	if working == "" {
+	if working == "" && notePath != "" {
 		working = filepath.Dir(notePath)
 	}
 	conversationID := sess.ConversationID
@@ -906,13 +990,21 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 	if boardColumn > 0 {
 		launch.Env = append(launch.Env, fmt.Sprintf("CROW_BOARD_COLUMN=%d", boardColumn))
 	}
+	provisionalUnassociated := kind == SessionKindProvisional && strings.TrimSpace(notePath) == ""
+	if provisionalUnassociated {
+		launch.Env = append(launch.Env, "CROW_SESSION_PROVISIONAL=1")
+	}
 	if executable, executableErr := os.Executable(); executableErr == nil {
 		launch.Env = append(launch.Env, "CROW_CLI_PATH="+executable)
 	}
-	contextPrompt := agentboard.LaunchPrompt(agentboard.LaunchContext{
+	context := agentboard.LaunchContext{
 		NotePath: notePath, BoardPath: boardPath, CardKey: cardKey, ColumnKey: columnKey,
 		BoardColumn: boardColumn, SessionKey: sess.Key, WorkspacePath: s.opts.WorkspacePath,
-	})
+	}
+	contextPrompt := agentboard.LaunchPrompt(context)
+	if provisionalUnassociated {
+		contextPrompt = agentboard.ProvisionalLaunchPrompt(context)
+	}
 	if provider == agents.ProviderOpenCode {
 		launch.Args = append(launch.Args, "--prompt", contextPrompt)
 	} else {
@@ -947,7 +1039,12 @@ func (s *Server) startAgent(sess *session, resume bool) error {
 	sess.agent = terminal
 	sess.statusMessage = "Agent running in " + working + ". ctrl+g switches panes."
 	sess.UpdatedAt = s.now()
+	shouldDeliver := sess.Kind == SessionKindProvisional && sess.Intake != nil && sess.Intake.PromptState == PromptPending
+	deliveryKey := sess.Key
 	sess.mu.Unlock()
+	if shouldDeliver {
+		s.scheduleIntakeDelivery(deliveryKey, generation)
+	}
 	return nil
 }
 
@@ -1176,9 +1273,9 @@ func (s *Server) viewLocked(sess *session, now time.Time) SessionView {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	view := SessionView{
-		Key: sess.Key, CardKey: sess.CardKey, Title: sess.Title, NotePath: sess.NotePath,
+		Key: sess.Key, Kind: sess.Kind, CardKey: sess.CardKey, Title: sess.Title, NotePath: sess.NotePath,
 		BoardPath: sess.BoardPath, ColumnKey: sess.ColumnKey, BoardColumn: sess.BoardColumn,
-		WorkingFolder: sess.WorkingFolder, Project: sess.Project,
+		WorkingFolder: sess.WorkingFolder, Project: sess.Project, Intake: cloneIntake(sess.Intake),
 		Provider: string(sess.Provider), ConversationID: sess.ConversationID,
 		History: append([]Conversation(nil), sess.History...),
 		Mode:    normalizeMode(sess.Mode), Focus: normalizePane(sess.Focus),

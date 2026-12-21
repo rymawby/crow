@@ -18,6 +18,9 @@ import (
 )
 
 func (m *Model) openPrompt(kind, title, value, hint string) {
+	if kind != "agent-intake" {
+		m.intake = nil
+	}
 	m.prompt = &promptState{kind: kind, title: title, value: value, cursor: len([]rune(value)), err: ""}
 	m.promptHintFor(hint)
 	m.mode = ModePrompt
@@ -50,9 +53,13 @@ func (m *Model) handlePromptKey(msg tea.KeyPressMsg) tea.Cmd {
 		if m.prompt != nil && m.prompt.kind == "project-folder" {
 			m.pendingProjectOpen = nil
 		}
+		if m.prompt != nil && m.prompt.kind == "agent-intake" {
+			m.setMessage("Cancelled the agent request. No card, note, or provider was created.", false)
+		}
 		m.mode = ModeNormal
 		m.prompt = nil
 		m.creation = nil
+		m.intake = nil
 		m.filterDraft = nil
 		m.standaloneDraft = nil
 		return nil
@@ -131,6 +138,16 @@ func (m *Model) submitPrompt() tea.Cmd {
 		return nil
 	}
 	kind := m.prompt.kind
+	if kind == "agent-intake" {
+		cmd, err := m.submitAgentIntake(value)
+		if err != nil {
+			return fail(err)
+		}
+		m.prompt = nil
+		m.creation = nil
+		m.intake = nil
+		return cmd
+	}
 	if strings.HasPrefix(kind, "filter-") {
 		if err := m.submitFilterStep(kind, value); err != nil {
 			m.prompt.err = err.Error()
@@ -365,6 +382,7 @@ func (m *Model) submitPrompt() tea.Cmd {
 	}
 	m.prompt = nil
 	m.creation = nil
+	m.intake = nil
 	m.filterDraft = nil
 	m.standaloneDraft = nil
 	if m.mode == ModePrompt {
@@ -454,6 +472,7 @@ func (m *Model) contextActions() []actionItem {
 			actionItem{ID: "new-card", Title: "New board card", Enabled: true},
 			actionItem{ID: "new-markdown", Title: "New Markdown card", Detail: "Create a note and reference it", Enabled: m.boardLock() == nil},
 			actionItem{ID: "agent-new", Title: "New agent session", Detail: "Create a linked card/note, then open Neovim + agent", Enabled: m.sessionsEnabled && m.boardLock() == nil},
+			actionItem{ID: "agent-intake", Title: "New card with agent", Detail: "Describe work in natural language; the agent names and creates the card and note", Enabled: m.sessionsEnabled && m.boardLock() == nil},
 			actionItem{ID: "add-column", Title: "Add column…", Enabled: m.boardLock() == nil},
 			actionItem{ID: "reveal", Title: "Reveal source", Detail: "Show the owning board file", Enabled: true},
 			actionItem{ID: "remove-card", Title: "Remove card…", Detail: "Linked notes are kept", Enabled: item != nil && m.boardLock() == nil},
@@ -983,6 +1002,7 @@ func (m *Model) helpLines() []string {
 		"  space o              open boards: switch, close and go back",
 		"  space n t            create a board or backing-note card",
 		"  space n m            create an empty note and reference it from a card",
+		"  space n w            new card with agent (natural language; creates card and note in session)",
 		"  space f r            reload the current board or note from disk",
 		"  space u b            review stale board-column automation bindings",
 		"  space u r            inspect rules and edit rules/script sources",

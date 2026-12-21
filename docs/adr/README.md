@@ -1,5 +1,6 @@
 # Architecture decision records
 
+- [034 — Provisional board intake and explicit implementation completion](034-provisional-intake-and-completion.md)
 - [033 — Retire the native macOS Swift/AppKit app and macOS helper adapters](033-retire-native-macos-app.md)
 - [030 — Agent board skill, launch origin and lifecycle metadata](030-agent-board-skill-and-lifecycle.md)
 - [029 — Linked-note front matter automation action](029-linked-note-front-matter-automation.md)

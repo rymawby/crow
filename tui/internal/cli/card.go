@@ -16,7 +16,12 @@ import (
 
 func runCard(args []string, env Env) int {
 	if len(args) == 0 {
-		return fail(env, errors.New("card needs create or status"))
+		return fail(env, errors.New("card needs create, status, complete, body, intake-context or intake-create"))
+	}
+	if (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")) ||
+		(len(args) == 2 && (args[1] == "--help" || args[1] == "-h")) {
+		fmt.Fprint(env.Stdout, commandUsage)
+		return 0
 	}
 	h, err := openHost(env)
 	if err != nil {
@@ -27,8 +32,16 @@ func runCard(args []string, env Env) int {
 		return cardCreate(args[1:], env, h)
 	case "status":
 		return cardStatus(args[1:], env, h)
+	case "complete":
+		return cardComplete(args[1:], env, h)
+	case "body":
+		return cardBody(args[1:], env, h)
+	case "intake-context":
+		return cardIntakeContext(args[1:], env)
+	case "intake-create":
+		return cardIntakeCreate(args[1:], env, h)
 	default:
-		return fail(env, fmt.Errorf("unknown card command %q; choose create or status", args[0]))
+		return fail(env, fmt.Errorf("unknown card command %q; choose create, status, complete, body, intake-context or intake-create", args[0]))
 	}
 }
 
@@ -115,5 +128,63 @@ func cardStatus(args []string, env Env, h *host.Host) int {
 		return 0
 	}
 	fmt.Fprintf(env.Stdout, "%s: agent_status=%s\n", result.NotePath, result.Status)
+	return 0
+}
+
+func cardComplete(args []string, env Env, h *host.Host) int {
+	flags := flag.NewFlagSet("card complete", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	note := flags.String("note", strings.TrimSpace(env.Getenv("CROW_CARD_NOTE")), "supporting Markdown note")
+	board := flags.String("board", strings.TrimSpace(env.Getenv("CROW_BOARD_PATH")), "originating board path")
+	result := flags.String("result", "", "completion result recorded in the note")
+	verification := flags.String("verification", "", "verification or checks performed")
+	limitations := flags.String("limitations", "", "remaining limitations or follow-up work")
+	asJSON := flags.Bool("json", false, "print JSON")
+	flagArgs, positionals := splitArgs(flags, args)
+	if err := flags.Parse(flagArgs); err != nil {
+		return fail(env, err)
+	}
+	if len(positionals) != 0 {
+		return fail(env, errors.New("card complete accepts flags only"))
+	}
+	if strings.TrimSpace(*note) == "" || strings.TrimSpace(*board) == "" {
+		return fail(env, errors.New("card complete requires both --note and --board (or CROW_CARD_NOTE and CROW_BOARD_PATH)"))
+	}
+	outcome, err := agentboard.Complete(agentboard.CompleteRequest{
+		NotePath: *note, BoardPath: *board, Result: *result,
+		Verification: *verification, Limitations: *limitations,
+		Now: env.Now(), GuardNote: h.GuardAgentNote, GuardBoard: h.GuardAgentBoard,
+	})
+	printResult := func(errText string) {
+		if !*asJSON {
+			return
+		}
+		payload := map[string]any{
+			"notePath": outcome.NotePath, "boardPath": outcome.BoardPath,
+			"noteRecorded": outcome.NoteRecorded, "noteChanged": outcome.NoteChanged,
+			"boardMoved": outcome.BoardMoved, "alreadyDone": outcome.AlreadyDone,
+		}
+		if errText != "" {
+			payload["error"] = errText
+		}
+		output(env, payload)
+	}
+	if err != nil {
+		printResult(err.Error())
+		return fail(env, err)
+	}
+	if *asJSON {
+		printResult("")
+		return 0
+	}
+	message := "Recorded completion in " + outcome.NotePath
+	if !outcome.NoteChanged {
+		message = "Completion is already recorded in " + outcome.NotePath
+	}
+	if outcome.AlreadyDone {
+		fmt.Fprintf(env.Stdout, "%s; the board task was already in Done.\n", message)
+	} else {
+		fmt.Fprintf(env.Stdout, "%s and moved the board task to Done in %s.\n", message, outcome.BoardPath)
+	}
 	return 0
 }

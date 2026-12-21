@@ -372,6 +372,11 @@ func (m *Model) buildPaletteItems() []paletteItem {
 		newAgentReason = "Board is locked by " + lock.Owner
 	}
 	command("cmd:agent-new", "New agent session", "Create a linked card/note in this board · Space n a", newAgentEnabled, newAgentReason)
+	intakeDetail := "Natural-language request · Space n w"
+	if m.screen == ScreenBoard && m.board != nil {
+		intakeDetail = "Natural-language request on " + display.SanitizeLine(m.board.title) + " · Space n w"
+	}
+	command("cmd:agent-intake", "New card with agent", intakeDetail, newAgentEnabled, newAgentReason)
 	agentReason, agentEnabled := m.agentEligibility()
 	command("cmd:agent-open", "Open agent session", "Focused card or task · Space Shift+A", agentEnabled, agentReason)
 	joinEnabled := true
@@ -906,6 +911,9 @@ func (m *Model) dispatchPalette(id string) tea.Cmd {
 			m.openBindingReview()
 		case "cmd:agent-new":
 			_, cmd := m.runAgentAction("agent-new")
+			return cmd
+		case "cmd:agent-intake":
+			_, cmd := m.runAgentAction("agent-intake")
 			return cmd
 		case "cmd:agent-open":
 			_, cmd := m.runAgentAction("agent-open")

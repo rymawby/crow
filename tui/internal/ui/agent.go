@@ -2936,6 +2936,9 @@ func (m *Model) runAgentAction(id string) (bool, tea.Cmd) {
 	case "agent-new":
 		m.beginNewAgentSession()
 		return true, nil
+	case "agent-intake":
+		m.beginAgentIntake()
+		return true, nil
 	case "agent-open":
 		if m.sessionsEnabled {
 			return true, m.openHostAgentSession()

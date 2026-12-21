@@ -21,6 +21,10 @@ func (m *Model) handlePaste(content string) tea.Cmd {
 		if m.prompt == nil {
 			return nil
 		}
+		if m.prompt.kind == "agent-intake" {
+			m.insertPromptText(display.Sanitize(normalizePasteNewlines(content)))
+			return nil
+		}
 		m.insertPromptText(display.SanitizeLine(content))
 	case ModePalette:
 		if m.palette == nil {

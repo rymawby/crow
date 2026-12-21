@@ -277,9 +277,59 @@ func (m *Model) updateSessionSnapshot(snapshot sessions.Snapshot) {
 		focused = m.selectedInboxRow().identity()
 	}
 	m.sessionSnapshot = &snapshot
+	if m.sessionKey != "" {
+		exact := false
+		for _, view := range snapshot.Sessions {
+			if view.Key == m.sessionKey {
+				exact = true
+				break
+			}
+		}
+		if !exact {
+			if alias, ok := uniqueSessionAlias(&snapshot, m.sessionKey); ok {
+				m.sessionKey = alias.Key
+			}
+		}
+	}
 	if onDashboard {
 		m.restoreInboxFocus(focused)
 	}
+}
+
+// sessionAliasMatches reports whether an associated provisional session
+// explicitly records key as its former provisional identity. Title, card and
+// board context are never treated as aliases.
+func sessionAliasMatches(view sessions.SessionView, key string) bool {
+	if key == "" || view.Key == key || view.Kind != sessions.SessionKindProvisional || view.Intake == nil {
+		return false
+	}
+	if !view.Intake.Associated || strings.TrimSpace(view.Intake.ProvisionalKey) == "" {
+		return false
+	}
+	return view.Intake.ProvisionalKey == key
+}
+
+// uniqueSessionAlias resolves one associated provisional alias, refusing
+// ambiguous snapshots instead of guessing which conversation owns the old key.
+func uniqueSessionAlias(snapshot *sessions.Snapshot, key string) (sessions.SessionView, bool) {
+	if snapshot == nil || key == "" {
+		return sessions.SessionView{}, false
+	}
+	var matched *sessions.SessionView
+	for index := range snapshot.Sessions {
+		view := &snapshot.Sessions[index]
+		if !sessionAliasMatches(*view, key) {
+			continue
+		}
+		if matched != nil {
+			return sessions.SessionView{}, false
+		}
+		matched = view
+	}
+	if matched == nil {
+		return sessions.SessionView{}, false
+	}
+	return *matched, true
 }
 
 func (m *Model) currentSessionView() (sessions.SessionView, bool) {
@@ -290,6 +340,9 @@ func (m *Model) currentSessionView() (sessions.SessionView, bool) {
 		if view.Key == m.sessionKey {
 			return view, true
 		}
+	}
+	if alias, ok := uniqueSessionAlias(m.sessionSnapshot, m.sessionKey); ok {
+		return alias, true
 	}
 	return sessions.SessionView{}, false
 }
@@ -696,6 +749,9 @@ func (m *Model) handleSessionKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if m.sessionBindingMatches(m.keybindings.PaneSwitch, msg) {
+		if view.Mode == sessions.ModeAgent {
+			return nil
+		}
 		next := sessions.PaneEditor
 		if view.Focus == sessions.PaneEditor {
 			next = sessions.PaneAgent
@@ -708,6 +764,9 @@ func (m *Model) handleSessionKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if m.sessionBindingMatches(m.keybindings.ReturnSplit, msg) {
+		if view.Mode == sessions.ModeAgent {
+			return nil
+		}
 		if view.Mode != sessions.ModeSplit {
 			m.sessionRequest(sessions.Request{Op: "set-mode", Key: view.Key, Mode: sessions.ModeSplit})
 			m.syncSessionResize()
@@ -715,6 +774,9 @@ func (m *Model) handleSessionKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if m.sessionBindingMatches(m.keybindings.ResetEditor, msg) {
+		if view.Mode == sessions.ModeAgent {
+			return nil
+		}
 		m.sessionRequest(sessions.Request{Op: "reset-editor", Key: view.Key})
 		return nil
 	}
@@ -854,6 +916,14 @@ func (m *Model) sessionLayout(view sessions.SessionView) sessionPaneLayout {
 			width: width, headerRows: headerRows,
 		}
 	}
+	if view.Mode == sessions.ModeAgent {
+		rows := max(1, remaining-1)
+		return sessionPaneLayout{
+			agentCols: max(1, width), agentRows: rows,
+			agentOriginCol: 0, agentOriginRow: paneTop,
+			width: width, headerRows: headerRows,
+		}
+	}
 	if width >= 92 {
 		editorCols := max(30, width/2)
 		agentCols := max(20, width-editorCols-3)
@@ -917,8 +987,24 @@ func (m *Model) renderSession() string {
 	if m.sessionHistoryOpen {
 		return m.renderSessionHistory(view)
 	}
+	target := strings.TrimSpace(view.Title)
+	if target == "" {
+		if view.NotePath == "" || view.Kind == sessions.SessionKindProvisional {
+			target = "Intake conversation"
+		} else {
+			target = "Session"
+		}
+	}
+	target = display.SanitizeLine(target)
+	if view.NotePath != "" {
+		target += " · note " + display.SanitizeLine(filepath.Base(view.NotePath)) +
+			" · " + display.SanitizeLine(homePath(view.NotePath))
+	} else if view.BoardPath != "" {
+		target += " · board " + display.SanitizeLine(filepath.Base(view.BoardPath)) +
+			" · " + display.SanitizeLine(homePath(view.BoardPath))
+	}
 	header := []string{
-		"✦ Session · " + display.SanitizeLine(view.Title) + " · " + display.SanitizeLine(homePath(view.NotePath)),
+		"✦ Session · " + target,
 	}
 	meta := "Mode: " + view.Mode + " · Focus: " + strings.ToUpper(view.Focus)
 	if view.Provider != "" {
@@ -932,6 +1018,14 @@ func (m *Model) renderSession() string {
 	}
 	header = append(header, meta)
 	status := "Activity: " + sessionActivityLabel(view)
+	if view.Intake != nil {
+		if view.Intake.PromptState != "" {
+			status += " · Intake: " + display.SanitizeLine(string(view.Intake.PromptState))
+		}
+		if view.Intake.PromptError != "" {
+			status += " · " + display.SanitizeLine(view.Intake.PromptError)
+		}
+	}
 	if view.StatusMessage != "" {
 		status += " · " + display.SanitizeLine(view.StatusMessage)
 	}
@@ -954,6 +1048,9 @@ func (m *Model) renderSession() string {
 	} else if view.Mode == sessions.ModeEditorFull {
 		body = append(body, m.agentPaneBand(" NVIM · "+display.SanitizeLine(filepath.Base(view.NotePath)), width, true))
 		body = append(body, sessionPaneLines(view.EditorLines, layout.editorCols, layout.editorRows)...)
+	} else if view.Mode == sessions.ModeAgent {
+		body = append(body, m.agentPaneBand(" AGENT · "+display.SanitizeLine(view.Provider), layout.agentCols, true))
+		body = append(body, sessionPaneLines(view.AgentLines, layout.agentCols, layout.agentRows)...)
 	} else if layout.splitWide {
 		editorActive := view.Focus == sessions.PaneEditor
 		agentActive := view.Focus == sessions.PaneAgent
@@ -979,7 +1076,15 @@ func (m *Model) renderSession() string {
 		body = append(body, m.agentPaneBand(" AGENT · "+display.SanitizeLine(view.Provider), width, agentActive))
 		body = append(body, sessionPaneLines(view.AgentLines, layout.agentCols, layout.agentRows)...)
 	}
-	titleText := "Crow · Session · " + display.SanitizeLine(view.Title)
+	titleName := strings.TrimSpace(view.Title)
+	if titleName == "" {
+		if view.NotePath == "" || view.Kind == sessions.SessionKindProvisional {
+			titleName = "Intake conversation"
+		} else {
+			titleName = "Session"
+		}
+	}
+	titleText := "Crow · Session · " + display.SanitizeLine(titleName)
 	if view.Provider != "" {
 		titleText += " · " + strings.ToUpper(view.Provider)
 	}
@@ -1024,6 +1129,9 @@ func (m *Model) sessionFooter(view sessions.SessionView) string {
 	}
 	if view.Interrupted {
 		return "r start fresh · " + back + " · " + kb.History + " history"
+	}
+	if view.Mode == sessions.ModeAgent {
+		return strings.Join([]string{kb.ResetAgent + " reset agent", kb.History + " history", back}, " · ")
 	}
 	parts := []string{kb.PaneSwitch + " switch pane"}
 	if view.Mode != sessions.ModeSplit {
@@ -1159,6 +1267,8 @@ func (m *Model) sessionCursor(view sessions.SessionView) *tea.Cursor {
 	pane := view.Focus
 	if view.Mode == sessions.ModeEditorFull {
 		pane = sessions.PaneEditor
+	} else if view.Mode == sessions.ModeAgent {
+		pane = sessions.PaneAgent
 	}
 	cursor := view.EditorCursor
 	if pane == sessions.PaneAgent {
@@ -1319,7 +1429,9 @@ func (m *Model) hostSessionView(notePath, cardKey string) *sessions.SessionView 
 	if notePath != "" {
 		view = m.hostSessionForNote(notePath)
 	}
-	if view == nil && m.sessionSnapshot != nil && cardKey != "" {
+	// A line-based board key is only a launch snapshot. Once a card resolves
+	// to a note, never attach a different note's session by a shifted line ID.
+	if view == nil && notePath == "" && m.sessionSnapshot != nil && cardKey != "" {
 		for index := range m.sessionSnapshot.Sessions {
 			candidate := &m.sessionSnapshot.Sessions[index]
 			if candidate.CardKey == cardKey || candidate.Key == cardKey {

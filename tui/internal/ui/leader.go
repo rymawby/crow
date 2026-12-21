@@ -97,6 +97,7 @@ func (m *Model) openLeader() {
 		available["new-card"] = false
 		available["new-markdown"] = false
 		available["agent-new"] = false
+		available["agent-intake"] = false
 	}
 	leaf := func(key, label, action string) leaderItem {
 		if available[action] {
@@ -121,6 +122,7 @@ func (m *Model) openLeader() {
 		{key: "n", label: "New", children: leaderItems(
 			leaf("t", "Create card", "new-card"),
 			leaf("m", "Markdown note", "new-markdown"),
+			leaf("w", "Card with agent", "agent-intake"),
 			leaf("a", "Agent session", "agent-new"),
 			leaf("f", "Change capture folder", "set-folder"),
 		)},
