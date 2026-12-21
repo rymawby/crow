@@ -46,4 +46,5 @@ This amendment deliberately supersedes the earlier Cyan-filled selected-card tre
 ## Evidence and remaining work
 
 - Baseline on latest `main`: `go test ./... -count=1` passed on 2026-12-21.
-- Red/green and integrated verification evidence will be recorded before completion.
+- Integration red evidence: `go test ./cmd/crow -run '^TestInboxDashboardReattachesBackgroundAgentAndOpensRecentBoardInPTY$' -count=1 -v` failed on the selected waiting card using RGB `99,230,226` (Cyan) instead of needs-input RGB `255,184,107` (Orange). The same live fixture continues through working and completed assertions.
+- Slice red/green and final integrated verification evidence will be recorded before completion.
