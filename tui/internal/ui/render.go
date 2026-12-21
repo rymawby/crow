@@ -331,25 +331,23 @@ func (m *Model) dialogLine(line string) string {
 
 // laneAccent picks a deterministic bright heading band for the lane at its
 // position in the board, so adjacent columns always differ and scrolling does
-// not change a lane's identity. Active lanes keep the cyan focus band, while
-// unique Done and Archive lanes use the recognisable Mint and Mist bands.
-// Duplicate headings keep their independent position accents.
-func laneAccent(position int, title string, active, duplicate bool) lipgloss.Style {
-	if active {
-		return prismActiveLane
-	}
-	if !duplicate {
-		switch strings.ToLower(strings.TrimSpace(title)) {
-		case "done", "complete", "completed":
-			return prismLaneDone
-		case "archive", "archived":
-			return prismLaneArchive
-		}
-	}
+// not change a lane's identity. Active lanes keep their own accent with ●,
+// leaving the cyan fill unique to the selected card. Unique Done and Archive
+// lanes use Mint and Mist; duplicates keep position accents.
+func laneAccent(position int, title string, duplicate bool) lipgloss.Style {
 	if position < 0 {
 		position = 0
 	}
-	return prismLaneAccents[position%len(prismLaneAccents)]
+	style := prismLaneAccents[position%len(prismLaneAccents)]
+	if !duplicate {
+		switch strings.ToLower(strings.TrimSpace(title)) {
+		case "done", "complete", "completed":
+			style = prismLaneDone
+		case "archive", "archived":
+			style = prismLaneArchive
+		}
+	}
+	return style
 }
 
 func (m *Model) laneHeader(text string, accent lipgloss.Style, width int) string {
@@ -470,7 +468,7 @@ func (m *Model) renderWorkspaceScreen() string {
 		if len(cards) > rows {
 			header += fmt.Sprintf("  %d-%d", offset+1, min(offset+rows, len(cards)))
 		}
-		accent := laneAccent(index, workflow.Label(), active, false)
+		accent := laneAccent(index, workflow.Label(), false)
 		lines := []string{m.laneHeader(header, accent, width), ""}
 		if len(cards) == 0 {
 			empty := "✦ — empty —"
@@ -642,7 +640,7 @@ func (m *Model) renderBoardScreen() string {
 		if len(cards) > rows {
 			header += fmt.Sprintf("  %d-%d", offset+1, min(offset+rows, len(cards)))
 		}
-		accent := laneAccent(index, m.board.board.Columns[index].Title, active, duplicated)
+		accent := laneAccent(index, m.board.board.Columns[index].Title, duplicated)
 		lines := []string{m.laneHeader(header, accent, laneWidth), ""}
 		if len(cards) == 0 {
 			empty := "✦ — empty —"

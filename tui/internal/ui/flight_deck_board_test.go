@@ -127,11 +127,11 @@ func TestFlightDeckBoardLaneHeadingsUseDistinctBrightBandsWithNightInk(t *testin
 		}
 		seen[background] = headerText
 	}
-	// The first lane is focused, so its band keeps the cyan focus surface and
-	// the explicit active-lane marker.
+	// The first lane is focused, so it keeps its own Sky accent with an explicit
+	// marker instead of merging into the selected card's cyan surface.
 	activeRow := flightLineContaining(t, view, "To do (1)")
-	if got := flightBackgroundOf(t, flightStyleContaining(t, activeRow, "To do (1)")); got != flightCyanBg {
-		t.Errorf("active lane background = %q, want cyan %q", got, flightCyanBg)
+	if got := flightBackgroundOf(t, flightStyleContaining(t, activeRow, "To do (1)")); got != flightSkyBg {
+		t.Errorf("active lane background = %q, want Sky %q", got, flightSkyBg)
 	}
 	if !strings.Contains(activeRow, "● To do (1)") {
 		t.Errorf("active lane lost its explicit ● marker: %q", activeRow)
@@ -220,8 +220,8 @@ func TestFlightDeckBoardDuplicateHeadingsKeepIndependentAccents(t *testing.T) {
 	if got := flightBackgroundOf(t, flightStyleContaining(t, movedRow, "Todo (1)")); got != flightSkyBg {
 		t.Errorf("inactive first lane background = %q, want Sky %q", got, flightSkyBg)
 	}
-	if got := flightBackgroundOf(t, flightStyleContaining(t, movedRow, "Done · 1 (1)")); got != flightCyanBg {
-		t.Errorf("focused duplicate lane background = %q, want cyan %q", got, flightCyanBg)
+	if got := flightBackgroundOf(t, flightStyleContaining(t, movedRow, "Done · 1 (1)")); got != flightVioletBg {
+		t.Errorf("focused duplicate lane background = %q, want violet %q", got, flightVioletBg)
 	}
 	if got := flightBackgroundOf(t, flightStyleContaining(t, movedRow, "Done · 2 (1)")); got != flightMangoBg {
 		t.Errorf("second duplicate lane background = %q, want mango %q", got, flightMangoBg)
@@ -239,8 +239,8 @@ func TestFlightDeckBoardUniqueDoneAndArchiveUseMintAndMist(t *testing.T) {
 	todoStyle := flightStyleContaining(t, headerLine, "Todo (1)")
 	doneStyle := flightStyleContaining(t, headerLine, "Done (1)")
 	archiveStyle := flightStyleContaining(t, headerLine, "Archive (1)")
-	if got := flightBackgroundOf(t, todoStyle); got != flightCyanBg {
-		t.Errorf("active Todo background = %q, want cyan %q", got, flightCyanBg)
+	if got := flightBackgroundOf(t, todoStyle); got != flightSkyBg {
+		t.Errorf("active Todo background = %q, want Sky %q", got, flightSkyBg)
 	}
 	if got := flightBackgroundOf(t, doneStyle); got != flightMintBg {
 		t.Errorf("Done background = %q, want Mint %q", got, flightMintBg)

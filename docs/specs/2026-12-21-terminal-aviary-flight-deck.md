@@ -66,4 +66,5 @@ The implementation may keep one line per result to preserve paging, but must pri
 ## Evidence and remaining work
 
 - Baseline on latest `main` before this amendment: `go test ./... -count=1` passed on 2026-12-21.
-- Red/green and integrated verification evidence will be recorded before completion.
+- Integration red evidence: `go test ./cmd/crow -run '^TestFlightDeckBoardAndJumpToBoardInRealPTY$' -count=1 -v` failed because the active lane and selected card both used RGB `99,230,226`; the same tour subsequently checks result icons, compact paths, narrow resizing, filtering, activation and unchanged source bytes.
+- Slice red/green and final integrated verification evidence will be recorded before completion.
