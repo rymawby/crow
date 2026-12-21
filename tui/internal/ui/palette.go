@@ -2,16 +2,40 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/mattn/go-runewidth"
 
 	"crow/tui/internal/display"
 	"crow/tui/internal/markdown"
 	"crow/tui/internal/safeio"
+)
+
+// Flight Deck result accents extend the Midnight Aviary palette for palette
+// kind variety without changing the shared palette constants.
+const (
+	flightSky  = "#8EB8FF"
+	flightMint = "#A9E5BB"
+)
+
+var (
+	flightRowTitle    = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Bold(true)
+	flightRowDetail   = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMist))
+	flightRowPath     = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMist))
+	flightRowRecent   = lipgloss.NewStyle().Foreground(lipgloss.Color(flightMint)).Bold(true)
+	flightRowBoard    = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCyan)).Bold(true)
+	flightRowCommand  = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightViolet)).Bold(true)
+	flightRowView     = lipgloss.NewStyle().Foreground(lipgloss.Color(flightSky)).Bold(true)
+	flightRowNote     = lipgloss.NewStyle().Foreground(lipgloss.Color(flightMint)).Bold(true)
+	flightRowRecovery = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCoral)).Bold(true)
+	flightRowReason   = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMango)).Bold(true)
 )
 
 const (
@@ -942,4 +966,273 @@ func (m *Model) paletteItemTitle(item paletteItem) string {
 		title += " · " + display.SanitizeLine(item.Detail)
 	}
 	return title
+}
+
+// paletteKindIcon gives each result kind a textual Flight Deck cue. These are
+// plain glyphs so NO_COLOR keeps the same identification without color.
+func paletteKindIcon(item paletteItem) rune {
+	if item.Kind == "Draft" {
+		return '!'
+	}
+	switch item.Kind {
+	case "Board":
+		return '▤'
+	case "Command":
+		return '›'
+	case "View", "Column":
+		return '◆'
+	case "Note", "Filter":
+		return '▣'
+	}
+	return '›'
+}
+
+func isPaletteIcon(r rune) bool {
+	switch r {
+	case '▤', '›', '◆', '▣', '!':
+		return true
+	}
+	return false
+}
+
+func flightRowKindStyle(icon rune) lipgloss.Style {
+	switch icon {
+	case '▤':
+		return flightRowBoard
+	case '◆':
+		return flightRowView
+	case '▣':
+		return flightRowNote
+	case '!':
+		return flightRowRecovery
+	}
+	return flightRowCommand
+}
+
+func paletteDetailIsPath(detail string) bool {
+	if detail == "" || strings.Contains(detail, " · ") {
+		return false
+	}
+	if strings.HasPrefix(detail, "/") || strings.HasPrefix(detail, "~/") || strings.HasPrefix(detail, "~\\") || strings.HasPrefix(detail, "…/") {
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(detail), ".md") && (strings.Contains(detail, "/") || strings.Contains(detail, "\\"))
+}
+
+// paletteItemMeta separates the scannable label from path detail. Disabled
+// reasons and the Recent marker come before the path so fitting a narrow line
+// never drops the explanation to make room for an absolute path.
+func paletteItemMeta(item paletteItem) (label, path string) {
+	detail := display.SanitizeLine(strings.TrimSpace(item.Detail))
+	if strings.HasPrefix(detail, "Recent · ") {
+		detail = strings.TrimSpace(strings.TrimPrefix(detail, "Recent · "))
+	}
+	detailIsPath := item.Kind == "Board" || item.Kind == "Note" || paletteDetailIsPath(detail)
+	if !item.Enabled {
+		reason := display.SanitizeLine(item.Reason)
+		if reason == "" {
+			if detailIsPath {
+				return "", detail
+			}
+			return detail, ""
+		}
+		label = "! " + reason
+		if detailIsPath {
+			return label, detail
+		}
+		return label, ""
+	}
+	if item.Recent && item.Kind == "Board" {
+		return "Recent ·", detail
+	}
+	if detailIsPath {
+		return "", detail
+	}
+	return detail, ""
+}
+
+// paletteDisplayPath replaces the user's home directory with ~ and
+// middle-shortens long paths so the filename stays visible. It operates on
+// sanitized text and measures runewidth cells for wide characters.
+func paletteDisplayPath(path string, maxWidth int) string {
+	clean := display.SanitizeLine(strings.TrimSpace(path))
+	if clean == "" {
+		return ""
+	}
+	if maxWidth <= 0 {
+		maxWidth = 40
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		home = filepath.Clean(home)
+		if cleanPath := filepath.Clean(clean); cleanPath == home {
+			clean = "~"
+		} else if strings.HasPrefix(cleanPath, home+string(filepath.Separator)) {
+			clean = "~" + cleanPath[len(home):]
+		}
+	}
+	if runewidth.StringWidth(clean) <= maxWidth && strings.Count(clean, string(filepath.Separator)) <= 2 {
+		return clean
+	}
+	sep := string(filepath.Separator)
+	parts := strings.Split(clean, sep)
+	root := ""
+	rest := parts
+	if len(parts) > 0 {
+		switch parts[0] {
+		case "":
+			root = sep
+			rest = parts[1:]
+		case "~":
+			root = "~" + sep
+			rest = parts[1:]
+		}
+	}
+	names := make([]string, 0, len(rest))
+	for _, name := range rest {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return truncatePlain(root, maxWidth)
+	}
+	candidate := root + "…" + sep + names[len(names)-1]
+	if len(names) >= 2 {
+		two := root + "…" + sep + names[len(names)-2] + sep + names[len(names)-1]
+		if runewidth.StringWidth(two) <= maxWidth {
+			candidate = two
+		}
+	}
+	if runewidth.StringWidth(candidate) > maxWidth {
+		return truncatePlain(candidate, maxWidth)
+	}
+	return candidate
+}
+
+// paletteRow renders one result as a single plain, width-aware line. The
+// frame sanitizes and fits it before dialogLine adds Aviary segment colors, so
+// NO_COLOR output, paging and wide-character handling stay identical.
+func (m *Model) paletteRow(item paletteItem, selected bool, width int) string {
+	if width <= 0 {
+		width = 100
+	}
+	marker := "  "
+	if selected {
+		marker = "▶ "
+	}
+	icon := paletteKindIcon(item)
+	prefix := marker + string(icon) + " "
+	title := display.SanitizeLine(item.Title)
+	badge := "[" + display.SanitizeLine(item.Kind) + "]"
+	label, path := paletteItemMeta(item)
+	reserve := 0
+	switch {
+	case label != "":
+		reserve = min(runewidth.StringWidth(label), 24)
+	case path != "":
+		reserve = 10
+	}
+	titleRoom := width - runewidth.StringWidth(prefix) - runewidth.StringWidth(badge) - 5 - reserve
+	if titleRoom < 8 {
+		titleRoom = 8
+	}
+	title = truncatePlain(title, titleRoom)
+	var line strings.Builder
+	line.WriteString(prefix)
+	line.WriteString(title)
+	line.WriteString(" · ")
+	line.WriteString(badge)
+	labelComplete := true
+	if label != "" {
+		separator := "  "
+		room := width - runewidth.StringWidth(line.String()) - len(separator)
+		if room <= 0 {
+			labelComplete = false
+		} else {
+			line.WriteString(separator)
+			piece := truncatePlain(label, room)
+			line.WriteString(piece)
+			labelComplete = piece == label
+		}
+	}
+	if path != "" && labelComplete {
+		connector := "  "
+		if strings.HasPrefix(label, "Recent") {
+			connector = " "
+		}
+		room := width - runewidth.StringWidth(line.String()) - len(connector)
+		if room >= 10 {
+			line.WriteString(connector)
+			line.WriteString(paletteDisplayPath(path, room))
+		}
+	}
+	return line.String()
+}
+
+// stylePaletteRow colors the sanitized, width-fitted result row produced by
+// paletteRow. Selected rows are cyan bands handled by the frame before this
+// runs; unselected rows keep colored title, kind and path segments.
+func (m *Model) stylePaletteRow(line string) (string, bool) {
+	if !strings.HasPrefix(line, "  ") {
+		return "", false
+	}
+	rest := line[2:]
+	icon, size := utf8.DecodeRuneInString(rest)
+	if size == 0 || size >= len(rest) || rest[size] != ' ' || !isPaletteIcon(icon) {
+		return "", false
+	}
+	kindStyle := flightRowKindStyle(icon)
+	body := rest[size+1:]
+	title := body
+	badge := ""
+	meta := ""
+	if index := strings.Index(body, " · ["); index >= 0 {
+		title = body[:index]
+		badgePart := body[index+len(" · "):]
+		if closeIndex := strings.Index(badgePart, "]"); closeIndex >= 0 {
+			badge = badgePart[:closeIndex+1]
+			meta = badgePart[closeIndex+1:]
+		} else {
+			badge = badgePart
+		}
+	}
+	var out strings.Builder
+	out.WriteString("  ")
+	out.WriteString(m.paint(kindStyle, string(icon)))
+	out.WriteByte(' ')
+	out.WriteString(m.paint(flightRowTitle, title))
+	if badge != "" {
+		out.WriteString(" · ")
+		out.WriteString(m.paint(kindStyle, badge))
+	}
+	if meta != "" {
+		separator := ""
+		content := meta
+		if strings.HasPrefix(content, "  ") {
+			separator = "  "
+			content = content[2:]
+		}
+		out.WriteString(separator)
+		out.WriteString(m.stylePaletteMeta(content))
+	}
+	return out.String(), true
+}
+
+func (m *Model) stylePaletteMeta(content string) string {
+	switch {
+	case strings.HasPrefix(content, "! "):
+		if index := strings.Index(content, "  "); index >= 0 {
+			return m.paint(flightRowReason, content[:index]) +
+				content[index:index+2] +
+				m.paint(flightRowPath, content[index+2:])
+		}
+		return m.paint(flightRowReason, content)
+	case strings.HasPrefix(content, "Recent ·"):
+		const recent = "Recent ·"
+		rest := content[len(recent):]
+		return m.paint(flightRowRecent, recent) + m.paint(flightRowPath, rest)
+	case content != "":
+		return m.paint(flightRowPath, content)
+	}
+	return content
 }

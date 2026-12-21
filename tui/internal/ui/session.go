@@ -918,7 +918,7 @@ func (m *Model) renderSession() string {
 		return m.renderSessionHistory(view)
 	}
 	header := []string{
-		"Target: " + display.SanitizeLine(view.Title) + " · " + display.SanitizeLine(view.NotePath),
+		"✦ Session · " + display.SanitizeLine(view.Title) + " · " + display.SanitizeLine(homePath(view.NotePath)),
 	}
 	meta := "Mode: " + view.Mode + " · Focus: " + strings.ToUpper(view.Focus)
 	if view.Provider != "" {
@@ -1090,21 +1090,21 @@ func (m *Model) renderSessionHistory(view sessions.SessionView) string {
 
 func (m *Model) renderSessionHistoryList(view sessions.SessionView, width, rows int) []string {
 	if len(view.History) == 0 {
-		return []string{"No previous conversations for this card."}
+		return []string{truncatePlain("✦ No previous conversations for this card.", width)}
 	}
 	pos := clamp(m.sessionHistoryPos, 0, len(view.History)-1)
-	var result []string
+	result := []string{truncatePlain("✦ Previous conversations", width)}
 	for index := len(view.History) - 1; index >= 0; index-- {
 		entry := view.History[index]
 		marker := "  "
 		if index == pos {
 			marker = "▶ "
 		}
-		state := "transcript only"
+		state := "○ transcript only"
 		if entry.Restorable {
-			state = "resumable"
+			state = "✓ resumable"
 		}
-		line := fmt.Sprintf("%s%s · %s · %s · %s", marker, entry.Provider, entry.StartedAt.Format("2006-01-02 15:04"), state, entry.Note)
+		line := fmt.Sprintf("%s%s · %s · %s · %s", marker, state, entry.Provider, entry.StartedAt.Format("2006-01-02 15:04"), entry.Note)
 		result = append(result, truncatePlain(display.SanitizeLine(line), width))
 		if index == pos {
 			result = append(result, truncatePlain("   conversation: "+display.SanitizeLine(entry.ConversationID), width))

@@ -20,7 +20,7 @@ Domain packages under `tui/internal/` keep behavior testable without the UI:
 
 ## Terminal behavior and coordination
 
-Midnight Aviary styling is centralized in `tui/internal/ui/render.go`. Inbox accents, leader popups and pane treatments live beside their owning views. Lip Gloss renders the styles with explicit monochrome markers for selection and status.
+Aviary Flight Deck styling is centralized in `tui/internal/ui/render.go`: deterministic bright lane accents contrast with quiet card bodies, while shared frame/dialog helpers provide input bands and section/status treatments. `palette.go` owns width-aware result icons, kind badges and home/middle-shortened paths without changing ranking or activation. Inbox accents, leader popups and pane treatments live beside their owning views; Linkage and other secondary surfaces reuse the same compact metadata grammar. Lip Gloss renders the styles with explicit monochrome markers for selection and status.
 
 The terminal opens in Inbox unless an explicit marked Obsidian Kanban board or valid resumable `currentBoardPath` applies. [ADR 022](adr/022-terminal-inbox-default-and-aggregate-board-retirement.md) retires the fixed aggregate board from normal public navigation while keeping legacy workspace records, saved filters and headless filing compatible. Notes remain reachable through palette discovery and note detail; marked boards open explicitly from paths, recent/discovered board lists, the palette and leader destinations.
 

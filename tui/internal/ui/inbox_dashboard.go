@@ -51,11 +51,17 @@ var (
 				Foreground(lipgloss.Color("#101426")).
 				Background(lipgloss.Color("#FFD166")).
 				Bold(true)
+	aviaryFiledBand = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#101426")).
+			Background(lipgloss.Color("#A9E5BB")).
+			Bold(true)
 
 	aviaryCyanText   = lipgloss.NewStyle().Foreground(lipgloss.Color("#63E6E2"))
 	aviaryMistText   = lipgloss.NewStyle().Foreground(lipgloss.Color("#B8C2E0"))
 	aviaryMangoText  = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFD166"))
 	aviaryVioletText = lipgloss.NewStyle().Foreground(lipgloss.Color("#B79CFF"))
+	aviarySkyText    = lipgloss.NewStyle().Foreground(lipgloss.Color("#8EB8FF"))
+	aviaryMintText   = lipgloss.NewStyle().Foreground(lipgloss.Color("#A9E5BB"))
 )
 
 type inboxSection struct {
@@ -66,7 +72,7 @@ type inboxSection struct {
 func (m *Model) inboxSections() []inboxSection {
 	captures := inboxSection{title: "Captures", empty: "No active Inbox cards.", rows: m.inboxCaptureRows()}
 	if m.inboxTab != 0 {
-		return []inboxSection{{empty: "No filed Inbox cards yet.", rows: captures.rows}}
+		return []inboxSection{{title: "Filed", empty: "No filed Inbox cards yet.", rows: captures.rows}}
 	}
 	working := inboxSection{title: "Working", empty: "No active agents"}
 	attention := inboxSection{title: "Needs attention", empty: "No sessions to review"}
@@ -181,9 +187,13 @@ func (m *Model) inboxLayout() ([]inboxRow, []inboxBlock) {
 			if i > 0 {
 				label = section.title + " · " + label
 			}
+			empty := inboxEmptyCopy(label)
+			if symbol := inboxSectionSymbol(section.title); symbol != "" {
+				empty = symbol + " " + empty
+			}
 			layout = append(layout, inboxBlock{
 				height:     1,
-				empty:      inboxEmptyCopy(label),
+				empty:      empty,
 				emptyStyle: inboxEmptyStyle(section.title),
 			})
 			continue
@@ -264,6 +274,8 @@ func inboxSectionBand(title string) lipgloss.Style {
 		return aviaryAttentionBand
 	case "Recent boards":
 		return aviaryBoardsBand
+	case "Filed":
+		return aviaryFiledBand
 	}
 	return prismLane
 }
@@ -278,6 +290,8 @@ func inboxSectionSymbol(title string) string {
 		return "!"
 	case "Recent boards":
 		return "▤"
+	case "Filed":
+		return "✓"
 	}
 	return ""
 }
@@ -288,8 +302,12 @@ func inboxEmptyStyle(title string) lipgloss.Style {
 		return aviaryCyanText
 	case "Working":
 		return aviaryVioletText
-	case "Needs attention", "Recent boards":
+	case "Needs attention":
 		return aviaryMangoText
+	case "Recent boards":
+		return aviarySkyText
+	case "Filed":
+		return aviaryMintText
 	}
 	return aviaryMistText
 }
@@ -417,10 +435,10 @@ func (m *Model) inboxBoardCardTile(boardPath, boardTitle string, selected bool, 
 	if strings.TrimSpace(title) == "" {
 		title = titleFor(boardPath)
 	}
-	location := truncateInboxPathSuffix(display.SanitizeLine(filepath.Dir(boardPath)), max(1, contentWidth-3))
+	location := truncateInboxPathSuffix(display.SanitizeLine(filepath.Dir(boardPath)), max(1, contentWidth-5))
 	lines := []string{
 		truncatePlain(inboxCardMarker(selected)+display.SanitizeLine(title), contentWidth),
-		truncatePlain("   "+location, contentWidth),
+		truncatePlain("   ▤ "+location, contentWidth),
 		"",
 		"",
 	}

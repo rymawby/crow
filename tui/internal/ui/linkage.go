@@ -7,10 +7,19 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"crow/tui/internal/capture"
 	"crow/tui/internal/display"
 	"crow/tui/internal/linkage"
+)
+
+// Flight Deck result accents use the shared Midnight Aviary tokens.
+var (
+	flightSection     = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightViolet)).Bold(true)
+	flightAvailable   = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMint)).Bold(true)
+	flightUnavailable = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCoral)).Bold(true)
+	flightLoop        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightSky))
 )
 
 func (m *Model) openLinkage() {
@@ -378,18 +387,31 @@ func (m *Model) renderLinkage() string {
 	if m.message != "" {
 		status = m.message + " · " + status
 	}
+	width := max(10, m.width-2)
+	section := func(body *strings.Builder, label string) int {
+		body.WriteString(m.paint(flightSection, "✦ "+label) + "\n")
+		return 1
+	}
 	var body strings.Builder
+	used := section(&body, "Linkage history")
 	if len(preferences) > 0 {
-		body.WriteString("Preferences: " + strings.Join(preferences, " · ") + "\n\n")
+		used += section(&body, "Preferences")
+		body.WriteString(truncatePlain(display.SanitizeLine(strings.Join(preferences, " · ")), width) + "\n")
+		used++
 	}
 	if len(entries) == 0 {
 		if len(m.ws.LinkageEntries) > 0 {
-			body.WriteString("No Linkage entries match this search.\n\nPress / to change it, or Esc to clear.\n")
+			used += section(&body, "No Linkage entries match this search")
+			body.WriteString("Press / to change it, or Esc to clear.\n")
 		} else {
-			body.WriteString("No Linkage entries are imported.\n\nPress i to read the standalone Linkage preferences plist. The original store is never modified.\n")
+			used += section(&body, "No Linkage entries yet")
+			body.WriteString("Press i to import the standalone Linkage preferences plist.\n")
+			body.WriteString("The original store is never modified.\n")
 		}
+	} else {
+		used += section(&body, "Entries")
 	}
-	visible := max(1, m.bodyHeight()-3)
+	visible := max(1, m.bodyHeight()-used-1)
 	start := 0
 	if m.linkageCursor >= visible {
 		start = m.linkageCursor - visible + 1
@@ -401,23 +423,32 @@ func (m *Model) renderLinkage() string {
 		if index == m.linkageCursor {
 			marker = "▶ "
 		}
-		state := "available"
+		titleLine := truncatePlain(marker+display.SanitizeLine(description.Title), width)
+		if index == m.linkageCursor {
+			titleLine = m.paint(prismSelectedCard, padPlain(titleLine, width))
+		}
+		body.WriteString(titleLine + "\n")
+		stateText := "✓ available"
+		stateStyle := flightAvailable
 		if !description.Available {
-			state = "unavailable"
+			stateText = "! unavailable"
+			stateStyle = flightUnavailable
 		}
-		loops := ""
+		meta := "   " + display.SanitizeLine(entry.Reference.PluginID) + " · " + m.paint(stateStyle, stateText)
 		if len(entry.LinkedIDs) > 0 {
-			loops = fmt.Sprintf(" · %d loop(s)", len(entry.LinkedIDs))
+			loops := fmt.Sprintf("↔ %d loop", len(entry.LinkedIDs))
+			if len(entry.LinkedIDs) > 1 {
+				loops += "s"
+			}
+			meta += " · " + m.paint(flightLoop, loops)
 		}
-		body.WriteString(truncatePlain(marker+display.SanitizeLine(description.Title), max(10, m.width-2)) + "\n")
-		meta := entry.Reference.PluginID + " · " + state + loops
 		if !entry.LastCopiedAt.IsZero() {
 			meta += " · copied " + entry.LastCopiedAt.Format("2006-01-02 15:04")
 		}
 		if description.Problem != "" {
-			meta += " · " + description.Problem
+			meta += " · " + display.SanitizeLine(description.Problem)
 		}
-		body.WriteString("   " + truncatePlain(display.SanitizeLine(meta), max(10, m.width-6)) + "\n")
+		body.WriteString(fitBlock(meta, width) + "\n")
 		target := entry.Reference.Payload["url"]
 		if target == "" {
 			target = entry.Reference.Payload["path"]
@@ -426,19 +457,65 @@ func (m *Model) renderLinkage() string {
 			target = entry.Reference.Payload["file"]
 		}
 		if target != "" {
-			body.WriteString("   " + truncatePlain(display.SanitizeLine(target), max(10, m.width-6)) + "\n")
+			body.WriteString("   " + truncatePlain(display.SanitizeLine(homePath(target)), width-3) + "\n")
 		}
 		if len(entry.LinkedIDs) > 0 {
 			var labels []string
 			for _, linked := range entry.LinkedIDs {
 				labels = append(labels, entryLabel(m.ws.LinkageEntries, linked))
 			}
-			body.WriteString("   " + truncatePlain(display.SanitizeLine("linked: "+strings.Join(labels, ", ")), max(10, m.width-6)) + "\n")
+			body.WriteString("   " + truncatePlain(display.SanitizeLine("↔ linked: "+strings.Join(labels, ", ")), width-3) + "\n")
 		}
 		body.WriteString("\n")
 	}
 	footer := "enter open   1-5 copy/loop   m actions   s Inbox   i import   / search   r reload   esc back"
 	return m.frame(title, status, body.String(), footer)
+}
+
+// compactPath keeps a location recognizable in one terminal cell range. It
+// prefers a home-relative parent/file form, never hides the file name and
+// leaves URLs and short relative names untouched.
+func compactPath(path, home string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	slash := filepath.ToSlash(path)
+	if strings.Contains(slash, "://") {
+		return path
+	}
+	home = strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(home)), "/")
+	if home != "" {
+		if slash == home {
+			return "~"
+		}
+		if rest, found := strings.CutPrefix(slash, home+"/"); found {
+			return "~/" + compactPathTail(rest)
+		}
+	}
+	if strings.HasPrefix(slash, "/") {
+		return compactPathTail(strings.TrimPrefix(slash, "/"))
+	}
+	return path
+}
+
+// compactPathTail keeps at most the last two segments of a long location so
+// the parent folder and file name remain visible.
+func compactPathTail(rest string) string {
+	parts := strings.Split(rest, "/")
+	if len(parts) <= 3 {
+		return rest
+	}
+	return "…/" + strings.Join(parts[len(parts)-2:], "/")
+}
+
+// homePath shortens a path against the current user's home directory.
+func homePath(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return path
+	}
+	return compactPath(path, home)
 }
 
 func entryLabel(entries []linkage.Entry, id string) string {

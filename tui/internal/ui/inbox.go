@@ -764,13 +764,12 @@ func (m *Model) cancelPending(id string) {
 
 func (m *Model) openInboxDetail(item capture.Item) {
 	text := capture.BackingText(item)
-	var header []string
-	header = append(header, "Inbox · "+inboxState(item))
+	details := []string{"Inbox: " + inboxState(item)}
 	if item.Origin != "" {
-		header = append(header, "Origin: "+item.Origin)
+		details = append(details, "Origin: "+item.Origin)
 	}
 	if !item.CapturedAt.IsZero() {
-		header = append(header, "Captured: "+item.CapturedAt.Format("2006-01-02 15:04"))
+		details = append(details, "Captured: "+item.CapturedAt.Format("2006-01-02 15:04"))
 	}
 	if item.RawLink != "" {
 		state := "available"
@@ -780,38 +779,39 @@ func (m *Model) openInboxDetail(item capture.Item) {
 				state += " · " + item.ReferenceProblem
 			}
 		}
-		header = append(header, "Linkage: "+item.RawLink+" ("+state+")")
+		details = append(details, "Linkage: "+item.RawLink+" ("+state+")")
 	}
 	if item.SourceURL != "" {
-		header = append(header, "Source: "+item.SourceURL)
+		details = append(details, "Source: "+item.SourceURL)
 	}
 	if item.NotePath != "" {
 		kind := "Crow-owned note"
 		if item.NoteKind == "existing" {
 			kind = "existing vault note"
 		}
-		header = append(header, "Note: "+item.NotePath+" ("+kind+")")
+		details = append(details, "Note: "+item.NotePath+" ("+kind+")")
 	} else if item.NoteError != "" {
-		header = append(header, "Note creation failed: "+item.NoteError+" (retry from Inbox)")
+		details = append(details, "! Note creation failed: "+item.NoteError+" (retry from Inbox)")
 	}
 	if item.IsFiled() {
-		header = append(header, "Filed: "+item.DestinationLabel)
+		details = append(details, "Filed: "+item.DestinationLabel)
 	}
 	for _, copy := range item.Copies {
-		header = append(header, "Copied: "+titleFor(copy.BoardPath)+" · "+copy.ColumnTitle)
+		details = append(details, "Copied: "+titleFor(copy.BoardPath)+" · "+copy.ColumnTitle)
 	}
 	if item.PendingTransfer != nil {
-		header = append(header, "Pending transfer: "+item.PendingTransfer.Kind+" to "+titleFor(item.PendingTransfer.BoardPath)+" · "+item.PendingTransfer.ColumnTitle+" (retry to recover its committed outcome)")
+		details = append(details, "! Pending transfer: "+item.PendingTransfer.Kind+" to "+titleFor(item.PendingTransfer.BoardPath)+" · "+item.PendingTransfer.ColumnTitle+" (retry to recover its committed outcome)")
 	}
 	for index, attachment := range item.Attachments {
-		header = append(header, fmt.Sprintf("Attachment %d: %s · %s", index+1, attachment.Name, attachment.Path))
+		details = append(details, fmt.Sprintf("Attachment %d: %s · %s", index+1, attachment.Name, attachment.Path))
 	}
+	body := strings.Join(details, "\n") + "\n\n✦ Content\n\n" + text
 	m.detail = &detailState{
 		kind:        "inbox",
 		title:       item.Title,
 		path:        item.NotePath,
 		subtitle:    inboxState(item),
-		text:        strings.Join(header, "\n") + "\n\n" + text,
+		text:        body,
 		sourceURL:   item.SourceURL,
 		inboxItemID: item.ID,
 		inboxItem:   &item,
@@ -876,45 +876,45 @@ func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {
 	item := row.item
 	var meta []string
 	if item.IsFiled() {
-		meta = append(meta, "filed: "+display.SanitizeLine(item.DestinationLabel))
+		meta = append(meta, "✓ filed: "+display.SanitizeLine(item.DestinationLabel))
 	}
 	if item.Origin != "" {
-		meta = append(meta, display.SanitizeLine(item.Origin))
+		meta = append(meta, "› "+display.SanitizeLine(item.Origin))
 	}
 	if item.IsFiled() {
 		if item.FiledAt != nil && !item.FiledAt.IsZero() {
-			meta = append(meta, "filed "+item.FiledAt.Format("2006-01-02 15:04"))
+			meta = append(meta, "◆ filed "+item.FiledAt.Format("2006-01-02 15:04"))
 		}
 	} else if !item.CapturedAt.IsZero() {
-		meta = append(meta, "captured "+item.CapturedAt.Format("2006-01-02 15:04"))
+		meta = append(meta, "◆ captured "+item.CapturedAt.Format("2006-01-02 15:04"))
 	}
 	if item.RawLink != "" {
 		if item.ReferenceAvailable {
-			meta = append(meta, "link available")
+			meta = append(meta, "◆ link available")
 		} else {
-			meta = append(meta, "link unavailable")
+			meta = append(meta, "! link unavailable")
 		}
 	}
 	if item.SourceURL != "" {
-		meta = append(meta, "web source")
+		meta = append(meta, "› web source")
 	}
 	if len(item.Attachments) > 0 {
-		meta = append(meta, fmt.Sprintf("%d attachment(s)", len(item.Attachments)))
+		meta = append(meta, fmt.Sprintf("▣ %d attachment(s)", len(item.Attachments)))
 	}
 	if len(item.Copies) > 0 {
-		meta = append(meta, fmt.Sprintf("copied %d", len(item.Copies)))
+		meta = append(meta, fmt.Sprintf("▤ copied %d", len(item.Copies)))
 	}
 	if item.NotePath != "" {
 		if item.NoteKind == "existing" {
-			meta = append(meta, "existing note")
+			meta = append(meta, "▣ existing note")
 		} else {
-			meta = append(meta, "note linked")
+			meta = append(meta, "▣ note linked")
 		}
 	} else if item.NoteError != "" {
-		meta = append(meta, "note not created · retry")
+		meta = append(meta, "! note not created · retry")
 	}
 	if item.PendingTransfer != nil {
-		meta = append(meta, "transfer pending · retry")
+		meta = append(meta, "! transfer pending · retry")
 	}
 	preview := inboxPreviewLines(item.Body, 2)
 	lines = []string{

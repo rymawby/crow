@@ -25,7 +25,15 @@ const (
 	midnightCoral    = "#FF8FA3"
 	midnightMango    = "#FFD166"
 	midnightViolet   = "#B79CFF"
+	midnightSky      = "#8EB8FF"
+	midnightMint     = "#A9E5BB"
 )
+
+// laneBand builds a bright lane heading band. Bright accents always carry
+// Night ink so headings read clearly against the quiet dark card bodies.
+func laneBand(accent string) lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(midnightNight)).Background(lipgloss.Color(accent)).Bold(true)
+}
 
 var (
 	prismTitle        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightCyan)).Background(lipgloss.Color(midnightNight)).Bold(true)
@@ -34,8 +42,13 @@ var (
 	prismMuted        = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMist))
 	prismWarning      = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMango)).Bold(true)
 	prismLane         = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightElevated)).Bold(true)
-	prismActiveLane   = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightNight)).Background(lipgloss.Color(midnightCyan)).Bold(true)
+	prismActiveLane   = laneBand(midnightCyan)
+	prismLaneAccents  = []lipgloss.Style{laneBand(midnightSky), laneBand(midnightViolet), laneBand(midnightMango), laneBand(midnightMint), laneBand(midnightCoral)}
+	prismLaneDone     = laneBand(midnightMint)
+	prismLaneArchive  = laneBand(midnightMist)
 	prismCard         = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightElevated))
+	prismCardTitle    = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightPaper)).Background(lipgloss.Color(midnightElevated)).Bold(true)
+	prismCardBody     = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightMist)).Background(lipgloss.Color(midnightElevated))
 	prismSelectedCard = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightNight)).Background(lipgloss.Color(midnightCyan))
 	prismCursor       = lipgloss.NewStyle().Background(lipgloss.Color(midnightCyan)).Foreground(lipgloss.Color(midnightNight))
 	prismAccent       = lipgloss.NewStyle().Foreground(lipgloss.Color(midnightViolet)).Bold(true)
@@ -240,7 +253,7 @@ func (m *Model) frame(title, status, body, footer string) string {
 				if strings.HasPrefix(line, "▶ ") {
 					line = m.band(prismSelectedCard, line, width)
 				} else {
-					line = m.dialogLine(line)
+					line = m.dialogLine(line, width)
 				}
 			}
 		}
@@ -298,7 +311,10 @@ func (m *Model) footerBand(footer string, width int) string {
 // dialogLine gives palette input, warnings and dialog headings their Midnight
 // Aviary treatment after the frame has sanitized the plain text. Styling here
 // keeps untrusted content sanitized while still reading as part of the system.
-func (m *Model) dialogLine(line string) string {
+func (m *Model) dialogLine(line string, width int) string {
+	if line == "" {
+		return line
+	}
 	trimmed := strings.TrimLeft(line, " ")
 	indent := line[:len(line)-len(trimmed)]
 	switch {
@@ -307,30 +323,183 @@ func (m *Model) dialogLine(line string) string {
 	case strings.HasPrefix(trimmed, "✦ "):
 		return indent + m.paint(prismAccent, trimmed)
 	case strings.HasPrefix(trimmed, "> "):
-		return indent + m.paint(prismInput, trimmed)
+		if !m.color {
+			return line
+		}
+		return m.band(prismInput, line, width)
 	case strings.HasPrefix(trimmed, "Warning: "):
 		return indent + m.paint(prismWarning, trimmed)
+	case strings.HasPrefix(trimmed, "Error: "):
+		return indent + m.paint(prismAlert, trimmed)
 	case strings.HasPrefix(trimmed, "Locked by "), strings.HasPrefix(trimmed, "Draft retained: "):
 		return indent + m.paint(prismAlert, trimmed)
+	case strings.HasPrefix(trimmed, "! "):
+		return indent + m.paint(prismWarning, trimmed)
+	}
+	switch m.mode {
+	case ModePalette:
+		if styled, ok := m.stylePaletteRow(line); ok {
+			return styled
+		}
+	case ModeAction:
+		if styled, ok := m.styleActionRow(line); ok {
+			return styled
+		}
+	case ModeLinks:
+		if styled, ok := m.styleLinkRow(line); ok {
+			return styled
+		}
+		if styled, ok := m.styleLinkChoiceRow(line); ok {
+			return styled
+		}
+	case ModePrompt:
+		if strings.HasPrefix(trimmed, "↑/↓ scroll choices") {
+			return indent + m.paint(prismMuted, trimmed)
+		}
 	}
 	return line
 }
 
-func (m *Model) laneHeader(text string, active bool, width int) string {
-	style := prismLane
-	if active {
-		style = prismActiveLane
+// styleActionRow gives unselected contextual-action rows the same Paper title
+// and Mist detail hierarchy as palette results while preserving the textual
+// (unavailable) suffix.
+func (m *Model) styleActionRow(line string) (string, bool) {
+	if !strings.HasPrefix(line, "  ") || len(line) <= 2 {
+		return "", false
 	}
-	return m.band(style, " "+text, width)
+	content := line[2:]
+	suffix := ""
+	if index := strings.Index(content, "  (unavailable)"); index >= 0 {
+		suffix = content[index:]
+		content = content[:index]
+	}
+	title, detail, found := strings.Cut(content, " · ")
+	var out strings.Builder
+	out.WriteString("  ")
+	out.WriteString(m.paint(flightRowTitle, title))
+	if found {
+		out.WriteString(" · ")
+		out.WriteString(m.paint(flightRowDetail, detail))
+	}
+	if suffix != "" {
+		out.WriteString(m.paint(prismWarning, suffix))
+	}
+	return out.String(), true
 }
 
-func (m *Model) cardSurface(lines []string, selected bool, width int) []string {
-	style := prismCard
-	if selected {
-		style = prismSelectedCard
+// styleLinkRow colors an unselected wiki-link row: Cyan reference, status in
+// Mint/Mango/Coral by meaning, and Mist path detail.
+func (m *Model) styleLinkRow(line string) (string, bool) {
+	if !strings.HasPrefix(line, "  [[") {
+		return "", false
 	}
+	body := line[2:]
+	end := strings.Index(body, "]]")
+	if end < 0 {
+		return "", false
+	}
+	reference := body[:end+2]
+	rest := body[len(reference):]
+	var out strings.Builder
+	out.WriteString("  ")
+	out.WriteString(m.paint(flightRowBoard, reference))
+	pieces := strings.Split(rest, "  ")
+	for index, piece := range pieces {
+		if index > 0 {
+			out.WriteString("  ")
+		}
+		if piece == "" {
+			continue
+		}
+		style := flightRowDetail
+		if index == 1 {
+			switch piece {
+			case "found":
+				style = flightRowNote
+			case "ambiguous":
+				style = prismWarning
+			default:
+				style = flightRowRecovery
+			}
+		}
+		out.WriteString(m.paint(style, piece))
+	}
+	return out.String(), true
+}
+
+// styleLinkChoiceRow colors an unselected explicit link target row while
+// keeping the numbered textual marker and fragment.
+func (m *Model) styleLinkChoiceRow(line string) (string, bool) {
+	if !strings.HasPrefix(line, "  ") || len(line) <= 2 {
+		return "", false
+	}
+	body := line[2:]
+	dot := strings.Index(body, ". ")
+	if dot <= 0 || dot > 2 {
+		return "", false
+	}
+	for _, r := range body[:dot] {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	number := body[:dot+2]
+	rest := body[dot+2:]
+	label := rest
+	fragment := ""
+	if index := strings.Index(rest, "  #"); index >= 0 {
+		label = rest[:index]
+		fragment = rest[index:]
+	}
+	var out strings.Builder
+	out.WriteString("  ")
+	out.WriteString(m.paint(flightRowCommand, number))
+	out.WriteString(m.paint(flightRowTitle, label))
+	if fragment != "" {
+		out.WriteString(m.paint(flightRowPath, fragment))
+	}
+	return out.String(), true
+}
+
+// laneAccent picks a deterministic bright heading band for the lane at its
+// position in the board, so adjacent columns always differ and scrolling does
+// not change a lane's identity. Active lanes keep their own accent with ●,
+// leaving the cyan fill unique to the selected card. Unique Done and Archive
+// lanes use Mint and Mist; duplicates keep position accents.
+func laneAccent(position int, title string, duplicate bool) lipgloss.Style {
+	if position < 0 {
+		position = 0
+	}
+	style := prismLaneAccents[position%len(prismLaneAccents)]
+	if !duplicate {
+		switch strings.ToLower(strings.TrimSpace(title)) {
+		case "done", "complete", "completed":
+			style = prismLaneDone
+		case "archive", "archived":
+			style = prismLaneArchive
+		}
+	}
+	return style
+}
+
+func (m *Model) laneHeader(text string, accent lipgloss.Style, width int) string {
+	return m.band(accent, " "+text, width)
+}
+
+// cardSurface layers each card on the quiet Elevated surface: title rows are
+// Paper and supporting rows are muted Mist. A selected card stays Night-on-Cyan.
+func (m *Model) cardSurface(lines []string, selected bool, width int) []string {
 	for index, line := range lines {
-		lines[index] = m.band(style.Bold(index == 0), " "+line, width)
+		style := prismCardBody
+		switch {
+		case selected && index == 0:
+			style = prismSelectedCard.Bold(true)
+		case selected:
+			style = prismSelectedCard
+		case index == 0:
+			style = prismCardTitle
+		}
+		lines[index] = m.band(style, " "+line, width)
 	}
 	return append(lines, "")
 }
@@ -431,7 +600,8 @@ func (m *Model) renderWorkspaceScreen() string {
 		if len(cards) > rows {
 			header += fmt.Sprintf("  %d-%d", offset+1, min(offset+rows, len(cards)))
 		}
-		lines := []string{m.laneHeader(header, active, width), ""}
+		accent := laneAccent(index, workflow.Label(), false)
+		lines := []string{m.laneHeader(header, accent, width), ""}
 		if len(cards) == 0 {
 			empty := "✦ — empty —"
 			if m.hasActiveFilter() {
@@ -590,7 +760,8 @@ func (m *Model) renderBoardScreen() string {
 			marker = "● "
 		}
 		title := m.board.board.Columns[index].Title
-		if duplicateCount[title] > 1 {
+		duplicated := duplicateCount[title] > 1
+		if duplicated {
 			title = fmt.Sprintf("%s · %d", title, ordinals[index])
 		}
 		header := marker + title + fmt.Sprintf(" (%d)", len(cards))
@@ -601,7 +772,8 @@ func (m *Model) renderBoardScreen() string {
 		if len(cards) > rows {
 			header += fmt.Sprintf("  %d-%d", offset+1, min(offset+rows, len(cards)))
 		}
-		lines := []string{m.laneHeader(header, active, laneWidth), ""}
+		accent := laneAccent(index, m.board.board.Columns[index].Title, duplicated)
+		lines := []string{m.laneHeader(header, accent, laneWidth), ""}
 		if len(cards) == 0 {
 			empty := "✦ — empty —"
 			if strings.TrimSpace(m.board.filter) != "" {
@@ -691,22 +863,22 @@ func (m *Model) renderDetail() string {
 	}
 	detail := m.detail
 	bodyHeight := m.bodyHeight()
-	var header []string
-	if m.message != "" {
-		header = append(header, m.message)
-	}
+	isInbox := detail.inboxItem != nil || detail.kind == "inbox"
+	var recovery []string
 	if detail.lock != nil {
-		header = append(header, "Locked by "+detail.lock.Owner+" · updated "+detail.lock.Updated+" · editing and moves are disabled")
+		recovery = append(recovery, "Locked by "+detail.lock.Owner+" · updated "+detail.lock.Updated+" · editing and moves are disabled")
 	}
 	if detail.draft != nil {
-		header = append(header, "Draft retained: "+detail.draft.DraftPath)
-	}
-	if detail.sourceURL != "" {
-		header = append(header, "Source: "+detail.sourceURL)
+		recovery = append(recovery, "Draft retained: "+detail.draft.DraftPath)
 	}
 	for _, warning := range detail.warnings {
-		header = append(header, "Warning: "+warning)
+		recovery = append(recovery, "Warning: "+warning)
 	}
+	var details []string
+	if detail.sourceURL != "" && !isInbox {
+		details = append(details, "Source: "+detail.sourceURL)
+	}
+	var linkRows []string
 	if len(detail.links) > 0 {
 		found, ambiguous, missing := 0, 0, 0
 		for _, link := range detail.links {
@@ -719,23 +891,65 @@ func (m *Model) renderDetail() string {
 				missing++
 			}
 		}
-		summary := fmt.Sprintf("Links: %d found · %d ambiguous · %d missing", found, ambiguous, missing)
-		header = append(header, summary)
-		limit := min(len(detail.links), 3)
-		for index := 0; index < limit; index++ {
-			link := detail.links[index]
-			line := fmt.Sprintf("  [[%s]] → %s · %s", link.reference, link.status, link.detail)
-			header = append(header, line)
-		}
-		if len(detail.links) > limit {
-			header = append(header, fmt.Sprintf("  … %d more link(s); press l", len(detail.links)-limit))
+		details = append(details, fmt.Sprintf("Links: %d found · %d ambiguous · %d missing", found, ambiguous, missing))
+		for _, link := range detail.links {
+			symbol := "!"
+			switch link.status {
+			case "found":
+				symbol = "✓"
+			case "ambiguous":
+				symbol = "◆"
+			}
+			linkRows = append(linkRows, fmt.Sprintf("  %s [[%s]] → %s · %s", symbol, link.reference, link.status, link.detail))
 		}
 	}
-	header = append(header, strings.Repeat("─", max(4, min(m.width-2, 72))))
+	buildHeader := func(linkShow int) []string {
+		var lines []string
+		if m.message != "" {
+			lines = append(lines, m.message)
+		}
+		if len(recovery) > 0 {
+			lines = append(lines, "✦ Recovery")
+			lines = append(lines, recovery...)
+		}
+		if len(details) > 0 || len(linkRows) > 0 {
+			lines = append(lines, "✦ Details")
+			lines = append(lines, details...)
+			shown := min(linkShow, len(linkRows))
+			lines = append(lines, linkRows[:shown]...)
+			if remaining := len(linkRows) - shown; remaining > 0 {
+				lines = append(lines, fmt.Sprintf("  … %d more link(s); press l", remaining))
+			}
+		}
+		if isInbox {
+			if len(details) == 0 && len(linkRows) == 0 {
+				lines = append(lines, "✦ Details")
+			}
+		} else {
+			lines = append(lines, "✦ Content")
+		}
+		return lines
+	}
+	headerBudget := max(2, bodyHeight-2)
+	linkShow := min(3, len(linkRows))
+	header := buildHeader(linkShow)
+	for len(header) > headerBudget && linkShow > 0 {
+		linkShow--
+		header = buildHeader(linkShow)
+	}
 	content := m.detailLines()
 	visible := max(1, bodyHeight-len(header))
 	offset := clamp(detail.scroll, 0, max(0, len(content)-visible))
 	detail.scroll = offset
+	if detail.kind == "conflict" {
+		content = append([]string(nil), content...)
+		for index, line := range content {
+			switch strings.TrimSpace(line) {
+			case "CURRENT DISK VERSION", "RETAINED DRAFT":
+				content[index] = "✦ " + line
+			}
+		}
+	}
 	var body strings.Builder
 	for _, line := range header {
 		body.WriteString(line)
@@ -788,6 +1002,10 @@ func (m *Model) renderHelp() string {
 
 func (m *Model) renderPalette() string {
 	items := m.rankedPaletteItems()
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
 	var body strings.Builder
 	query := ""
 	if m.palette != nil {
@@ -801,11 +1019,8 @@ func (m *Model) renderPalette() string {
 	limit := max(1, m.bodyHeight()-4)
 	for index := start; index < min(start+limit, len(items)); index++ {
 		item := items[index]
-		marker := "  "
-		if m.palette != nil && index == m.palette.cursor {
-			marker = "▶ "
-		}
-		body.WriteString(marker + m.paletteItemTitle(item) + "  [" + item.Kind + "]\n")
+		selected := m.palette != nil && index == m.palette.cursor
+		body.WriteString(m.paletteRow(item, selected, width) + "\n")
 	}
 	title := "Crow · Command palette"
 	status := "Type to search commands, boards, views and authorized notes."
@@ -813,15 +1028,22 @@ func (m *Model) renderPalette() string {
 		title = "Crow · Jump to board"
 		status = "Type to filter Kanban boards · enter opens"
 	}
+	scanning := m.palette != nil && m.palette.scanning
 	if len(items) == 0 {
 		if m.palette != nil && m.palette.boardsOnly {
-			if m.palette.scanning {
-				body.WriteString("Scanning authorized paths for Kanban boards…\n")
+			if scanning {
+				body.WriteString("✦ Scanning authorized paths for Kanban boards…\n")
+				body.WriteString("  Boards appear here as they are discovered; keep typing to narrow the list.\n")
 			} else {
 				body.WriteString("No Kanban boards are available. Esc closes the board jump.\n")
+				body.WriteString("✦ Next: authorize a vault containing a Kanban board, or use Open Obsidian board.\n")
 			}
+		} else if scanning {
+			body.WriteString("✦ Scanning authorized paths for Kanban boards…\n")
+			body.WriteString("  Boards appear here as they are discovered; keep typing to narrow the list.\n")
 		} else {
 			body.WriteString("No matching destinations. Esc closes the palette.\n")
+			body.WriteString("✦ Next: try a board title or command name; Ctrl+U clears the search.\n")
 		}
 	}
 	if m.palette != nil {

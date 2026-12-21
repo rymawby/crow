@@ -443,7 +443,7 @@ func (m *Model) renderLeader() string {
 			lines = append(lines, m.paint(prismActiveLane, prefix)+m.paint(prismTitle, rest))
 		}
 	}
-	hint := " Esc close"
+	hint := " Esc close   ↵ select"
 	if len(m.leader.pages) > 1 {
 		hint += "   ⌫ back"
 	}

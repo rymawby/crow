@@ -471,7 +471,7 @@ func (m *Model) renderScriptSplit() string {
 		}
 	}
 	header := []string{
-		"Script: " + display.SanitizeLine(state.path),
+		"✦ Script · " + display.SanitizeLine(state.label) + " · " + display.SanitizeLine(homePath(state.path)),
 		"Rule: " + display.SanitizeLine(state.view.Rule.Name) + " · " + display.SanitizeLine(state.view.Rule.ColumnID) + " · " + string(state.view.Rule.Event),
 		"Revision " + shortRevision(state.revision) + " · " + stateText + " · Focus: " + focus + " · Terminal: " + terminalState,
 	}
