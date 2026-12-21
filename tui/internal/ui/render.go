@@ -731,22 +731,22 @@ func (m *Model) renderDetail() string {
 	}
 	detail := m.detail
 	bodyHeight := m.bodyHeight()
-	var header []string
-	if m.message != "" {
-		header = append(header, m.message)
-	}
+	isInbox := detail.inboxItem != nil || detail.kind == "inbox"
+	var recovery []string
 	if detail.lock != nil {
-		header = append(header, "Locked by "+detail.lock.Owner+" · updated "+detail.lock.Updated+" · editing and moves are disabled")
+		recovery = append(recovery, "Locked by "+detail.lock.Owner+" · updated "+detail.lock.Updated+" · editing and moves are disabled")
 	}
 	if detail.draft != nil {
-		header = append(header, "Draft retained: "+detail.draft.DraftPath)
-	}
-	if detail.sourceURL != "" {
-		header = append(header, "Source: "+detail.sourceURL)
+		recovery = append(recovery, "Draft retained: "+detail.draft.DraftPath)
 	}
 	for _, warning := range detail.warnings {
-		header = append(header, "Warning: "+warning)
+		recovery = append(recovery, "Warning: "+warning)
 	}
+	var details []string
+	if detail.sourceURL != "" && !isInbox {
+		details = append(details, "Source: "+detail.sourceURL)
+	}
+	var linkRows []string
 	if len(detail.links) > 0 {
 		found, ambiguous, missing := 0, 0, 0
 		for _, link := range detail.links {
@@ -759,23 +759,65 @@ func (m *Model) renderDetail() string {
 				missing++
 			}
 		}
-		summary := fmt.Sprintf("Links: %d found · %d ambiguous · %d missing", found, ambiguous, missing)
-		header = append(header, summary)
-		limit := min(len(detail.links), 3)
-		for index := 0; index < limit; index++ {
-			link := detail.links[index]
-			line := fmt.Sprintf("  [[%s]] → %s · %s", link.reference, link.status, link.detail)
-			header = append(header, line)
-		}
-		if len(detail.links) > limit {
-			header = append(header, fmt.Sprintf("  … %d more link(s); press l", len(detail.links)-limit))
+		details = append(details, fmt.Sprintf("Links: %d found · %d ambiguous · %d missing", found, ambiguous, missing))
+		for _, link := range detail.links {
+			symbol := "!"
+			switch link.status {
+			case "found":
+				symbol = "✓"
+			case "ambiguous":
+				symbol = "◆"
+			}
+			linkRows = append(linkRows, fmt.Sprintf("  %s [[%s]] → %s · %s", symbol, link.reference, link.status, link.detail))
 		}
 	}
-	header = append(header, strings.Repeat("─", max(4, min(m.width-2, 72))))
+	buildHeader := func(linkShow int) []string {
+		var lines []string
+		if m.message != "" {
+			lines = append(lines, m.message)
+		}
+		if len(recovery) > 0 {
+			lines = append(lines, "✦ Recovery")
+			lines = append(lines, recovery...)
+		}
+		if len(details) > 0 || len(linkRows) > 0 {
+			lines = append(lines, "✦ Details")
+			lines = append(lines, details...)
+			shown := min(linkShow, len(linkRows))
+			lines = append(lines, linkRows[:shown]...)
+			if remaining := len(linkRows) - shown; remaining > 0 {
+				lines = append(lines, fmt.Sprintf("  … %d more link(s); press l", remaining))
+			}
+		}
+		if isInbox {
+			if len(details) == 0 && len(linkRows) == 0 {
+				lines = append(lines, "✦ Details")
+			}
+		} else {
+			lines = append(lines, "✦ Content")
+		}
+		return lines
+	}
+	headerBudget := max(2, bodyHeight-2)
+	linkShow := min(3, len(linkRows))
+	header := buildHeader(linkShow)
+	for len(header) > headerBudget && linkShow > 0 {
+		linkShow--
+		header = buildHeader(linkShow)
+	}
 	content := m.detailLines()
 	visible := max(1, bodyHeight-len(header))
 	offset := clamp(detail.scroll, 0, max(0, len(content)-visible))
 	detail.scroll = offset
+	if detail.kind == "conflict" {
+		content = append([]string(nil), content...)
+		for index, line := range content {
+			switch strings.TrimSpace(line) {
+			case "CURRENT DISK VERSION", "RETAINED DRAFT":
+				content[index] = "✦ " + line
+			}
+		}
+	}
 	var body strings.Builder
 	for _, line := range header {
 		body.WriteString(line)
