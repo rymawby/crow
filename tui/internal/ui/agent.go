@@ -2629,7 +2629,7 @@ func (m *Model) renderAgent() string {
 	}
 	bodyHeight := m.bodyHeight()
 	header := []string{
-		"Target: " + display.SanitizeLine(runtime.spec.Title) + " · " + display.SanitizeLine(runtime.spec.Path),
+		"✦ Agent session · " + display.SanitizeLine(runtime.spec.Title) + " · " + display.SanitizeLine(homePath(runtime.spec.Path)),
 		"Session: " + display.SanitizeLine(runtime.record.Title) + " · " + runtime.record.Provider.Title() + " · " + string(runtime.mode) + " apply",
 		m.agentJoinedLabel(runtime.spec.Target),
 		"Status: " + display.SanitizeLine(runtime.status),

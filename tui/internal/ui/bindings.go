@@ -279,6 +279,19 @@ func bindingStateLabel(state automation.BindingState) string {
 	}
 }
 
+// compactBindingSelector shortens the board path inside a reviewed selector
+// while keeping its kind and column identity intact.
+func compactBindingSelector(selector string) string {
+	rest, ok := strings.CutPrefix(selector, "board:")
+	if !ok {
+		return selector
+	}
+	if path, id, found := strings.Cut(rest, "#"); found {
+		return "board:" + homePath(path) + "#" + id
+	}
+	return "board:" + homePath(rest)
+}
+
 func (m *Model) renderBindings() string {
 	state := m.bindings
 	if state == nil {
@@ -288,7 +301,7 @@ func (m *Model) renderBindings() string {
 		return m.renderBindingChooser(state)
 	}
 	var body strings.Builder
-	body.WriteString("Board-column rule bindings\n\n")
+	body.WriteString("✦ Bindings needing review\n\n")
 	body.WriteString(fmt.Sprintf("%d need review · %d resolve to their recorded heading\n\n", len(state.report.Items), state.report.Current))
 	cursor := clamp(state.cursor, 0, max(0, len(state.report.Items)-1))
 	for index, item := range state.report.Items {
@@ -296,8 +309,9 @@ func (m *Model) renderBindings() string {
 		if index == cursor {
 			marker = "▶ "
 		}
-		line := fmt.Sprintf("%s%s · %s · %s", marker, display.SanitizeLine(item.RuleName), bindingStateLabel(item.State), display.SanitizeLine(item.Selector))
+		line := fmt.Sprintf("%s! %s · %s", marker, display.SanitizeLine(item.RuleName), bindingStateLabel(item.State))
 		body.WriteString(line + "\n")
+		body.WriteString("    selector: " + display.SanitizeLine(compactBindingSelector(item.Selector)) + "\n")
 		if item.ResolvedTitle != "" {
 			resolved := fmt.Sprintf("%q", display.SanitizeLine(item.ResolvedTitle))
 			if item.ResolvedOccurrences > 1 {
@@ -305,14 +319,14 @@ func (m *Model) renderBindings() string {
 			}
 			body.WriteString("    now resolves to " + resolved + "\n")
 		}
-		body.WriteString("    " + display.SanitizeLine(item.Reason) + "\n")
-		body.WriteString("    " + display.SanitizeLine(item.BoardPath) + "\n")
+		body.WriteString("    ! " + display.SanitizeLine(item.Reason) + "\n")
+		body.WriteString("    path: " + display.SanitizeLine(homePath(item.BoardPath)) + "\n")
 	}
 	if state.err != "" {
-		body.WriteString("\n" + display.SanitizeLine(state.err) + "\n")
+		body.WriteString("\n! " + display.SanitizeLine(state.err) + "\n")
 	}
 	if state.report.Blocked != "" {
-		body.WriteString("\nRebinding is blocked: " + display.SanitizeLine(state.report.Blocked) + "\n")
+		body.WriteString("\n! Rebinding is blocked: " + display.SanitizeLine(state.report.Blocked) + "\n")
 	}
 	body.WriteString("\nNothing changes until a column and the confirmation are chosen explicitly.")
 	return m.frame("Crow · Rule bindings", "Stale selectors pause their rule; they never dispatch a guessed column.", body.String(), "↑↓ move   enter choose column   esc close")
@@ -321,8 +335,8 @@ func (m *Model) renderBindings() string {
 func (m *Model) renderBindingChooser(state *bindingState) string {
 	var body strings.Builder
 	item := state.item
-	body.WriteString("Choose the column for rule " + display.SanitizeLine(item.RuleName) + "\n\n")
-	body.WriteString(display.SanitizeLine(item.Reason) + "\n\n")
+	body.WriteString("✦ Choose the column for rule " + display.SanitizeLine(item.RuleName) + "\n\n")
+	body.WriteString("! " + display.SanitizeLine(item.Reason) + "\n\n")
 	choices := item.Columns
 	cursor := clamp(state.choiceCursor, 0, max(0, len(choices)-1))
 	visible := max(1, m.bodyHeight()-6)

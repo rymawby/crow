@@ -509,25 +509,35 @@ func (m *Model) renderRules() string {
 	case len(catalog.Pending) > 0:
 		stateText = "changes need acknowledgment"
 	}
-	body.WriteString("Configured column automations\n\n")
+	body.WriteString("✦ Configured automations\n\n")
 	body.WriteString("Rules: " + display.SanitizeLine(catalog.RulesPath) + "\n")
-	body.WriteString("Revision " + shortRevision(catalog.RulesRevision) + " · " + stateText + "\n")
+	stateMarker := "✓ "
+	if stateText != "enabled" {
+		stateMarker = "! "
+	}
+	body.WriteString("Revision " + shortRevision(catalog.RulesRevision) + " · " + stateMarker + stateText + "\n")
+	if len(catalog.Pending) > 0 {
+		body.WriteString("✦ Pending acknowledgment\n")
+	}
 	for _, change := range catalog.Pending {
 		message := strings.TrimSpace(change.Message)
 		if message == "" {
 			message = "Automation changes need acknowledgment."
 		}
-		body.WriteString("Pending: " + display.SanitizeLine(message) + "\n")
+		body.WriteString("! " + display.SanitizeLine(message) + "\n")
 	}
 	if catalog.RulesError != "" {
-		body.WriteString("Rules error: " + display.SanitizeLine(catalog.RulesError) + "\n")
+		body.WriteString("! Rules error: " + display.SanitizeLine(catalog.RulesError) + "\n")
 	}
 	body.WriteString("\n")
 	if len(catalog.Rules) == 0 {
-		body.WriteString("No rules are configured. Press e to edit the plaintext rules document.\n")
+		body.WriteString("✦ No rules configured\n")
+		body.WriteString("Press e to edit the plaintext rules document.\n")
+	} else {
+		body.WriteString("✦ Rules\n")
 	}
 	cursor := clamp(state.cursor, 0, max(0, len(catalog.Rules)-1))
-	visible := max(1, m.bodyHeight()-8)
+	visible := max(1, m.bodyHeight()-10)
 	start := 0
 	if cursor >= visible {
 		start = cursor - visible + 2
@@ -538,7 +548,11 @@ func (m *Model) renderRules() string {
 		if index == cursor {
 			marker = "▶ "
 		}
-		line := marker + display.SanitizeLine(view.Rule.Name)
+		state := "✓"
+		if !view.Rule.Enabled || len(view.Pending) > 0 || view.ScriptPending {
+			state = "!"
+		}
+		line := marker + state + " " + display.SanitizeLine(view.Rule.Name)
 		line += " · " + display.SanitizeLine(view.Rule.ColumnID)
 		line += " · " + string(view.Rule.Event)
 		line += " · " + ruleActionLabel(view.Rule)
@@ -572,7 +586,7 @@ func (m *Model) renderRules() string {
 func (m *Model) renderRuleChooser(state *ruleReviewState) string {
 	var body strings.Builder
 	view, _ := m.selectedRuleView()
-	body.WriteString("Choose the column for " + display.SanitizeLine(view.Rule.Name) + "\n\n")
+	body.WriteString("✦ Choose the column for " + display.SanitizeLine(view.Rule.Name) + "\n\n")
 	body.WriteString("Stable identities keep duplicate headings and workspace columns distinct. Nothing is written until you confirm.\n\n")
 	choices := state.choices
 	cursor := clamp(state.choiceCursor, 0, max(0, len(choices)-1))
@@ -634,7 +648,7 @@ func ruleActionLabel(rule automation.Rule) string {
 func (m *Model) ruleDetail(view host.RuleView) string {
 	rule := view.Rule
 	var body strings.Builder
-	body.WriteString("Selected rule\n")
+	body.WriteString("✦ Selected rule\n")
 	body.WriteString("  id: " + display.SanitizeLine(rule.ID) + "\n")
 	column := rule.ColumnID
 	if strings.TrimSpace(rule.ColumnName) != "" {
@@ -698,7 +712,7 @@ func (m *Model) ruleDetail(view host.RuleView) string {
 		if message == "" {
 			message = "Needs acknowledgment before it can launch."
 		}
-		body.WriteString("  paused: " + display.SanitizeLine(message) + "\n")
+		body.WriteString("  ! paused: " + display.SanitizeLine(message) + "\n")
 	}
 	return body.String()
 }
