@@ -253,7 +253,7 @@ func (m *Model) frame(title, status, body, footer string) string {
 				if strings.HasPrefix(line, "▶ ") {
 					line = m.band(prismSelectedCard, line, width)
 				} else {
-					line = m.dialogLine(line)
+					line = m.dialogLine(line, width)
 				}
 			}
 		}
@@ -311,7 +311,10 @@ func (m *Model) footerBand(footer string, width int) string {
 // dialogLine gives palette input, warnings and dialog headings their Midnight
 // Aviary treatment after the frame has sanitized the plain text. Styling here
 // keeps untrusted content sanitized while still reading as part of the system.
-func (m *Model) dialogLine(line string) string {
+func (m *Model) dialogLine(line string, width int) string {
+	if line == "" {
+		return line
+	}
 	trimmed := strings.TrimLeft(line, " ")
 	indent := line[:len(line)-len(trimmed)]
 	switch {
@@ -320,13 +323,142 @@ func (m *Model) dialogLine(line string) string {
 	case strings.HasPrefix(trimmed, "✦ "):
 		return indent + m.paint(prismAccent, trimmed)
 	case strings.HasPrefix(trimmed, "> "):
-		return indent + m.paint(prismInput, trimmed)
+		if !m.color {
+			return line
+		}
+		return m.band(prismInput, line, width)
 	case strings.HasPrefix(trimmed, "Warning: "):
 		return indent + m.paint(prismWarning, trimmed)
+	case strings.HasPrefix(trimmed, "Error: "):
+		return indent + m.paint(prismAlert, trimmed)
 	case strings.HasPrefix(trimmed, "Locked by "), strings.HasPrefix(trimmed, "Draft retained: "):
 		return indent + m.paint(prismAlert, trimmed)
+	case strings.HasPrefix(trimmed, "! "):
+		return indent + m.paint(prismWarning, trimmed)
+	}
+	switch m.mode {
+	case ModePalette:
+		if styled, ok := m.stylePaletteRow(line); ok {
+			return styled
+		}
+	case ModeAction:
+		if styled, ok := m.styleActionRow(line); ok {
+			return styled
+		}
+	case ModeLinks:
+		if styled, ok := m.styleLinkRow(line); ok {
+			return styled
+		}
+		if styled, ok := m.styleLinkChoiceRow(line); ok {
+			return styled
+		}
+	case ModePrompt:
+		if strings.HasPrefix(trimmed, "↑/↓ scroll choices") {
+			return indent + m.paint(prismMuted, trimmed)
+		}
 	}
 	return line
+}
+
+// styleActionRow gives unselected contextual-action rows the same Paper title
+// and Mist detail hierarchy as palette results while preserving the textual
+// (unavailable) suffix.
+func (m *Model) styleActionRow(line string) (string, bool) {
+	if !strings.HasPrefix(line, "  ") || len(line) <= 2 {
+		return "", false
+	}
+	content := line[2:]
+	suffix := ""
+	if index := strings.Index(content, "  (unavailable)"); index >= 0 {
+		suffix = content[index:]
+		content = content[:index]
+	}
+	title, detail, found := strings.Cut(content, " · ")
+	var out strings.Builder
+	out.WriteString("  ")
+	out.WriteString(m.paint(flightRowTitle, title))
+	if found {
+		out.WriteString(" · ")
+		out.WriteString(m.paint(flightRowDetail, detail))
+	}
+	if suffix != "" {
+		out.WriteString(m.paint(prismWarning, suffix))
+	}
+	return out.String(), true
+}
+
+// styleLinkRow colors an unselected wiki-link row: Cyan reference, status in
+// Mint/Mango/Coral by meaning, and Mist path detail.
+func (m *Model) styleLinkRow(line string) (string, bool) {
+	if !strings.HasPrefix(line, "  [[") {
+		return "", false
+	}
+	body := line[2:]
+	end := strings.Index(body, "]]")
+	if end < 0 {
+		return "", false
+	}
+	reference := body[:end+2]
+	rest := body[len(reference):]
+	var out strings.Builder
+	out.WriteString("  ")
+	out.WriteString(m.paint(flightRowBoard, reference))
+	pieces := strings.Split(rest, "  ")
+	for index, piece := range pieces {
+		if index > 0 {
+			out.WriteString("  ")
+		}
+		if piece == "" {
+			continue
+		}
+		style := flightRowDetail
+		if index == 1 {
+			switch piece {
+			case "found":
+				style = flightRowNote
+			case "ambiguous":
+				style = prismWarning
+			default:
+				style = flightRowRecovery
+			}
+		}
+		out.WriteString(m.paint(style, piece))
+	}
+	return out.String(), true
+}
+
+// styleLinkChoiceRow colors an unselected explicit link target row while
+// keeping the numbered textual marker and fragment.
+func (m *Model) styleLinkChoiceRow(line string) (string, bool) {
+	if !strings.HasPrefix(line, "  ") || len(line) <= 2 {
+		return "", false
+	}
+	body := line[2:]
+	dot := strings.Index(body, ". ")
+	if dot <= 0 || dot > 2 {
+		return "", false
+	}
+	for _, r := range body[:dot] {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	number := body[:dot+2]
+	rest := body[dot+2:]
+	label := rest
+	fragment := ""
+	if index := strings.Index(rest, "  #"); index >= 0 {
+		label = rest[:index]
+		fragment = rest[index:]
+	}
+	var out strings.Builder
+	out.WriteString("  ")
+	out.WriteString(m.paint(flightRowCommand, number))
+	out.WriteString(m.paint(flightRowTitle, label))
+	if fragment != "" {
+		out.WriteString(m.paint(flightRowPath, fragment))
+	}
+	return out.String(), true
 }
 
 // laneAccent picks a deterministic bright heading band for the lane at its
@@ -870,6 +1002,10 @@ func (m *Model) renderHelp() string {
 
 func (m *Model) renderPalette() string {
 	items := m.rankedPaletteItems()
+	width := m.width
+	if width <= 0 {
+		width = 100
+	}
 	var body strings.Builder
 	query := ""
 	if m.palette != nil {
@@ -883,11 +1019,8 @@ func (m *Model) renderPalette() string {
 	limit := max(1, m.bodyHeight()-4)
 	for index := start; index < min(start+limit, len(items)); index++ {
 		item := items[index]
-		marker := "  "
-		if m.palette != nil && index == m.palette.cursor {
-			marker = "▶ "
-		}
-		body.WriteString(marker + m.paletteItemTitle(item) + "  [" + item.Kind + "]\n")
+		selected := m.palette != nil && index == m.palette.cursor
+		body.WriteString(m.paletteRow(item, selected, width) + "\n")
 	}
 	title := "Crow · Command palette"
 	status := "Type to search commands, boards, views and authorized notes."
@@ -895,15 +1028,22 @@ func (m *Model) renderPalette() string {
 		title = "Crow · Jump to board"
 		status = "Type to filter Kanban boards · enter opens"
 	}
+	scanning := m.palette != nil && m.palette.scanning
 	if len(items) == 0 {
 		if m.palette != nil && m.palette.boardsOnly {
-			if m.palette.scanning {
-				body.WriteString("Scanning authorized paths for Kanban boards…\n")
+			if scanning {
+				body.WriteString("✦ Scanning authorized paths for Kanban boards…\n")
+				body.WriteString("  Boards appear here as they are discovered; keep typing to narrow the list.\n")
 			} else {
 				body.WriteString("No Kanban boards are available. Esc closes the board jump.\n")
+				body.WriteString("✦ Next: authorize a vault containing a Kanban board, or use Open Obsidian board.\n")
 			}
+		} else if scanning {
+			body.WriteString("✦ Scanning authorized paths for Kanban boards…\n")
+			body.WriteString("  Boards appear here as they are discovered; keep typing to narrow the list.\n")
 		} else {
 			body.WriteString("No matching destinations. Esc closes the palette.\n")
+			body.WriteString("✦ Next: try a board title or command name; Ctrl+U clears the search.\n")
 		}
 	}
 	if m.palette != nil {
