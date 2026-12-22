@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -37,6 +38,27 @@ func TestSettingsCLIPersistsDefaultAgentProvider(t *testing.T) {
 	code, _, errOut = run(t, env, "settings", "set", "--agent-provider", "not-a-provider")
 	if code == 0 || !strings.Contains(errOut, "provider") {
 		t.Fatalf("invalid provider = %d %s, want a specific error", code, errOut)
+	}
+}
+
+func TestSettingsCLIShowReportsRolesConfigPath(t *testing.T) {
+	dir := t.TempDir()
+	rolesPath := filepath.Join(dir, "custom-roles.json")
+	env := automationEnv(t, dir, map[string]string{"CROW_ROLES_PATH": rolesPath})
+	code, out, errOut := run(t, env, "settings", "show", "--json")
+	if code != 0 {
+		t.Fatalf("show = %d %s", code, errOut)
+	}
+	var shown map[string]any
+	if err := json.Unmarshal([]byte(out), &shown); err != nil {
+		t.Fatal(err)
+	}
+	if shown["RolesConfigPath"] != rolesPath {
+		t.Fatalf("RolesConfigPath = %v, want %s", shown["RolesConfigPath"], rolesPath)
+	}
+	code, out, errOut = run(t, env, "settings", "show")
+	if code != 0 || !strings.Contains(out, rolesPath) {
+		t.Fatalf("settings text = %d %q %q", code, out, errOut)
 	}
 }
 

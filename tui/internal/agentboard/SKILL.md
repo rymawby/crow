@@ -200,6 +200,77 @@ changes that are not yours, leave them untouched and continue in the worktree.
 Record the worktree path and branch in the supporting note's Activity section. Do not remove the
 worktree or delete the branch unless the user asks.
 
+## Orchestrate a card end to end
+
+When the user asks in natural language to handle a card, infer the intent from their actual
+instructions. An explicit combined request such as "write that spec and implement" authorizes both
+phases, and this is a combined request with no second approval needed merely to start
+implementation. A spec-only request: do not implement, merge, or move the card to Done;
+finish the spec and stop. Ask only when an essential target, authorization or safety decision is
+unclear. A spec-only request is not permission to implement.
+
+1. **Spec and Spec column.** Keep or place the uniquely linked card in the existing `Spec` column
+   while recording the durable spec in its supporting note (use guarded `crow card body` with the
+   reviewed revision; preserve existing content and distinguish facts from proposals). Use
+   `crow card move --to Spec` with the exact existing heading for a guarded move. For an ambiguous
+   note link, destination heading, or board state, stop and ask for reconciliation; never create a
+   column or hand-edit the board around guards.
+2. **Move to Do before implementation.** A combined request continues once the spec is actionable:
+   move the same card to the existing `Do` column with `crow card move --to Do` (or the exact
+   existing active-work heading the user names). Use `crow card move` for guarded Spec/Do moves;
+   destination headings are freshly resolved by unique trimmed case-insensitive heading, never by a
+   stale `agent_card` line key. Do not change code before the move succeeds; if it cannot be made
+   safely, explain the blockage and stay in the last confirmed column.
+3. **Resolve roles before dispatch.** Use `crow card roles` with `--note PATH --json` (or pass
+   `--config`) to resolve all three roles. Role precedence is per-run override > per-card front matter
+   (`orchestrator`, `implementer`, `verifier` mappings with `harness`, `provider`, `model`) >
+   machine-local `roles.json` beside the workspace (or `CROW_ROLES_PATH`) > shipped defaults.
+   Surface the resolved identities and their provenance before dispatch. A present but incomplete
+   or invalid role mapping, unsupported harness, missing model or unavailable capability must be
+   reported and fail closed: no silent substitution and no rerouting to a convenient model. The
+   current conversation may act as the orchestrator only if its actual harness/provider/model
+   match the resolved role; otherwise request an appropriate harness-managed orchestrator or pause
+   with an explanation. Include the resolved run snapshot in the run record so later config edits
+   do not change an already-running role.
+4. **Worktree, branch and implementation.** Follow the worktree section below, then record the
+   repository, worktree, branch, base commit and role snapshot using
+   `crow orchestration run create --note PATH --board PATH --repository PATH --worktree PATH --branch NAME`.
+   Inspect `crow orchestration adapters --json` for capability discovery; adapters use an explicit
+   argument vector and documented CLI flags, never an invented universal subagent API or a shell
+   command string. Start the configured implementation role with `crow orchestration run start
+   RUN_ID implementer --prompt-file FILE --json` (check installed help for the exact flags).
+   Follow TDD: write meaningful failing behavior tests, observe the red failure, implement,
+   rerun tests and refactor. Record actual commands and outcomes as evidence; never invent
+   red/green results. A start is persisted before launch. If a start outcome is uncertain, stop
+   and reconcile actual harness state with `crow orchestration run reconcile`; never retry into a
+   duplicate. Cancellation/resumption are available only where the adapter advertises them.
+5. **Independent verification.** Dispatch an independent verifier role separate from the
+   implementation thread (a separate thread using the same model is acceptable; model diversity is not assumed).
+   Ask it to review the actual diff and spec acceptance criteria, run or check appropriate
+   verification, and report findings with evidence. Record accepted evidence with `crow
+   orchestration run evidence RUN_ID --kind verification --role verifier --summary TEXT --json`.
+   Address material findings and reverify. If independent delegation is unavailable, stop before
+   merge/Done and report the blocker instead of claiming independent review.
+6. **Merge to local `main` by default.** Unless the user explicitly said not to merge, verify the
+   exact repository, branch and commit, and merge with `crow orchestration run merge RUN_ID
+   --commit COMMIT --expected-main MAIN_COMMIT --json`. No push is implied or performed; no push
+   or remote branch change occurs. The merge requires a clean main checkout and clean feature
+   worktree. The merge fails closed on a dirty main checkout, dirty feature worktree, changed main since review,
+   conflict, missing main checkout, moved branch or merge already in progress; it never forces,
+   resets, overwrites, pushes or bypasses protections. On failure keep work and card in Do,
+   record the state and ask for recovery. If main already contains the verified commit, do not
+   merge again; report the verified commit and continue safe completion. If the user explicitly
+   said not to merge, record the exception with `crow orchestration run no-merge RUN_ID --reason
+   TEXT`; main stays untouched and completion remains possible after verification.
+7. **Record and complete.** Update the note with results, verification, merge commit or explicit
+   no-merge exception, and limitations, then call guarded `crow card complete` for the unique
+   linked task and unique Done column. Note recording, board movement, Git merge and completion
+   are separate durable operations with partial outcomes: report each confirmed result
+   accurately, never claim Done after a failed note write, and if merge succeeds but completion
+   fails do not merge again—report the verified commit and offer a safe completion retry. Update
+   the run phase to `done` only after completion is confirmed. A spec-only request or a completed
+   spec is not a completed implementation.
+
 ## Complete implementation and move the card to Done
 
 Only after the requested implementation or bug fix and available verification are complete, explicitly

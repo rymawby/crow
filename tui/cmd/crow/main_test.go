@@ -35,6 +35,31 @@ func TestRunShowsUsageAndVersionWithoutLaunching(t *testing.T) {
 	if code := run([]string{"--help"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "capture-url") {
 		t.Errorf("help code/out = %d/%q", code, stdout.String())
 	}
+	help := stdout.String()
+	for _, want := range []string{"card create|status|move|body|complete|roles", "orchestration", "CROW_ROLES_PATH", "live agent session"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("usage missing %q:\n%s", want, help)
+		}
+	}
+}
+
+func TestRunDispatchesOrchestrationWithoutStartingTheUI(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CROW_WORKSPACE_PATH", filepath.Join(dir, "workspace.json"))
+	t.Setenv("CROW_SESSION_ROOT", filepath.Join(dir, "sessions"))
+	note := filepath.Join(dir, "Plan.md")
+	board := filepath.Join(dir, "Board.md")
+	if err := os.WriteFile(note, []byte("# Plan\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(board, []byte("---\nkanban-plugin: board\n---\n## Do\n- [ ] [[Plan]]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"orchestration", "run", "create", "--id", "main-dispatch", "--note", note, "--board", board, "--json"}, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), `"id": "main-dispatch"`) {
+		t.Fatalf("orchestration dispatch code/out/err = %d/%q/%q", code, stdout.String(), stderr.String())
+	}
 }
 
 func TestRunDispatchesHeadlessAutomationAndSettingsWithoutStartingTheUI(t *testing.T) {

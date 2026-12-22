@@ -27,7 +27,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, "crow terminal "+version)
 			return 0
 		case "capture", "capture-url", "handle-url", "inbox", "card", "link", "linkage", "migrate-native",
-			"automation", "settings", "t3", "host":
+			"automation", "settings", "orchestration", "t3", "host":
 			return cli.Run(args, cli.Env{Stdout: stdout, Stderr: stderr, Stdin: os.Stdin})
 		}
 	}
@@ -65,7 +65,10 @@ Usage:
   crow capture-url <url>       handle one crow://add-card URL
   crow handle-url <url>        route crow:// and linkage:// at the OS edge
   crow inbox list|file|remove|resume|cancel
-  crow card create|status      create linked agent cards and update lifecycle metadata
+  crow card create|status|move|body|complete|roles
+                               guarded card creation, lifecycle, moves and role resolution
+  crow orchestration run|adapters
+                               role run records, harness adapters and guarded local merge
   crow link import|list|open   import or open Linkage references
   crow migrate-native <copy>   explicitly import a native Crow workspace copy
   crow automation status|acknowledge|dispatch|poll|complete
@@ -90,11 +93,12 @@ Environment:
   CROW_SESSION_ROOT            session host state/transcripts root (default: sessions beside workspace)
   CROW_KEYBINDINGS_PATH        session keybindings JSON (default: keybindings.json beside workspace)
   CROW_PROJECT_FOLDERS_PATH    project-name-to-folder JSON (default: project-folders.json beside workspace)
+  CROW_ROLES_PATH              role model configuration JSON (default: roles.json beside workspace)
   VISUAL / EDITOR              editor used for explicit card editing (default vi)
 
 Keys in the TUI:
   arrows / h j k l             navigate
-  enter                        open the focused card
+  enter                        open the focused card; reconnect a card's live agent session
   e                            edit in an isolated draft with a guarded save
   shift+arrows or shift+h j k l  move a card left/down/up/right
   shift+backspace                delete the focused board card

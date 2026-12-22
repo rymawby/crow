@@ -1,5 +1,6 @@
 # Architecture decision records
 
+- [035 — Board orchestration, role models and guarded local merge](035-board-orchestration-roles-and-merge.md)
 - [034 — Provisional board intake and explicit implementation completion](034-provisional-intake-and-completion.md)
 - [033 — Retire the native macOS Swift/AppKit app and macOS helper adapters](033-retire-native-macos-app.md)
 - [030 — Agent board skill, launch origin and lifecycle metadata](030-agent-board-skill-and-lifecycle.md)

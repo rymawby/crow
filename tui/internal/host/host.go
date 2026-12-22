@@ -15,6 +15,7 @@ import (
 	"crow/tui/internal/agents"
 	"crow/tui/internal/automation"
 	"crow/tui/internal/handoff"
+	"crow/tui/internal/orchestration"
 	"crow/tui/internal/workspace"
 )
 
@@ -64,6 +65,7 @@ type Settings struct {
 	Projects             []handoff.Project
 	CLIAvailable         bool
 	AgentDefaultProvider agents.ProviderID
+	RolesConfigPath      string
 }
 
 type SettingsUpdate struct {
@@ -181,6 +183,7 @@ func (h *Host) Settings() (Settings, error) {
 		Projects:             h.loadProjects(),
 		CLIAvailable:         strings.TrimSpace(h.cliPath) != "",
 		AgentDefaultProvider: provider,
+		RolesConfigPath:      orchestration.DefaultRolesPath(h.workspacePath, h.getenv),
 	}, nil
 }
 

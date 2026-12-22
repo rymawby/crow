@@ -1012,15 +1012,13 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "enter":
-		m.openSelectedDetail()
-		return nil
+		return m.openSelectedOrActiveSession()
 	case "tab":
 		m.moveSelection(1, 0)
 		return nil
 	}
 	if msg.Code == tea.KeyEnter {
-		m.openSelectedDetail()
-		return nil
+		return m.openSelectedOrActiveSession()
 	}
 	if msg.Code == tea.KeyEscape {
 		if m.activeFilter() != "" {

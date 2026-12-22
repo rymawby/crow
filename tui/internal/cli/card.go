@@ -16,7 +16,7 @@ import (
 
 func runCard(args []string, env Env) int {
 	if len(args) == 0 {
-		return fail(env, errors.New("card needs create, status, complete, body, intake-context or intake-create"))
+		return fail(env, errors.New("card needs create, status, complete, body, move, roles, intake-context or intake-create"))
 	}
 	if (len(args) == 1 && (args[0] == "--help" || args[0] == "-h")) ||
 		(len(args) == 2 && (args[1] == "--help" || args[1] == "-h")) {
@@ -36,12 +36,16 @@ func runCard(args []string, env Env) int {
 		return cardComplete(args[1:], env, h)
 	case "body":
 		return cardBody(args[1:], env, h)
+	case "move":
+		return cardMove(args[1:], env, h)
+	case "roles":
+		return cardRoles(args[1:], env)
 	case "intake-context":
 		return cardIntakeContext(args[1:], env)
 	case "intake-create":
 		return cardIntakeCreate(args[1:], env, h)
 	default:
-		return fail(env, fmt.Errorf("unknown card command %q; choose create, status, complete, body, intake-context or intake-create", args[0]))
+		return fail(env, fmt.Errorf("unknown card command %q; choose create, status, complete, body, move, roles, intake-context or intake-create", args[0]))
 	}
 }
 
@@ -91,6 +95,66 @@ func cardCreate(args []string, env Env, h *host.Host) int {
 		return 0
 	}
 	fmt.Fprintf(env.Stdout, "Created %s in %s column %d. Card: %s\n", result.NotePath, result.BoardPath, ordinal, result.CardKey)
+	return 0
+}
+
+func cardMove(args []string, env Env, h *host.Host) int {
+	flags := flag.NewFlagSet("card move", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	note := flags.String("note", strings.TrimSpace(env.Getenv("CROW_CARD_NOTE")), "supporting Markdown note")
+	board := flags.String("board", strings.TrimSpace(env.Getenv("CROW_BOARD_PATH")), "originating board path")
+	to := flags.String("to", "", "unique existing destination column heading")
+	expected := flags.String("expected", "", "optional reviewed SHA-256 board revision")
+	asJSON := flags.Bool("json", false, "print JSON")
+	flagArgs, positionals := splitArgs(flags, args)
+	if err := flags.Parse(flagArgs); err != nil {
+		return fail(env, err)
+	}
+	if len(positionals) != 0 {
+		return fail(env, errors.New("card move accepts flags only"))
+	}
+	if strings.TrimSpace(*note) == "" || strings.TrimSpace(*board) == "" {
+		return fail(env, errors.New("card move requires both --note and --board (or CROW_CARD_NOTE and CROW_BOARD_PATH)"))
+	}
+	if strings.TrimSpace(*to) == "" {
+		return fail(env, errors.New("card move requires --to with an existing destination column heading"))
+	}
+	var revision safeio.Revision
+	if strings.TrimSpace(*expected) != "" {
+		parsed, err := parseCardBodyRevision(*expected)
+		if err != nil {
+			return fail(env, errors.New("--expected must be a 64-character SHA-256 board revision"))
+		}
+		revision = parsed
+	}
+	outcome, err := agentboard.Move(agentboard.MoveRequest{
+		NotePath: *note, BoardPath: *board, Destination: *to, Expected: revision,
+		Guard: h.GuardAgentBoard,
+	})
+	if err != nil {
+		if *asJSON {
+			output(env, map[string]any{
+				"notePath": outcome.NotePath, "boardPath": outcome.BoardPath,
+				"destination": outcome.Destination, "sourceColumn": outcome.SourceColumn,
+				"moved": outcome.Moved, "alreadyThere": outcome.AlreadyThere,
+				"error": err.Error(),
+			})
+		}
+		return fail(env, err)
+	}
+	if *asJSON {
+		output(env, map[string]any{
+			"notePath": outcome.NotePath, "boardPath": outcome.BoardPath,
+			"destination": outcome.Destination, "sourceColumn": outcome.SourceColumn,
+			"moved": outcome.Moved, "alreadyThere": outcome.AlreadyThere,
+		})
+		return 0
+	}
+	if outcome.AlreadyThere {
+		fmt.Fprintf(env.Stdout, "The board task for %s is already in %s; the board was not rewritten.\n", outcome.NotePath, outcome.Destination)
+	} else {
+		fmt.Fprintf(env.Stdout, "Moved the board task for %s from %s to %s in %s.\n", outcome.NotePath, outcome.SourceColumn, outcome.Destination, outcome.BoardPath)
+	}
 	return 0
 }
 

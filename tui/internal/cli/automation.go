@@ -283,6 +283,7 @@ func runSettings(args []string, env Env) int {
 		fmt.Fprintf(env.Stdout, "t3Projects: %s\n", settings.T3ProjectsPath)
 		fmt.Fprintf(env.Stdout, "t3CLI: %s\n", settings.T3CLIPath)
 		fmt.Fprintf(env.Stdout, "agentDefaultProvider: %s\n", settings.AgentDefaultProvider)
+		fmt.Fprintf(env.Stdout, "rolesConfigPath: %s\n", settings.RolesConfigPath)
 		fmt.Fprintf(env.Stdout, "t3ProjectsConfigured: %d\n", len(settings.Projects))
 		return 0
 	case "set":

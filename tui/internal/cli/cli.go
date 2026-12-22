@@ -25,6 +25,7 @@ import (
 	"crow/tui/internal/linkage"
 	"crow/tui/internal/locks"
 	"crow/tui/internal/markdown"
+	"crow/tui/internal/orchestration"
 	"crow/tui/internal/workspace"
 	"crow/tui/platform/bookmarks"
 	platformcapture "crow/tui/platform/capture"
@@ -50,6 +51,10 @@ type Env struct {
 	T3Launcher     automation.T3Launcher
 	T3Runner       handoff.Runner
 	T3CLI          *handoff.CLI
+	// Orchestration harness injection. Tests supply deterministic adapters;
+	// production builds documented CLI adapters and never starts a shell.
+	OrchestrationAdapters         map[string]orchestration.Adapter
+	OrchestrationExecutableExists func(string) bool
 }
 
 // Run executes one command and returns a process exit code. 0 is success, 2 is
@@ -75,6 +80,8 @@ func Run(args []string, env Env) int {
 		return runAutomation(args[1:], env)
 	case "settings":
 		return runSettings(args[1:], env)
+	case "orchestration":
+		return runOrchestration(args[1:], env)
 	case "t3":
 		return runT3(args[1:], env)
 	case "host":
@@ -749,6 +756,10 @@ Usage:
                        [--note PATH] [--detail TEXT] [--json]
   crow card body --expected SHA256 [--note PATH] [--file PATH] [--json]
                        (replacement Markdown body from stdin or --file)
+  crow card move --to <existing-column-heading> [--note PATH] [--board PATH]
+                       [--expected SHA256] [--json]
+  crow card roles [--note PATH] [--config PATH] [--json]
+                       [--override role=harness/provider/model ...]
   crow card complete --result TEXT [--verification TEXT] [--limitations TEXT]
                        [--note PATH] [--board PATH] [--json]
   crow link import [--plist PATH] [--json]
@@ -770,6 +781,27 @@ Usage:
                       [--rule ID] [--json]
   crow automation poll [--json]
   crow automation complete --run <id> [--json]
+  crow orchestration adapters [--json]
+  crow orchestration run create --note PATH --board PATH [--id ID]
+                       [--repository PATH] [--worktree PATH] [--branch NAME]
+                       [--base COMMIT] [--phase PHASE] [--config PATH]
+                       [--override role=harness,provider,model] [--json]
+  crow orchestration run show <id> [--json] | list [--json]
+  crow orchestration run phase <id> <phase> [--json]
+  crow orchestration run evidence <id> --kind KIND --summary TEXT
+                       [--role ROLE] [--commit SHA] [--json]
+  crow orchestration run start <id> <role> (--prompt TEXT | --prompt-file PATH)
+                       [--workdir DIR] [--json]
+  crow orchestration run status <id> <role> [--json]
+  crow orchestration run cancel <id> <role> [--json]
+  crow orchestration run resume <id> <role> (--prompt TEXT | --prompt-file PATH)
+                       [--workdir DIR] [--json]
+  crow orchestration run reconcile <id> <role> --state STATE [--thread ID]
+                       [--detail TEXT] [--json]
+  crow orchestration run merge <id> --commit SHA --expected-main SHA
+                       [--repository PATH] [--main-worktree PATH]
+                       [--worktree PATH] [--branch NAME] [--json]
+  crow orchestration run no-merge <id> --reason TEXT [--json]
   crow settings show [--json]
   crow settings set [--automation-folder DIR] [--t3-projects PATH] [--agent-provider pi|codex|claude|opencode]
                       [--t3-cli PATH] [--json]
@@ -788,6 +820,8 @@ CROW_WORKSPACE_PATH selects the terminal workspace. Intake journals are stored
 under the session host root. CROW_CAPTURE_STAGING,
 CROW_CAPTURE_ATTACHMENTS, CROW_INBOX_FOLDER, CROW_SESSION_ROOT,
 CROW_KEYBINDINGS_PATH and CROW_PROJECT_FOLDERS_PATH override the matching roots.
+Roles resolve from optional note front matter orchestrator/implementer/verifier,
+roles.json beside the workspace or CROW_ROLES_PATH, then shipped defaults.
 Crow agent sessions also supply CROW_CARD_NOTE, CROW_CARD_KEY, CROW_BOARD_PATH,
 CROW_COLUMN_KEY, CROW_BOARD_COLUMN, CROW_SESSION_KEY and CROW_CLI_PATH.
 `
