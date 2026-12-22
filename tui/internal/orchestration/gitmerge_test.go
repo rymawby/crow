@@ -273,7 +273,9 @@ func TestCoordinatorMergeRunRecordsOutcomesAndRecoversIdempotently(t *testing.T)
 	run.Repository = fixture.dir
 	run.Worktree = ""
 	run.Branch = fixture.featureBranch
+	run.Commit = fixture.featureCommit
 	run.BaseCommit = fixture.featureCommit
+	run.Evidence = []Evidence{{Kind: "verification", Role: RoleVerifier, Summary: "independent review passed", Commit: fixture.featureCommit, Accepted: true}}
 	if err := store.Save(run); err != nil {
 		t.Fatal(err)
 	}
@@ -303,6 +305,8 @@ func TestCoordinatorMergeRunRecordsOutcomesAndRecoversIdempotently(t *testing.T)
 	crashRun.Repository = fixture.dir
 	crashRun.Worktree = ""
 	crashRun.Branch = fixture.featureBranch
+	crashRun.Commit = fixture.featureCommit
+	crashRun.Evidence = []Evidence{{Kind: "verification", Role: RoleVerifier, Summary: "independent review passed", Commit: fixture.featureCommit, Accepted: true}}
 	crashRun.Merge = MergeState{Status: MergeMerging, Commit: fixture.featureCommit}
 	if err := store.Save(crashRun); err != nil {
 		t.Fatal(err)
@@ -350,6 +354,8 @@ func TestCoordinatorMergeRunRecordsConflictUncertainChangedMainAndNoMerge(t *tes
 		run.Repository = fixture.dir
 		run.Worktree = ""
 		run.Branch = "conflict-feature"
+		run.Commit = commit
+		run.Evidence = []Evidence{{Kind: "verification", Role: RoleVerifier, Summary: "independent review passed", Commit: commit, Accepted: true}}
 		if err := store.Save(run); err != nil {
 			t.Fatal(err)
 		}
@@ -392,6 +398,8 @@ func TestCoordinatorMergeRunRecordsConflictUncertainChangedMainAndNoMerge(t *tes
 		run.Repository = fixture.dir
 		run.Worktree = ""
 		run.Branch = "conflict-feature"
+		run.Commit = commit
+		run.Evidence = []Evidence{{Kind: "verification", Role: RoleVerifier, Summary: "independent review passed", Commit: commit, Accepted: true}}
 		run.Merge = MergeState{Status: MergeMerging, Commit: commit}
 		if err := store.Save(run); err != nil {
 			t.Fatal(err)
@@ -423,6 +431,8 @@ func TestCoordinatorMergeRunRecordsConflictUncertainChangedMainAndNoMerge(t *tes
 		run.Repository = fixture.dir
 		run.Worktree = ""
 		run.Branch = fixture.featureBranch
+		run.Commit = fixture.featureCommit
+		run.Evidence = []Evidence{{Kind: "verification", Role: RoleVerifier, Summary: "independent review passed", Commit: fixture.featureCommit, Accepted: true}}
 		if err := store.Save(run); err != nil {
 			t.Fatal(err)
 		}
@@ -453,6 +463,169 @@ func TestCoordinatorMergeRunRecordsConflictUncertainChangedMainAndNoMerge(t *tes
 		}
 		if got := gitCommand(t, fixture.dir, "rev-parse", "main"); got != changed {
 			t.Fatalf("no-merge changed main to %s", got)
+		}
+	})
+}
+
+func TestMergeRunRequiresVerificationEvidenceAndImmutableRunTarget(t *testing.T) {
+	setup := func(t *testing.T) (gitFixture, *Store, *Run, *Coordinator) {
+		t.Helper()
+		fixture := newGitFixture(t)
+		store := NewStore(t.TempDir())
+		run := sampleRun(t, "run-gated")
+		run.Repository = fixture.dir
+		run.Worktree = ""
+		run.Branch = fixture.featureBranch
+		run.Commit = fixture.featureCommit
+		if err := store.Save(run); err != nil {
+			t.Fatal(err)
+		}
+		return fixture, store, run, NewCoordinator(store, nil)
+	}
+	assertMainUnchanged := func(t *testing.T, fixture gitFixture) {
+		t.Helper()
+		if got := gitCommand(t, fixture.dir, "rev-parse", "main"); got != fixture.mainHead {
+			t.Fatalf("main moved to %s, want untouched %s", got, fixture.mainHead)
+		}
+		if status := gitCommand(t, fixture.dir, "status", "--porcelain"); status != "" {
+			t.Fatalf("main left dirty:\n%s", status)
+		}
+	}
+
+	t.Run("missing evidence", func(t *testing.T) {
+		fixture, store, run, coordinator := setup(t)
+		_, err := coordinator.MergeRun(run.ID, MergeRequest{ExpectedMain: fixture.mainHead})
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "verification evidence") {
+			t.Fatalf("merge without evidence error = %v", err)
+		}
+		assertMainUnchanged(t, fixture)
+		loaded, _ := store.Load(run.ID)
+		if loaded.Merge.Status != MergeNotRequested {
+			t.Fatalf("merge state after gate refusal = %+v, want not-requested", loaded.Merge)
+		}
+	})
+
+	t.Run("implementer evidence is not independent verification", func(t *testing.T) {
+		fixture, store, run, coordinator := setup(t)
+		run.Evidence = []Evidence{{Kind: "verification", Role: RoleImplementer, Summary: "self reviewed", Commit: fixture.featureCommit, Accepted: true}}
+		if err := store.Save(run); err != nil {
+			t.Fatal(err)
+		}
+		_, err := coordinator.MergeRun(run.ID, MergeRequest{ExpectedMain: fixture.mainHead})
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "verification evidence") {
+			t.Fatalf("implementer evidence error = %v", err)
+		}
+		assertMainUnchanged(t, fixture)
+	})
+
+	t.Run("unaccepted verifier evidence", func(t *testing.T) {
+		fixture, store, run, coordinator := setup(t)
+		run.Evidence = []Evidence{{Kind: "verification", Role: RoleVerifier, Summary: "pending review", Commit: fixture.featureCommit, Accepted: false}}
+		if err := store.Save(run); err != nil {
+			t.Fatal(err)
+		}
+		_, err := coordinator.MergeRun(run.ID, MergeRequest{ExpectedMain: fixture.mainHead})
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "verification evidence") {
+			t.Fatalf("unaccepted evidence error = %v", err)
+		}
+		assertMainUnchanged(t, fixture)
+	})
+
+	t.Run("verification evidence for another commit", func(t *testing.T) {
+		fixture, store, run, coordinator := setup(t)
+		run.Evidence = []Evidence{{Kind: "verification", Role: RoleVerifier, Summary: "reviewed other", Commit: "deadbeef", Accepted: true}}
+		if err := store.Save(run); err != nil {
+			t.Fatal(err)
+		}
+		_, err := coordinator.MergeRun(run.ID, MergeRequest{ExpectedMain: fixture.mainHead})
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "verification evidence") {
+			t.Fatalf("wrong-commit evidence error = %v", err)
+		}
+		assertMainUnchanged(t, fixture)
+	})
+
+	t.Run("caller cannot retarget repository branch or commit", func(t *testing.T) {
+		fixture, store, run, coordinator := setup(t)
+		run.Evidence = []Evidence{{Kind: "verification", Role: RoleVerifier, Summary: "independent review passed", Commit: fixture.featureCommit, Accepted: true}}
+		if err := store.Save(run); err != nil {
+			t.Fatal(err)
+		}
+		otherRepo := filepath.Join(filepath.Dir(fixture.dir), "other-repo")
+		if err := os.MkdirAll(otherRepo, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cases := []MergeRequest{
+			{ExpectedMain: fixture.mainHead, Commit: fixture.mainHead},
+			{ExpectedMain: fixture.mainHead, Branch: "main"},
+			{ExpectedMain: fixture.mainHead, Repository: otherRepo},
+			{ExpectedMain: fixture.mainHead, Worktree: otherRepo},
+		}
+		for _, request := range cases {
+			_, err := coordinator.MergeRun(run.ID, request)
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "immutable") && !strings.Contains(strings.ToLower(err.Error()), "does not match") {
+				t.Fatalf("retarget request %+v error = %v", request, err)
+			}
+			assertMainUnchanged(t, fixture)
+		}
+	})
+
+	t.Run("run target fields are required", func(t *testing.T) {
+		for _, field := range []string{"repository", "branch", "commit"} {
+			fixture, store, run, coordinator := setup(t)
+			switch field {
+			case "repository":
+				run.Repository = ""
+			case "branch":
+				run.Branch = ""
+			case "commit":
+				run.Commit = ""
+			}
+			run.Evidence = []Evidence{{Kind: "verification", Role: RoleVerifier, Summary: "ok", Commit: fixture.featureCommit, Accepted: true}}
+			if err := store.Save(run); err != nil {
+				t.Fatal(err)
+			}
+			_, err := coordinator.MergeRun(run.ID, MergeRequest{ExpectedMain: fixture.mainHead})
+			if err == nil {
+				t.Fatalf("missing %s did not fail closed", field)
+			}
+			assertMainUnchanged(t, fixture)
+		}
+	})
+
+	t.Run("bind target once then verified merge", func(t *testing.T) {
+		fixture := newGitFixture(t)
+		store := NewStore(t.TempDir())
+		run := sampleRun(t, "run-bind")
+		run.Repository = ""
+		run.Worktree = ""
+		run.Branch = ""
+		run.Commit = ""
+		if err := store.Save(run); err != nil {
+			t.Fatal(err)
+		}
+		coordinator := NewCoordinator(store, nil)
+		target := RunTarget{Repository: fixture.dir, Branch: fixture.featureBranch, Commit: fixture.featureCommit}
+		if err := coordinator.BindRunTarget(run.ID, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := coordinator.BindRunTarget(run.ID, RunTarget{Repository: fixture.dir, Branch: "feature/other", Commit: fixture.featureCommit}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "immutable") {
+			t.Fatalf("changing bound branch error = %v", err)
+		}
+		if _, err := coordinator.MergeRun(run.ID, MergeRequest{ExpectedMain: fixture.mainHead}); err == nil || !strings.Contains(strings.ToLower(err.Error()), "verification evidence") {
+			t.Fatalf("merge before binding verifier evidence error = %v", err)
+		}
+		if _, err := coordinator.AcceptEvidence(run.ID, Evidence{Kind: "verification", Role: RoleVerifier, Summary: "independent review passed", Commit: fixture.featureCommit}); err != nil {
+			t.Fatal(err)
+		}
+		result, err := coordinator.MergeRun(run.ID, MergeRequest{ExpectedMain: fixture.mainHead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.Merged || result.Commit != fixture.featureCommit {
+			t.Fatalf("verified merge result = %+v", result)
+		}
+		if got := gitCommand(t, fixture.dir, "rev-parse", "main"); got != result.MergeCommit {
+			t.Fatalf("main = %s, want %s", got, result.MergeCommit)
 		}
 	})
 }

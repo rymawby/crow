@@ -31,16 +31,44 @@ func runOrchestration(args []string, env Env) int {
 		return runOrchestrationRun(args[1:], env)
 	case "adapters":
 		return orchestrationAdapters(args[1:], env)
+	case "worker":
+		return orchestrationWorker(args[1:], env)
 	default:
-		return fail(env, fmt.Errorf("unknown orchestration command %q; choose run or adapters", args[0]))
+		return fail(env, fmt.Errorf("unknown orchestration command %q; choose run, adapters or worker", args[0]))
 	}
 }
 
-func orchestrationAdaptersFor(env Env) map[string]orchestration.Adapter {
+func orchestrationAdaptersFor(env Env) (map[string]orchestration.Adapter, error) {
 	if env.OrchestrationAdapters != nil {
-		return env.OrchestrationAdapters
+		return env.OrchestrationAdapters, nil
 	}
-	return orchestration.DefaultAdapters(&orchestration.OSProcessLauncher{}, env.OrchestrationExecutableExists, nil)
+	root, err := hostRoot(env, "")
+	if err != nil {
+		return nil, err
+	}
+	return orchestration.NewDurableAdapters(orchestration.DurableOptions{
+		StateDir:         filepath.Join(root, "orchestration", "adapters"),
+		ExecutableExists: env.OrchestrationExecutableExists,
+	})
+}
+
+func orchestrationWorker(args []string, env Env) int {
+	flags := flag.NewFlagSet("orchestration worker", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	threadState := flags.String("thread-state", "", "private harness thread state path")
+	job := flags.String("job", "", "private harness job path")
+	flagArgs, positionals := splitArgs(flags, args)
+	if err := flags.Parse(flagArgs); err != nil {
+		return fail(env, err)
+	}
+	if len(positionals) != 0 {
+		return fail(env, errors.New("orchestration worker accepts flags only"))
+	}
+	if err := orchestration.RunWorker(*threadState, *job); err != nil {
+		fmt.Fprintln(env.Stderr, "crow orchestration worker:", err)
+		return 1
+	}
+	return 0
 }
 
 func orchestrationService(env Env) (*orchestration.Store, *orchestration.Coordinator, error) {
@@ -48,8 +76,12 @@ func orchestrationService(env Env) (*orchestration.Store, *orchestration.Coordin
 	if err != nil {
 		return nil, nil, err
 	}
+	adapters, err := orchestrationAdaptersFor(env)
+	if err != nil {
+		return nil, nil, err
+	}
 	store := orchestration.NewStore(orchestration.DefaultRunsDir(root))
-	coordinator := orchestration.NewCoordinator(store, orchestrationAdaptersFor(env))
+	coordinator := orchestration.NewCoordinator(store, adapters)
 	if env.Now != nil {
 		coordinator.Now = env.Now
 	}
@@ -67,7 +99,10 @@ func orchestrationAdapters(args []string, env Env) int {
 	if len(positionals) != 0 {
 		return fail(env, errors.New("orchestration adapters accepts flags only"))
 	}
-	adapters := orchestrationAdaptersFor(env)
+	adapters, err := orchestrationAdaptersFor(env)
+	if err != nil {
+		return fail(env, err)
+	}
 	names := make([]string, 0, len(adapters))
 	for name := range adapters {
 		names = append(names, name)
@@ -124,6 +159,10 @@ func runOrchestrationRun(args []string, env Env) int {
 		return orchestrationRunReconcile(args[1:], env)
 	case "merge":
 		return orchestrationRunMerge(args[1:], env)
+	case "bind":
+		return orchestrationRunBind(args[1:], env)
+	case "output":
+		return orchestrationRunOutput(args[1:], env)
 	case "no-merge":
 		return orchestrationRunNoMerge(args[1:], env)
 	default:
@@ -163,6 +202,7 @@ func orchestrationRunCreate(args []string, env Env) int {
 	repository := flags.String("repository", "", "repository path")
 	worktree := flags.String("worktree", "", "feature worktree path")
 	branch := flags.String("branch", "", "feature branch name")
+	commit := flags.String("commit", "", "verified implementation commit")
 	base := flags.String("base", "", "base commit")
 	phase := flags.String("phase", string(orchestration.PhasePending), "initial phase: pending, spec, do, verify, merge or done")
 	config := flags.String("config", "", "roles JSON path")
@@ -218,6 +258,7 @@ func orchestrationRunCreate(args []string, env Env) int {
 	run := &orchestration.Run{
 		Version: 1, ID: runID, NotePath: notePath, BoardPath: boardPath,
 		Repository: repositoryPath, Worktree: worktreePath, Branch: strings.TrimSpace(*branch),
+		Commit:     strings.ToLower(strings.TrimSpace(*commit)),
 		BaseCommit: strings.TrimSpace(*base), Phase: orchestration.Phase(strings.TrimSpace(*phase)),
 		Roles: resolution.Roles, Threads: map[orchestration.Role]orchestration.ThreadRecord{},
 		Merge:     orchestration.MergeState{Status: orchestration.MergeNotRequested},
@@ -514,11 +555,58 @@ func orchestrationRunStatus(args []string, env Env) int {
 	if err != nil {
 		return fail(env, err)
 	}
+	payload := map[string]any{
+		"threadId": status.ThreadID, "state": status.State, "detail": status.Detail,
+		"outputPath": status.OutputPath, "exitCode": status.ExitCode,
+	}
 	if *asJSON {
-		output(env, map[string]any{"threadId": status.ThreadID, "state": status.State, "detail": status.Detail})
+		output(env, payload)
 		return 0
 	}
-	fmt.Fprintf(env.Stdout, "%s thread %s: %s %s\n", role, status.ThreadID, status.State, status.Detail)
+	line := fmt.Sprintf("%s thread %s: %s %s", role, status.ThreadID, status.State, status.Detail)
+	if status.ExitCode != nil {
+		line += fmt.Sprintf(" exit=%d", *status.ExitCode)
+	}
+	if status.OutputPath != "" {
+		line += " output=" + status.OutputPath
+	}
+	fmt.Fprintln(env.Stdout, line)
+	return 0
+}
+
+func orchestrationRunOutput(args []string, env Env) int {
+	flags := flag.NewFlagSet("orchestration run output", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	maxBytes := flags.Int64("max-bytes", 262144, "maximum captured output bytes to return")
+	asJSON := flags.Bool("json", false, "print JSON")
+	flagArgs, positionals := splitArgs(flags, args)
+	if err := flags.Parse(flagArgs); err != nil {
+		return fail(env, err)
+	}
+	if len(positionals) != 2 {
+		return fail(env, errors.New("orchestration run output needs a run id and role"))
+	}
+	role, err := orchestration.ParseRole(positionals[1])
+	if err != nil {
+		return fail(env, err)
+	}
+	_, coordinator, err := orchestrationService(env)
+	if err != nil {
+		return fail(env, err)
+	}
+	outputValue, err := coordinator.ThreadOutput(positionals[0], role, *maxBytes)
+	if err != nil {
+		return fail(env, err)
+	}
+	if *asJSON {
+		output(env, outputValue)
+		return 0
+	}
+	fmt.Fprint(env.Stdout, outputValue.Output)
+	if outputValue.Truncated {
+		fmt.Fprintln(env.Stdout)
+		fmt.Fprintln(env.Stderr, "crow: captured output was truncated")
+	}
 	return 0
 }
 
@@ -632,6 +720,42 @@ func orchestrationRunReconcile(args []string, env Env) int {
 		return 0
 	}
 	fmt.Fprintf(env.Stdout, "Reconciled %s role for run %s as %s.\n", role, run.ID, *state)
+	return 0
+}
+
+func orchestrationRunBind(args []string, env Env) int {
+	flags := flag.NewFlagSet("orchestration run bind", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	repository := flags.String("repository", "", "immutable repository path")
+	worktree := flags.String("worktree", "", "immutable feature worktree path")
+	branch := flags.String("branch", "", "immutable feature branch name")
+	commit := flags.String("commit", "", "immutable verified implementation commit")
+	asJSON := flags.Bool("json", false, "print JSON")
+	flagArgs, positionals := splitArgs(flags, args)
+	if err := flags.Parse(flagArgs); err != nil {
+		return fail(env, err)
+	}
+	if len(positionals) != 1 {
+		return fail(env, errors.New("orchestration run bind needs one run id"))
+	}
+	store, coordinator, err := orchestrationService(env)
+	if err != nil {
+		return fail(env, err)
+	}
+	if err := coordinator.BindRunTarget(positionals[0], orchestration.RunTarget{
+		Repository: *repository, Worktree: *worktree, Branch: *branch, Commit: *commit,
+	}); err != nil {
+		return fail(env, err)
+	}
+	run, err := store.Load(positionals[0])
+	if err != nil {
+		return fail(env, err)
+	}
+	if *asJSON {
+		output(env, run)
+		return 0
+	}
+	fmt.Fprintf(env.Stdout, "Bound run %s to %s on %s at %s.\n", run.ID, run.Repository, run.Branch, run.Commit)
 	return 0
 }
 

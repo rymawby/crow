@@ -65,17 +65,38 @@ type ThreadRequest struct {
 }
 
 type ThreadStartResult struct {
-	ThreadID  string
-	Started   bool
-	Existing  bool
-	Uncertain bool
-	Message   string
+	ThreadID   string `json:"threadId,omitempty"`
+	Started    bool   `json:"started,omitempty"`
+	Existing   bool   `json:"existing,omitempty"`
+	Uncertain  bool   `json:"uncertain,omitempty"`
+	Message    string `json:"message,omitempty"`
+	OutputPath string `json:"outputPath,omitempty"`
 }
 
 type ThreadStatus struct {
-	ThreadID string
-	State    ThreadState
-	Detail   string
+	ThreadID   string      `json:"threadId,omitempty"`
+	State      ThreadState `json:"state,omitempty"`
+	Detail     string      `json:"detail,omitempty"`
+	OutputPath string      `json:"outputPath,omitempty"`
+	ExitCode   *int        `json:"exitCode,omitempty"`
+}
+
+// ThreadOutput is captured stdout/stderr from one harness thread, truncated to
+// the caller's byte budget. It never requires storing transcripts in run
+// records; the output file is private under the adapter state directory.
+type ThreadOutput struct {
+	ThreadID   string      `json:"threadId"`
+	State      ThreadState `json:"state"`
+	ExitCode   *int        `json:"exitCode,omitempty"`
+	OutputPath string      `json:"outputPath,omitempty"`
+	Output     string      `json:"output"`
+	Truncated  bool        `json:"truncated,omitempty"`
+}
+
+// OutputProvider is an optional adapter boundary for reading captured harness
+// process output across invocations.
+type OutputProvider interface {
+	Output(threadID string, maxBytes int64) (ThreadOutput, error)
 }
 
 // UncertainStartError reports that a launch may have happened but could not be
@@ -115,9 +136,11 @@ type Adapter interface {
 }
 
 type cliThread struct {
-	state   ThreadState
-	detail  string
-	process ProcessHandle
+	state    ThreadState
+	detail   string
+	process  ProcessHandle
+	output   []byte
+	exitCode *int
 }
 
 type CLIAdapter struct {
@@ -154,9 +177,9 @@ func defaultGenerateID() string {
 	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), fallbackIDCounter.Add(1))
 }
 
-// DefaultAdapters builds the documented CLI adapters for this machine. The
-// claude adapter stays unavailable because its non-interactive delegation
-// flags have not been verified here.
+// DefaultAdapters builds in-process command-vector test adapters. Production
+// crow CLI invocations use NewDurableAdapters so harness lifecycle state,
+// process ownership and captured output survive each CLI process exit.
 func DefaultAdapters(launcher ProcessLauncher, executableExists func(string) bool, generateID func() string) map[string]Adapter {
 	if launcher == nil {
 		launcher = &OSProcessLauncher{}
@@ -384,6 +407,9 @@ func (a *CLIAdapter) watch(threadID string, process ProcessHandle) {
 		return
 	}
 	thread.process = nil
+	code := outcome.ExitCode
+	thread.exitCode = &code
+	thread.output = append([]byte(nil), outcome.Output...)
 	if outcome.Err != nil || outcome.ExitCode != 0 {
 		thread.state = ThreadFailed
 		detail := fmt.Sprintf("exit %d", outcome.ExitCode)
@@ -452,7 +478,32 @@ func (a *CLIAdapter) Status(threadID string) (ThreadStatus, error) {
 	if thread == nil {
 		return ThreadStatus{ThreadID: threadID, State: ThreadUnknown}, fmt.Errorf("thread %q is not tracked by this adapter process", threadID)
 	}
-	return ThreadStatus{ThreadID: threadID, State: thread.state, Detail: thread.detail}, nil
+	var exitCode *int
+	if thread.exitCode != nil {
+		code := *thread.exitCode
+		exitCode = &code
+	}
+	return ThreadStatus{ThreadID: threadID, State: thread.state, Detail: thread.detail, ExitCode: exitCode}, nil
+}
+
+func (a *CLIAdapter) Output(threadID string, maxBytes int64) (ThreadOutput, error) {
+	status, err := a.Status(threadID)
+	if err != nil {
+		return ThreadOutput{}, err
+	}
+	a.mu.Lock()
+	thread := a.threads[threadID]
+	output := append([]byte(nil), thread.output...)
+	a.mu.Unlock()
+	truncated := false
+	if maxBytes > 0 && int64(len(output)) > maxBytes {
+		output = output[:maxBytes]
+		truncated = true
+	}
+	return ThreadOutput{
+		ThreadID: threadID, State: status.State, ExitCode: status.ExitCode,
+		Output: string(output), Truncated: truncated,
+	}, nil
 }
 
 func (a *CLIAdapter) Cancel(threadID string) error {

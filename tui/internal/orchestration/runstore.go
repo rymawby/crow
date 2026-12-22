@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -50,12 +51,14 @@ const (
 )
 
 type ThreadRecord struct {
-	Role      Role        `json:"role"`
-	ThreadID  string      `json:"threadId,omitempty"`
-	State     ThreadState `json:"state"`
-	Detail    string      `json:"detail,omitempty"`
-	StartedAt time.Time   `json:"startedAt,omitempty"`
-	UpdatedAt time.Time   `json:"updatedAt,omitempty"`
+	Role       Role        `json:"role"`
+	ThreadID   string      `json:"threadId,omitempty"`
+	State      ThreadState `json:"state"`
+	Detail     string      `json:"detail,omitempty"`
+	OutputPath string      `json:"outputPath,omitempty"`
+	ExitCode   *int        `json:"exitCode,omitempty"`
+	StartedAt  time.Time   `json:"startedAt,omitempty"`
+	UpdatedAt  time.Time   `json:"updatedAt,omitempty"`
 }
 
 type Evidence struct {
@@ -88,6 +91,7 @@ type Run struct {
 	Repository    string                `json:"repository,omitempty"`
 	Worktree      string                `json:"worktree,omitempty"`
 	Branch        string                `json:"branch,omitempty"`
+	Commit        string                `json:"commit,omitempty"`
 	BaseCommit    string                `json:"baseCommit,omitempty"`
 	Phase         Phase                 `json:"phase"`
 	Roles         map[Role]ResolvedRole `json:"roles"`
@@ -157,6 +161,9 @@ func validateRun(run *Run) error {
 	}
 	if strings.TrimSpace(run.BoardPath) == "" {
 		return errors.New("run boardPath is required")
+	}
+	if run.Commit != "" && !hexCommitPattern.MatchString(run.Commit) {
+		return fmt.Errorf("run commit %q must be a hexadecimal commit id", run.Commit)
 	}
 	if !validPhase(run.Phase) {
 		return fmt.Errorf("invalid run phase %q", run.Phase)
@@ -249,8 +256,58 @@ func (s *Store) path(id string) (string, error) {
 	return filepath.Join(s.Dir, id+".json"), nil
 }
 
+func (s *Store) lockPath(id string) (string, error) {
+	if !runIDPattern.MatchString(id) {
+		return "", fmt.Errorf("invalid run id %q", id)
+	}
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return "", fmt.Errorf("create run record directory: %w", err)
+	}
+	return filepath.Join(s.Dir, "."+id+".lock"), nil
+}
+
+type storeLock struct {
+	file *os.File
+}
+
+func acquireStoreLock(path string) (*storeLock, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return &storeLock{file: file}, nil
+}
+
+func (l *storeLock) Close() {
+	if l == nil || l.file == nil {
+		return
+	}
+	_ = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+	_ = l.file.Close()
+}
+
 // Save validates and atomically replaces one private run record.
 func (s *Store) Save(run *Run) error {
+	if run == nil {
+		return errors.New("run is required")
+	}
+	lockPath, err := s.lockPath(run.ID)
+	if err != nil {
+		return err
+	}
+	lock, err := acquireStoreLock(lockPath)
+	if err != nil {
+		return fmt.Errorf("lock run record: %w", err)
+	}
+	defer lock.Close()
+	return s.saveUnlocked(run)
+}
+
+func (s *Store) saveUnlocked(run *Run) error {
 	if run == nil {
 		return errors.New("run is required")
 	}
@@ -357,18 +414,44 @@ func (s *Store) List() ([]*Run, error) {
 	return runs, nil
 }
 
-// Update loads the latest record, applies fn, validates and saves it. Callers
-// use this for small state transitions such as evidence and phase updates.
+// Update serializes load-modify-save across goroutines and processes using an
+// advisory lock, then validates and saves the latest record. Callers use this
+// for state transitions such as evidence, phase, target binding and thread
+// transitions so concurrent writers cannot lose or duplicate changes.
 func (s *Store) Update(id string, fn func(*Run) error) (*Run, error) {
-	run, err := s.Load(id)
+	lockPath, err := s.lockPath(id)
 	if err != nil {
 		return nil, err
 	}
-	if err := fn(run); err != nil {
+	lock, err := acquireStoreLock(lockPath)
+	if err != nil {
+		return nil, fmt.Errorf("lock run record: %w", err)
+	}
+	defer lock.Close()
+	path, err := s.path(id)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.Save(run); err != nil {
+	data, err := os.ReadFile(path)
+	if err != nil {
 		return nil, err
 	}
-	return run, nil
+	var run Run
+	if err := json.Unmarshal(data, &run); err != nil {
+		return nil, fmt.Errorf("run record %s is not valid JSON: %w", id, err)
+	}
+	if run.ID != id {
+		return nil, fmt.Errorf("run record %s contains mismatched id %q", id, run.ID)
+	}
+	normalizeLoadedRun(&run)
+	if err := validateRun(&run); err != nil {
+		return nil, fmt.Errorf("run record %s is invalid: %w", id, err)
+	}
+	if err := fn(&run); err != nil {
+		return &run, err
+	}
+	if err := s.saveUnlocked(&run); err != nil {
+		return nil, err
+	}
+	return &run, nil
 }

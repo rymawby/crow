@@ -241,19 +241,28 @@ unclear. A spec-only request is not permission to implement.
    RUN_ID implementer --prompt-file FILE --json` (check installed help for the exact flags).
    Follow TDD: write meaningful failing behavior tests, observe the red failure, implement,
    rerun tests and refactor. Record actual commands and outcomes as evidence; never invent
-   red/green results. A start is persisted before launch. If a start outcome is uncertain, stop
-   and reconcile actual harness state with `crow orchestration run reconcile`; never retry into a
-   duplicate. Cancellation/resumption are available only where the adapter advertises them.
+   red/green results. A start is persisted before launch, and durable thread state, captured
+   output and exit results survive across separate CLI invocations, so status, cancel, resume
+   and `crow orchestration run output RUN_ID ROLE` inspect the same detached harness process.
+   After committing the implementation, bind the immutable run target with
+   `crow orchestration run bind RUN_ID --repository PATH --worktree PATH --branch NAME --commit COMMIT`
+   (or pass `--commit` at create) before verification/merge; the run repository, branch and
+   commit cannot be changed afterward. If a start outcome is uncertain, stop and reconcile
+   actual harness state with `crow orchestration run reconcile`; never retry into a duplicate.
+   Cancellation/resumption are available only where the adapter advertises them.
 5. **Independent verification.** Dispatch an independent verifier role separate from the
    implementation thread (a separate thread using the same model is acceptable; model diversity is not assumed).
    Ask it to review the actual diff and spec acceptance criteria, run or check appropriate
    verification, and report findings with evidence. Record accepted evidence with `crow
-   orchestration run evidence RUN_ID --kind verification --role verifier --summary TEXT --json`.
+   orchestration run evidence RUN_ID --kind verification --role verifier --commit COMMIT
+   --summary TEXT --json`; merge requires accepted verifier evidence for the bound commit.
    Address material findings and reverify. If independent delegation is unavailable, stop before
    merge/Done and report the blocker instead of claiming independent review.
 6. **Merge to local `main` by default.** Unless the user explicitly said not to merge, verify the
    exact repository, branch and commit, and merge with `crow orchestration run merge RUN_ID
-   --commit COMMIT --expected-main MAIN_COMMIT --json`. No push is implied or performed; no push
+   --expected-main MAIN_COMMIT --json`. Merge requires the immutable run target and accepted
+   verifier evidence for the bound commit; it never accepts a caller-retargeted repository,
+   branch or commit. No push is implied or performed; no push
    or remote branch change occurs. The merge requires a clean main checkout and clean feature
    worktree. The merge fails closed on a dirty main checkout, dirty feature worktree, changed main since review,
    conflict, missing main checkout, moved branch or merge already in progress; it never forces,

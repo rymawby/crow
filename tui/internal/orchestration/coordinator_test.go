@@ -13,19 +13,20 @@ import (
 )
 
 type fakeAdapter struct {
-	mu            sync.Mutex
-	harness       string
-	capability    Capability
-	starts        []ThreadRequest
-	resumes       []ThreadRequest
-	cancels       []string
-	statuses      map[string]ThreadStatus
-	startFn       func(ThreadRequest) (ThreadStartResult, error)
-	resumeFn      func(ThreadRequest) (ThreadStartResult, error)
-	cancelFn      func(string) error
-	statusFn      func(string) (ThreadStatus, error)
-	startErr      error
-	startBlocking chan struct{}
+	mu             sync.Mutex
+	harness        string
+	capability     Capability
+	capabilityHook func()
+	starts         []ThreadRequest
+	resumes        []ThreadRequest
+	cancels        []string
+	statuses       map[string]ThreadStatus
+	startFn        func(ThreadRequest) (ThreadStartResult, error)
+	resumeFn       func(ThreadRequest) (ThreadStartResult, error)
+	cancelFn       func(string) error
+	statusFn       func(string) (ThreadStatus, error)
+	startErr       error
+	startBlocking  chan struct{}
 }
 
 func newFakeAdapter(harness string) *fakeAdapter {
@@ -43,8 +44,13 @@ func newFakeAdapter(harness string) *fakeAdapter {
 func (a *fakeAdapter) Harness() string { return a.harness }
 func (a *fakeAdapter) Capability() Capability {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.capability
+	capability := a.capability
+	hook := a.capabilityHook
+	a.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return capability
 }
 func (a *fakeAdapter) BuildStart(req ThreadRequest) (LaunchSpec, error) {
 	return LaunchSpec{Executable: a.harness, Args: []string{"start", req.Identity.Model}}, nil
@@ -320,6 +326,176 @@ func TestCoordinatorStatusCancelResumeAndSnapshotIdentityMismatch(t *testing.T) 
 		WorkingDir: t.TempDir(), Prompt: "Review",
 	}); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("identity mismatch error = %v", err)
+	}
+}
+
+func TestStoreUpdateSerializesConcurrentWritersWithoutLostUpdates(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	run := sampleRun(t, "run-concurrent-store")
+	if err := store.Save(run); err != nil {
+		t.Fatal(err)
+	}
+	firstEntered := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := store.Update(run.ID, func(r *Run) error {
+			close(firstEntered)
+			<-releaseFirst
+			r.Phase = PhaseVerify
+			return nil
+		})
+		firstDone <- err
+	}()
+	<-firstEntered
+	secondStarted := make(chan struct{})
+	secondDone := make(chan error, 1)
+	go func() {
+		close(secondStarted)
+		_, err := store.Update(run.ID, func(r *Run) error {
+			r.Evidence = append(r.Evidence, Evidence{Kind: "tests", Summary: "second writer", Accepted: true})
+			return nil
+		})
+		secondDone <- err
+	}()
+	<-secondStarted
+	select {
+	case err := <-secondDone:
+		close(releaseFirst)
+		<-firstDone
+		t.Fatalf("second Store.Update completed concurrently with the first: %v", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+	close(releaseFirst)
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.Load(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Phase != PhaseVerify {
+		t.Fatalf("phase = %q, want first writer change retained", loaded.Phase)
+	}
+	if len(loaded.Evidence) != 1 || loaded.Evidence[0].Summary != "second writer" {
+		t.Fatalf("evidence = %+v, want second writer change retained", loaded.Evidence)
+	}
+}
+
+func TestCoordinatorConcurrentStartRoleLaunchesExactlyOneThread(t *testing.T) {
+	coordinator, store, run, adapter := newCoordinatorFixture(t)
+	var hookMu sync.Mutex
+	arrived := 0
+	release := make(chan struct{})
+	adapter.capabilityHook = func() {
+		hookMu.Lock()
+		arrived++
+		if arrived == 2 {
+			close(release)
+		}
+		hookMu.Unlock()
+		<-release
+	}
+	adapter.startFn = func(req ThreadRequest) (ThreadStartResult, error) {
+		time.Sleep(100 * time.Millisecond)
+		return ThreadStartResult{ThreadID: "single-thread", Started: true}, nil
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := coordinator.StartRole(run.ID, RoleImplementer, ThreadRequest{
+				WorkingDir: t.TempDir(), Prompt: "Implement once",
+			})
+			results <- err
+		}()
+	}
+	var success, failed int
+	for range 2 {
+		err := <-results
+		if err == nil {
+			success++
+		} else {
+			failed++
+			if !strings.Contains(strings.ToLower(err.Error()), "reconcile") && !strings.Contains(strings.ToLower(err.Error()), "progress") && !strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+				t.Errorf("unexpected concurrent start error: %v", err)
+			}
+		}
+	}
+	if success != 1 || failed != 1 {
+		t.Fatalf("concurrent start results: success=%d failed=%d, want one each", success, failed)
+	}
+	if adapter.startCount() != 1 {
+		t.Fatalf("concurrent StartRole launched %d harness threads, want exactly 1", adapter.startCount())
+	}
+	loaded, err := store.Load(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Threads[RoleImplementer].State != ThreadStarted || loaded.Threads[RoleImplementer].ThreadID != "single-thread" {
+		t.Fatalf("thread record = %+v", loaded.Threads[RoleImplementer])
+	}
+}
+
+func TestCoordinatorConcurrentResumeLaunchesExactlyOneThread(t *testing.T) {
+	coordinator, store, run, adapter := newCoordinatorFixture(t)
+	started, err := coordinator.StartRole(run.ID, RoleImplementer, ThreadRequest{WorkingDir: t.TempDir(), Prompt: "Implement"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinator.CancelRole(run.ID, RoleImplementer); err != nil {
+		t.Fatal(err)
+	}
+	var hookMu sync.Mutex
+	arrived := 0
+	release := make(chan struct{})
+	adapter.capabilityHook = func() {
+		hookMu.Lock()
+		arrived++
+		if arrived == 2 {
+			close(release)
+		}
+		hookMu.Unlock()
+		<-release
+	}
+	adapter.resumeFn = func(req ThreadRequest) (ThreadStartResult, error) {
+		time.Sleep(100 * time.Millisecond)
+		return ThreadStartResult{ThreadID: req.ThreadID, Started: true}, nil
+	}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := coordinator.ResumeRole(run.ID, RoleImplementer, "Continue")
+			results <- err
+		}()
+	}
+	var success, failed int
+	for range 2 {
+		err := <-results
+		if err == nil {
+			success++
+		} else {
+			failed++
+		}
+	}
+	if success != 1 || failed != 1 {
+		t.Fatalf("concurrent resume results: success=%d failed=%d, want one each", success, failed)
+	}
+	adapter.mu.Lock()
+	resumeCount := len(adapter.resumes)
+	adapter.mu.Unlock()
+	if resumeCount != 1 {
+		t.Fatalf("concurrent ResumeRole launched %d resumes, want 1", resumeCount)
+	}
+	loaded, err := store.Load(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Threads[RoleImplementer].State != ThreadStarted || loaded.Threads[RoleImplementer].ThreadID != started.ThreadID {
+		t.Fatalf("resumed thread record = %+v", loaded.Threads[RoleImplementer])
 	}
 }
 

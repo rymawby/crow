@@ -27,6 +27,89 @@ type MergeRequest struct {
 	ExpectedMain string
 }
 
+// RunTarget is the immutable repository, worktree, branch and implementation
+// commit bound to a run before verification and merge. Once a field is bound
+// it cannot be changed to a different value.
+type RunTarget struct {
+	Repository string
+	Worktree   string
+	Branch     string
+	Commit     string
+}
+
+func (c *Coordinator) BindRunTarget(runID string, target RunTarget) error {
+	repository := strings.TrimSpace(target.Repository)
+	worktree := strings.TrimSpace(target.Worktree)
+	branch := strings.TrimSpace(target.Branch)
+	commit := strings.ToLower(strings.TrimSpace(target.Commit))
+	if repository == "" && worktree == "" && branch == "" && commit == "" {
+		return errors.New("run bind requires at least one of repository, worktree, branch or commit")
+	}
+	if repository != "" {
+		canonical, err := canonicalExistingDir(repository)
+		if err != nil {
+			return fmt.Errorf("repository target is unavailable: %w", err)
+		}
+		repository = canonical
+	}
+	if worktree != "" {
+		canonical, err := canonicalExistingDir(worktree)
+		if err != nil {
+			return fmt.Errorf("worktree target is unavailable: %w", err)
+		}
+		worktree = canonical
+	}
+	if branch != "" {
+		if err := validateBranchName(branch); err != nil {
+			return err
+		}
+	}
+	if commit != "" && !hexCommitPattern.MatchString(commit) {
+		return fmt.Errorf("invalid commit %q; provide the verified hexadecimal commit id", target.Commit)
+	}
+	_, err := c.Store.Update(runID, func(run *Run) error {
+		setImmutable := func(label, current, next string, canonical func(string) (string, error)) (string, error) {
+			if next == "" {
+				return current, nil
+			}
+			if current != "" {
+				comparison := next
+				if canonical != nil {
+					resolved, err := canonical(next)
+					if err != nil {
+						return "", err
+					}
+					comparison = resolved
+					if existingResolved, err := canonical(current); err == nil {
+						current = existingResolved
+					}
+				}
+				if current != comparison {
+					return "", fmt.Errorf("immutable run %s is %q and cannot be rebound to %q", label, current, comparison)
+				}
+				return current, nil
+			}
+			return next, nil
+		}
+		var bindErr error
+		if run.Repository, bindErr = setImmutable("repository", run.Repository, repository, canonicalExistingDir); bindErr != nil {
+			return bindErr
+		}
+		if run.Worktree, bindErr = setImmutable("worktree", run.Worktree, worktree, canonicalExistingDir); bindErr != nil {
+			return bindErr
+		}
+		if run.Branch, bindErr = setImmutable("branch", run.Branch, branch, nil); bindErr != nil {
+			return bindErr
+		}
+		if run.Commit, bindErr = setImmutable("commit", strings.ToLower(run.Commit), commit, nil); bindErr != nil {
+			return bindErr
+		}
+		run.UpdatedAt = c.now()
+		return nil
+	})
+	return err
+}
+
 type MergeResult struct {
 	Repository       string
 	MainWorktree     string
@@ -361,9 +444,57 @@ func commitContained(dir, ancestor, descendant string) (bool, error) {
 	return false, fmt.Errorf("could not check whether %s contains %s: %s", descendant, ancestor, output)
 }
 
+func commitMatches(first, second string) bool {
+	a := strings.ToLower(strings.TrimSpace(first))
+	b := strings.ToLower(strings.TrimSpace(second))
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	if len(a) >= 7 && strings.HasPrefix(b, a) {
+		return true
+	}
+	return len(b) >= 7 && strings.HasPrefix(a, b)
+}
+
+func hasAcceptedVerifierEvidence(run *Run, commit string) bool {
+	for _, evidence := range run.Evidence {
+		if !evidence.Accepted || evidence.Role != RoleVerifier {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(evidence.Kind)) != "verification" {
+			continue
+		}
+		if strings.TrimSpace(evidence.Summary) == "" {
+			continue
+		}
+		if commitMatches(evidence.Commit, commit) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameCanonicalTarget(first, second string) bool {
+	if strings.TrimSpace(first) == "" || strings.TrimSpace(second) == "" {
+		return false
+	}
+	a, errA := canonicalExistingDir(first)
+	b, errB := canonicalExistingDir(second)
+	if errA != nil || errB != nil {
+		return filepath.Clean(first) == filepath.Clean(second)
+	}
+	return a == b
+}
+
 // MergeRun persists merge intent before touching Git and records the verified
-// outcome or failure. On restart it inspects actual Git state and treats an
-// already-contained commit as success without creating a second merge.
+// outcome or failure. The target repository, branch, worktree and commit are
+// immutable run bindings, and merge requires accepted independent verifier
+// evidence for that exact bound commit. On restart it inspects actual Git
+// state and treats an already-contained commit as success without creating a
+// second merge.
 func (c *Coordinator) MergeRun(runID string, request MergeRequest) (MergeResult, error) {
 	run, err := c.Store.Load(runID)
 	if err != nil {
@@ -372,38 +503,45 @@ func (c *Coordinator) MergeRun(runID string, request MergeRequest) (MergeResult,
 	if run.NoMerge {
 		return MergeResult{}, fmt.Errorf("no-merge exception is recorded for this run (%s); main was not changed", run.NoMergeReason)
 	}
+	if strings.TrimSpace(run.Repository) == "" {
+		return MergeResult{}, errors.New("merge requires an immutable run repository; bind the run target before merging")
+	}
+	if strings.TrimSpace(run.Branch) == "" {
+		return MergeResult{}, errors.New("merge requires an immutable run branch; bind the run target before merging")
+	}
+	if strings.TrimSpace(run.Commit) == "" {
+		return MergeResult{}, errors.New("merge requires an immutable run commit; bind the verified implementation commit before merging")
+	}
+	if !hexCommitPattern.MatchString(strings.TrimSpace(run.Commit)) {
+		return MergeResult{}, fmt.Errorf("run bound commit %q is not a hexadecimal commit id", run.Commit)
+	}
+	if strings.TrimSpace(request.Repository) != "" && !sameCanonicalTarget(request.Repository, run.Repository) {
+		return MergeResult{}, fmt.Errorf("immutable run repository %s does not match caller repository %s", run.Repository, request.Repository)
+	}
+	if strings.TrimSpace(request.Worktree) != "" && (strings.TrimSpace(run.Worktree) == "" || !sameCanonicalTarget(request.Worktree, run.Worktree)) {
+		return MergeResult{}, fmt.Errorf("immutable run worktree is %q and does not match caller worktree %s", run.Worktree, request.Worktree)
+	}
+	if strings.TrimSpace(request.Branch) != "" && strings.TrimSpace(request.Branch) != strings.TrimSpace(run.Branch) {
+		return MergeResult{}, fmt.Errorf("immutable run branch %q does not match caller branch %q", run.Branch, request.Branch)
+	}
+	if strings.TrimSpace(request.Commit) != "" && !commitMatches(run.Commit, request.Commit) {
+		return MergeResult{}, fmt.Errorf("immutable run commit %q does not match caller commit %q", run.Commit, request.Commit)
+	}
+	if !hasAcceptedVerifierEvidence(run, run.Commit) {
+		return MergeResult{}, fmt.Errorf("merge requires accepted verification evidence from the verifier role for the bound commit %s; record verifier evidence before merging", run.Commit)
+	}
 	if run.Merge.Status == MergeMerged {
-		if strings.TrimSpace(request.Commit) != "" && strings.TrimSpace(request.Commit) != strings.TrimSpace(run.Merge.Commit) {
-			return MergeResult{}, fmt.Errorf("run is already recorded as merged with commit %s, not %s; refusing to merge again", run.Merge.Commit, request.Commit)
-		}
 		return MergeResult{
-			Repository: run.Repository, MainWorktree: request.MainWorktree,
+			Repository: run.Repository, MainWorktree: run.Merge.MainHeadAfter,
 			Branch: run.Branch, Commit: run.Merge.Commit,
 			MainHeadAfter: run.Merge.MainHeadAfter, MergeCommit: run.Merge.MergeCommit,
 			AlreadyContained: true,
 		}, nil
 	}
-	if strings.TrimSpace(request.Repository) == "" {
-		request.Repository = run.Repository
-	}
-	if strings.TrimSpace(request.Worktree) == "" {
-		request.Worktree = run.Worktree
-	}
-	if strings.TrimSpace(request.Branch) == "" {
-		request.Branch = run.Branch
-	}
-	if strings.TrimSpace(request.Commit) == "" {
-		request.Commit = run.Merge.Commit
-	}
-	if strings.TrimSpace(request.Commit) == "" {
-		return MergeResult{}, errors.New("a verified commit id is required to merge")
-	}
-	if strings.TrimSpace(request.Repository) == "" {
-		return MergeResult{}, errors.New("the run has no repository path; pass --repository or record it on the run")
-	}
-	if strings.TrimSpace(request.Branch) == "" {
-		return MergeResult{}, errors.New("the run has no branch; record it before merging")
-	}
+	request.Repository = run.Repository
+	request.Worktree = run.Worktree
+	request.Branch = run.Branch
+	request.Commit = run.Commit
 	_, err = c.Store.Update(runID, func(run *Run) error {
 		run.Merge.Status = MergeMerging
 		run.Merge.Commit = request.Commit

@@ -784,8 +784,10 @@ Usage:
   crow orchestration adapters [--json]
   crow orchestration run create --note PATH --board PATH [--id ID]
                        [--repository PATH] [--worktree PATH] [--branch NAME]
-                       [--base COMMIT] [--phase PHASE] [--config PATH]
+                       [--commit SHA] [--base COMMIT] [--phase PHASE] [--config PATH]
                        [--override role=harness,provider,model] [--json]
+  crow orchestration run bind <id> [--repository PATH] [--worktree PATH]
+                       [--branch NAME] [--commit SHA] [--json]
   crow orchestration run show <id> [--json] | list [--json]
   crow orchestration run phase <id> <phase> [--json]
   crow orchestration run evidence <id> --kind KIND --summary TEXT
@@ -793,13 +795,14 @@ Usage:
   crow orchestration run start <id> <role> (--prompt TEXT | --prompt-file PATH)
                        [--workdir DIR] [--json]
   crow orchestration run status <id> <role> [--json]
+  crow orchestration run output <id> <role> [--max-bytes N] [--json]
   crow orchestration run cancel <id> <role> [--json]
   crow orchestration run resume <id> <role> (--prompt TEXT | --prompt-file PATH)
                        [--workdir DIR] [--json]
   crow orchestration run reconcile <id> <role> --state STATE [--thread ID]
                        [--detail TEXT] [--json]
-  crow orchestration run merge <id> --commit SHA --expected-main SHA
-                       [--repository PATH] [--main-worktree PATH]
+  crow orchestration run merge <id> --expected-main SHA
+                       [--commit SHA] [--repository PATH] [--main-worktree PATH]
                        [--worktree PATH] [--branch NAME] [--json]
   crow orchestration run no-merge <id> --reason TEXT [--json]
   crow settings show [--json]

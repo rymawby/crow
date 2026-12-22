@@ -42,9 +42,15 @@ func snapshotIdentityMatches(snapshot, requested Identity) bool {
 	return snapshot.Harness == requested.Harness && snapshot.Provider == requested.Provider && snapshot.Model == requested.Model
 }
 
+var errNoRunStateChange = errors.New("no run state change")
+
 func (c *Coordinator) recordThreadFailure(runID string, role Role, detail string) error {
 	_, err := c.Store.Update(runID, func(run *Run) error {
 		thread := run.Threads[role]
+		switch thread.State {
+		case ThreadStarted, ThreadRunning, ThreadCompleted, ThreadStarting, ThreadUncertain:
+			return errNoRunStateChange
+		}
 		thread.Role = role
 		thread.State = ThreadFailed
 		thread.Detail = detail
@@ -53,6 +59,9 @@ func (c *Coordinator) recordThreadFailure(runID string, role Role, detail string
 		run.UpdatedAt = c.now()
 		return nil
 	})
+	if errors.Is(err, errNoRunStateChange) {
+		return nil
+	}
 	return err
 }
 
@@ -111,11 +120,31 @@ func (c *Coordinator) StartRole(runID string, role Role, req ThreadRequest) (Thr
 	req.Role = role
 	req.Identity = identity
 
-	run, err = c.Store.Update(runID, func(run *Run) error {
+	var existingResult ThreadStartResult
+	var transitionErr error
+	_, err = c.Store.Update(runID, func(run *Run) error {
 		if run.Threads == nil {
 			run.Threads = map[Role]ThreadRecord{}
 		}
-		thread := run.Threads[role]
+		current := run.Threads[role]
+		switch current.State {
+		case ThreadStarted, ThreadRunning, ThreadCompleted:
+			if current.ThreadID != "" || current.State == ThreadCompleted {
+				existingResult = ThreadStartResult{ThreadID: current.ThreadID, Started: true, Existing: true, Message: "thread already started; not launching a duplicate", OutputPath: current.OutputPath}
+				return errNoRunStateChange
+			}
+			transitionErr = fmt.Errorf("the %s thread is recorded as %s without a thread id; reconcile before retrying", role, current.State)
+			return errNoRunStateChange
+		case ThreadStarting, ThreadUncertain:
+			existingResult = ThreadStartResult{ThreadID: current.ThreadID, Started: false, Uncertain: true}
+			transitionErr = fmt.Errorf("the %s harness start is in progress or uncertain; inspect the harness and reconcile the run record before retrying", role)
+			return errNoRunStateChange
+		case ThreadCancelled:
+			existingResult = ThreadStartResult{ThreadID: current.ThreadID}
+			transitionErr = fmt.Errorf("the %s thread was cancelled; resume it or reconcile explicitly rather than starting a duplicate", role)
+			return errNoRunStateChange
+		}
+		thread := current
 		thread.Role = role
 		thread.ThreadID = ""
 		thread.State = ThreadStarting
@@ -128,10 +157,12 @@ func (c *Coordinator) StartRole(runID string, role Role, req ThreadRequest) (Thr
 		run.UpdatedAt = c.now()
 		return nil
 	})
+	if errors.Is(err, errNoRunStateChange) {
+		return existingResult, transitionErr
+	}
 	if err != nil {
 		return ThreadStartResult{}, fmt.Errorf("the launch intent could not be recorded; no harness was started: %w", err)
 	}
-	_ = run
 
 	result, startErr := adapter.Start(req)
 	uncertain := result.Uncertain
@@ -161,6 +192,7 @@ func (c *Coordinator) StartRole(runID string, role Role, req ThreadRequest) (Thr
 			thread := run.Threads[role]
 			thread.Role = role
 			thread.ThreadID = result.ThreadID
+			thread.OutputPath = result.OutputPath
 			thread.State = state
 			thread.Detail = detail
 			thread.UpdatedAt = c.now()
@@ -217,6 +249,8 @@ func (c *Coordinator) StartRole(runID string, role Role, req ThreadRequest) (Thr
 		thread := run.Threads[role]
 		thread.Role = role
 		thread.ThreadID = result.ThreadID
+		thread.OutputPath = result.OutputPath
+		thread.ExitCode = nil
 		thread.State = ThreadStarted
 		thread.Detail = result.Message
 		if thread.Detail == "" {
@@ -289,7 +323,76 @@ func (c *Coordinator) ThreadStatus(runID string, role Role) (ThreadStatus, error
 	if !capability.SupportsStatus {
 		return ThreadStatus{}, fmt.Errorf("%s adapter does not support thread status", resolved.Identity.Harness)
 	}
-	return adapter.Status(thread.ThreadID)
+	status, err := adapter.Status(thread.ThreadID)
+	if err != nil {
+		return status, err
+	}
+	_, updateErr := c.Store.Update(runID, func(run *Run) error {
+		current, ok := run.Threads[role]
+		if !ok || current.ThreadID != thread.ThreadID {
+			return errNoRunStateChange
+		}
+		changed := current.State != status.State || current.Detail != status.Detail ||
+			(status.OutputPath != "" && current.OutputPath != status.OutputPath) ||
+			!sameExitCode(current.ExitCode, status.ExitCode)
+		if !changed {
+			return errNoRunStateChange
+		}
+		current.State = status.State
+		if status.Detail != "" {
+			current.Detail = status.Detail
+		}
+		if status.OutputPath != "" {
+			current.OutputPath = status.OutputPath
+		}
+		if status.ExitCode != nil {
+			code := *status.ExitCode
+			current.ExitCode = &code
+		}
+		current.UpdatedAt = c.now()
+		run.Threads[role] = current
+		run.UpdatedAt = c.now()
+		return nil
+	})
+	if updateErr != nil && !errors.Is(updateErr, errNoRunStateChange) {
+		return status, updateErr
+	}
+	return status, nil
+}
+
+func sameExitCode(first, second *int) bool {
+	if first == nil || second == nil {
+		return first == second
+	}
+	return *first == *second
+}
+
+func (c *Coordinator) ThreadOutput(runID string, role Role, maxBytes int64) (ThreadOutput, error) {
+	run, err := c.Store.Load(runID)
+	if err != nil {
+		return ThreadOutput{}, err
+	}
+	thread, ok := run.Threads[role]
+	if !ok || thread.ThreadID == "" {
+		return ThreadOutput{}, fmt.Errorf("run %s %s role has no started thread", runID, role)
+	}
+	resolved, ok := run.Roles[role]
+	if !ok {
+		return ThreadOutput{}, fmt.Errorf("run %s has no %s role snapshot", runID, role)
+	}
+	adapter, err := c.adapterFor(resolved.Identity.Harness)
+	if err != nil {
+		return ThreadOutput{}, err
+	}
+	capability := adapter.Capability()
+	if !capability.Available {
+		return ThreadOutput{}, errors.New(capability.UnavailableReason)
+	}
+	provider, ok := adapter.(OutputProvider)
+	if !ok {
+		return ThreadOutput{}, fmt.Errorf("%s adapter does not expose captured harness output", resolved.Identity.Harness)
+	}
+	return provider.Output(thread.ThreadID, maxBytes)
 }
 
 func (c *Coordinator) CancelRole(runID string, role Role) error {
@@ -372,15 +475,33 @@ func (c *Coordinator) ResumeRoleIn(runID string, role Role, prompt, workingDir s
 		RunID: run.ID, Role: role, Identity: resolved.Identity, ThreadID: thread.ThreadID,
 		WorkingDir: workingDir, Prompt: strings.TrimSpace(prompt),
 	}
+	var existingResult ThreadStartResult
+	var transitionErr error
 	_, err = c.Store.Update(runID, func(run *Run) error {
-		thread := run.Threads[role]
-		thread.State = ThreadStarting
-		thread.Detail = "resume intent recorded before resuming the harness"
-		thread.UpdatedAt = c.now()
-		run.Threads[role] = thread
+		current := run.Threads[role]
+		if current.ThreadID == "" {
+			transitionErr = fmt.Errorf("run %s %s role has no thread to resume", runID, role)
+			return errNoRunStateChange
+		}
+		switch current.State {
+		case ThreadStarted, ThreadRunning:
+			existingResult = ThreadStartResult{ThreadID: current.ThreadID, Started: true, Existing: true, Message: "thread is already active; not launching a duplicate"}
+			return errNoRunStateChange
+		case ThreadStarting, ThreadUncertain:
+			existingResult = ThreadStartResult{ThreadID: current.ThreadID, Uncertain: true}
+			transitionErr = fmt.Errorf("the %s thread state is uncertain; reconcile before resuming", role)
+			return errNoRunStateChange
+		}
+		current.State = ThreadStarting
+		current.Detail = "resume intent recorded before resuming the harness"
+		current.UpdatedAt = c.now()
+		run.Threads[role] = current
 		run.UpdatedAt = c.now()
 		return nil
 	})
+	if errors.Is(err, errNoRunStateChange) {
+		return existingResult, transitionErr
+	}
 	if err != nil {
 		return ThreadStartResult{}, fmt.Errorf("the resume intent could not be recorded; the harness was not resumed: %w", err)
 	}
@@ -444,6 +565,8 @@ func (c *Coordinator) ResumeRoleIn(runID string, role Role, prompt, workingDir s
 	_, err = c.Store.Update(runID, func(run *Run) error {
 		thread := run.Threads[role]
 		thread.ThreadID = result.ThreadID
+		thread.OutputPath = result.OutputPath
+		thread.ExitCode = nil
 		thread.State = ThreadStarted
 		thread.Detail = result.Message
 		if thread.Detail == "" {

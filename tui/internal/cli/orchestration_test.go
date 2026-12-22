@@ -327,12 +327,33 @@ func TestOrchestrationCLIMergeRunInDisposableRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := automationEnv(t, dir, nil)
-	code, _, errOut := run(t, env, "orchestration", "run", "create", "--id", "run-merge", "--note", note, "--board", board,
-		"--repository", repo, "--branch", "feature/cli-merge")
+	code, _, errOut := run(t, env, "orchestration", "run", "create", "--id", "run-merge", "--note", note, "--board", board)
 	if code != 0 {
 		t.Fatalf("create = %d err=%s", code, errOut)
 	}
-	code, out, errOut := run(t, env, "orchestration", "run", "merge", "run-merge",
+	code, _, errOut = run(t, env, "orchestration", "run", "bind", "run-merge",
+		"--repository", repo, "--branch", "feature/cli-merge", "--commit", featureCommit)
+	if code != 0 {
+		t.Fatalf("bind = %d err=%s", code, errOut)
+	}
+	// Merge must fail closed before evidence exists.
+	code, _, errOut = run(t, env, "orchestration", "run", "merge", "run-merge",
+		"--commit", featureCommit, "--expected-main", mainHead, "--json")
+	if code == 0 || !strings.Contains(strings.ToLower(errOut), "verification evidence") {
+		t.Fatalf("merge without evidence = %d err=%q", code, errOut)
+	}
+	// Caller cannot override the bound commit.
+	code, _, errOut = run(t, env, "orchestration", "run", "merge", "run-merge",
+		"--commit", mainHead, "--expected-main", mainHead, "--json")
+	if code == 0 || !strings.Contains(strings.ToLower(errOut), "immutable") {
+		t.Fatalf("retargeted merge = %d err=%q", code, errOut)
+	}
+	code, out, errOut := run(t, env, "orchestration", "run", "evidence", "run-merge",
+		"--kind", "verification", "--role", "verifier", "--summary", "independent review passed", "--commit", featureCommit, "--json")
+	if code != 0 {
+		t.Fatalf("evidence = %d out=%s err=%s", code, out, errOut)
+	}
+	code, out, errOut = run(t, env, "orchestration", "run", "merge", "run-merge",
 		"--commit", featureCommit, "--expected-main", mainHead, "--json")
 	if code != 0 {
 		t.Fatalf("merge = %d out=%s err=%s", code, out, errOut)
@@ -353,7 +374,7 @@ func TestOrchestrationCLIMergeRunInDisposableRepository(t *testing.T) {
 		t.Fatalf("show merge = %s err=%v", out, err)
 	}
 	// A second merge call is idempotent and reports already contained.
-	code, out, errOut = run(t, env, "orchestration", "run", "merge", "run-merge", "--commit", featureCommit, "--expected-main", mainHead, "--json")
+	code, out, errOut = run(t, env, "orchestration", "run", "merge", "run-merge", "--expected-main", mainHead, "--json")
 	if code != 0 || !strings.Contains(out, "alreadyContained") {
 		t.Fatalf("second merge = %d out=%s err=%s", code, out, errOut)
 	}
