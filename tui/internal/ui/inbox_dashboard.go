@@ -388,12 +388,9 @@ func (m *Model) inboxSessionCardTile(view *sessions.SessionView, selected bool, 
 	if view.Conflict != nil {
 		status = "edit conflict"
 	}
-	var meta []string
+	meta := []string{inboxAttributionLabel(m.inboxSessionAttribution(view))}
 	if view.Provider != "" {
 		meta = append(meta, display.SanitizeLine(view.Provider))
-	}
-	if view.Project != "" {
-		meta = append(meta, display.SanitizeLine(view.Project))
 	}
 	lines := []string{
 		truncatePlain(inboxCardMarker(selected)+display.SanitizeLine(title), contentWidth),

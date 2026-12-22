@@ -121,8 +121,8 @@ func TestInboxDashboardFocusFollowsSessionFromWorkingToAttention(t *testing.T) {
 	other := sessions.SessionView{Key: "b", Title: "Review notes", AgentLive: true, Activity: sessions.ActivityNeutral, ActivityAt: now.Add(-time.Minute)}
 	m.finishSessionPoll(sessionPollMsg{snapshot: sessions.Snapshot{Sessions: []sessions.SessionView{running, other}}})
 	if view := m.View().Content; !strings.Contains(view, "▶ Draft plan") || !strings.Contains(view, "● working") ||
-		!strings.Contains(view, "codex · Roadmap") || !strings.Contains(view, "○ active") {
-		t.Fatalf("expected focused working card and neutral live agent:\n%s", view)
+		!strings.Contains(view, "No project · codex") || strings.Contains(view, "Roadmap") || !strings.Contains(view, "○ active") {
+		t.Fatalf("expected focused working card and neutral live agent without stale stored project:\n%s", view)
 	}
 	running.Activity = sessions.ActivityCompleted
 	m.finishSessionPoll(sessionPollMsg{snapshot: sessions.Snapshot{Sessions: []sessions.SessionView{running, other}}})

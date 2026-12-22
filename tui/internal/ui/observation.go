@@ -85,7 +85,12 @@ func (m *Model) observationScanCmd() tea.Cmd {
 // file reads already happened in the scan command. Safe projections refresh
 // first; automation dispatch is a separate command so a script cannot block
 // navigation.
-func (m *Model) applyObservation(scan observation.Scan) tea.Cmd {
+func (m *Model) applyObservation(scan observation.Scan) (cmd tea.Cmd) {
+	defer func() {
+		if m.inboxAttrDirty && (m.screen == ScreenInbox || (m.detail != nil && m.detail.kind == "inbox")) {
+			cmd = tea.Batch(cmd, m.inboxAttributionCmd())
+		}
+	}()
 	coordinator := m.observationCoordinator()
 	outcome := coordinator.Observe(scan, m.now())
 	if outcome.Baselined {

@@ -214,7 +214,7 @@ func (m *Model) finishSessionPoll(msg sessionPollMsg) tea.Cmd {
 		} else if hadSessions {
 			m.setMessage("Session host unavailable: no running host.", true)
 		}
-		return m.scheduleSessionPoll()
+		return tea.Batch(m.scheduleSessionPoll(), m.inboxAttributionCmd())
 	}
 	if msg.client != nil && m.sessionClient == nil {
 		m.sessionClient = msg.client
@@ -246,7 +246,7 @@ func (m *Model) finishSessionPoll(msg sessionPollMsg) tea.Cmd {
 	if len(msg.snapshot.Sessions) > 0 {
 		m.spinnerFrame++
 	}
-	return m.scheduleSessionPoll()
+	return tea.Batch(m.scheduleSessionPoll(), m.inboxAttributionCmd())
 }
 
 func (m *Model) sessionRequest(req sessions.Request) sessions.Response {
@@ -294,6 +294,7 @@ func (m *Model) updateSessionSnapshot(snapshot sessions.Snapshot) {
 	if onDashboard {
 		m.restoreInboxFocus(focused)
 	}
+	m.ensureInboxAttribution()
 }
 
 // sessionAliasMatches reports whether an associated provisional session

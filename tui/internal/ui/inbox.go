@@ -12,6 +12,7 @@ import (
 	"crow/tui/internal/capture"
 	"crow/tui/internal/display"
 	"crow/tui/internal/filing"
+	"crow/tui/internal/inboxattr"
 	"crow/tui/internal/ingress"
 	"crow/tui/internal/linkage"
 	"crow/tui/internal/markdown"
@@ -55,8 +56,9 @@ func (m *Model) openInbox() tea.Cmd {
 	m.inboxCursor = 0
 	m.inboxScroll = 0
 	m.inboxTransfer = nil
+	m.refreshInboxAttribution()
 	m.setMessage(inboxHint, false)
-	return m.initialSessionPollCmd()
+	return tea.Batch(m.initialSessionPollCmd(), m.inboxAttributionCmd())
 }
 
 func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -140,7 +142,7 @@ func (m *Model) handleInboxKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "r":
 		m.reloadWorkspaceFromDisk()
 		m.setMessage("Reloaded Inbox from disk.", false)
-		return m.initialSessionPollCmd()
+		return tea.Batch(m.initialSessionPollCmd(), m.inboxAttributionCmd())
 	case "b":
 		return m.openBoardJump()
 	case "?":
@@ -763,8 +765,25 @@ func (m *Model) cancelPending(id string) {
 }
 
 func (m *Model) openInboxDetail(item capture.Item) {
+	attribution := m.refreshCaptureAttribution(item)
+	m.detail = &detailState{
+		kind:        "inbox",
+		title:       item.Title,
+		path:        item.NotePath,
+		subtitle:    inboxState(item),
+		text:        inboxDetailText(item, attribution),
+		sourceURL:   item.SourceURL,
+		inboxItemID: item.ID,
+		inboxItem:   &item,
+		attachments: item.Attachments,
+	}
+	m.mode = ModeDetail
+	m.detail.scroll = 0
+}
+
+func inboxDetailText(item capture.Item, attribution inboxattr.Context) string {
 	text := capture.BackingText(item)
-	details := []string{"Inbox: " + inboxState(item)}
+	details := []string{"Inbox: " + inboxState(item), inboxAttributionLabel(attribution)}
 	if item.Origin != "" {
 		details = append(details, "Origin: "+item.Origin)
 	}
@@ -805,20 +824,7 @@ func (m *Model) openInboxDetail(item capture.Item) {
 	for index, attachment := range item.Attachments {
 		details = append(details, fmt.Sprintf("Attachment %d: %s · %s", index+1, attachment.Name, attachment.Path))
 	}
-	body := strings.Join(details, "\n") + "\n\n✦ Content\n\n" + text
-	m.detail = &detailState{
-		kind:        "inbox",
-		title:       item.Title,
-		path:        item.NotePath,
-		subtitle:    inboxState(item),
-		text:        body,
-		sourceURL:   item.SourceURL,
-		inboxItemID: item.ID,
-		inboxItem:   &item,
-		attachments: item.Attachments,
-	}
-	m.mode = ModeDetail
-	m.detail.scroll = 0
+	return strings.Join(details, "\n") + "\n\n✦ Content\n\n" + text
 }
 
 func inboxState(item capture.Item) string {
@@ -867,14 +873,14 @@ func (m *Model) inboxCardTile(row inboxRow, selected bool, width int) []string {
 		preview := inboxPreviewLines(row.pending.Body, 2)
 		lines = []string{
 			truncatePlain(marker+"! "+display.SanitizeLine(row.pending.Title)+" · "+state, contentWidth),
-			truncatePlain("   "+display.SanitizeLine(row.pending.Message), contentWidth),
+			truncatePlain("   "+inboxAttributionLabel(inboxattr.Context{})+" · "+display.SanitizeLine(row.pending.Message), contentWidth),
 			truncatePlain("   "+preview[0], contentWidth),
 			truncatePlain("   "+preview[1], contentWidth),
 		}
 		return m.inboxCardSurface(lines, selected, width)
 	}
 	item := row.item
-	var meta []string
+	meta := []string{inboxAttributionLabel(m.inboxCaptureAttribution(*item))}
 	if item.IsFiled() {
 		meta = append(meta, "✓ filed: "+display.SanitizeLine(item.DestinationLabel))
 	}
