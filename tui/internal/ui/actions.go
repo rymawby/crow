@@ -687,7 +687,7 @@ func (m *Model) runAction(id string) tea.Cmd {
 	case "open-board-prompt":
 		m.openPrompt("open-board", "Open Obsidian board", "", "Requires the kanban-plugin marker in front matter.")
 	case "refresh":
-		m.reloadCurrent()
+		return m.reloadCurrent()
 	case "app-editor":
 		m.openAppEditor()
 	case "app-obsidian":

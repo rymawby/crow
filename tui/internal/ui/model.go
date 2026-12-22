@@ -21,6 +21,7 @@ import (
 	"crow/tui/internal/display"
 	"crow/tui/internal/filters"
 	"crow/tui/internal/host"
+	"crow/tui/internal/inboxattr"
 	"crow/tui/internal/linkage"
 	"crow/tui/internal/locks"
 	"crow/tui/internal/markdown"
@@ -358,26 +359,33 @@ type Model struct {
 	creation          *creationRequest
 	intake            *intakeDraft
 
-	inboxCursor   int
-	inboxTab      int
-	inboxScroll   int
-	inboxReturn   Screen
-	boardReturn   Screen
-	inboxTarget   *capture.Item
-	inboxTransfer *inboxTransferState
-	boardTransfer *boardTransferState
-	linkageCursor int
-	linkageFilter string
-	linkageReturn Screen
-	linkageTarget *linkage.Entry
-	opener        linkage.Opener
-	clipboard     linkage.Clipboard
-	capturer      linkage.Capturer
-	bookmarks     linkage.BookmarkResolver
-	stagingRoot   string
-	attachments   string
-	pendingFile   *pendingFileTarget
-	pendingDone   *pendingCompleteTarget
+	inboxCursor            int
+	inboxTab               int
+	inboxScroll            int
+	inboxReturn            Screen
+	boardReturn            Screen
+	inboxTarget            *capture.Item
+	inboxTransfer          *inboxTransferState
+	inboxAttr              map[inboxAttributionSource]inboxattr.Context
+	inboxAttrGeneration    int
+	inboxAttrScanning      bool
+	inboxAttrDirty         bool
+	inboxAttrEnsurePending bool
+	inboxAttrLastScan      time.Time
+	inboxAttrRead          func(string) (string, error)
+	boardTransfer          *boardTransferState
+	linkageCursor          int
+	linkageFilter          string
+	linkageReturn          Screen
+	linkageTarget          *linkage.Entry
+	opener                 linkage.Opener
+	clipboard              linkage.Clipboard
+	capturer               linkage.Capturer
+	bookmarks              linkage.BookmarkResolver
+	stagingRoot            string
+	attachments            string
+	pendingFile            *pendingFileTarget
+	pendingDone            *pendingCompleteTarget
 
 	agent                *agentRuntime
 	agentRuntimes        map[string]*agentRuntime
@@ -762,6 +770,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				commands = append(commands, cmd)
 			}
 		}
+		if m.screen == ScreenInbox || (m.detail != nil && m.detail.kind == "inbox") {
+			if cmd := m.inboxAttributionCmd(); cmd != nil {
+				commands = append(commands, cmd)
+			}
+		}
 		if cmd := m.observationTickCmd(); cmd != nil {
 			commands = append(commands, cmd)
 		}
@@ -797,6 +810,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.finishT3Status(msg)
 	case paletteDiscoveryMsg:
 		return m, m.finishPaletteDiscovery(msg)
+	case inboxAttributionMsg:
+		return m, m.finishInboxAttribution(msg)
 	case sessionPollMsg:
 		return m, m.finishSessionPoll(msg)
 	case sessionTickMsg:
@@ -971,8 +986,7 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case "r":
-		m.reloadCurrent()
-		return nil
+		return m.reloadCurrent()
 	case "a":
 		m.openPrompt("add-file", "Add Markdown file", "", "Enter adds a membership; the source stays in place.")
 		return nil
@@ -1278,6 +1292,7 @@ func (m *Model) refresh() {
 	m.rebuildVaultIndex()
 	m.clampSelection()
 	m.adjustColumns()
+	m.refreshInboxAttribution()
 }
 
 func effectiveStatus(file workspace.File, projection markdown.Projection) markdown.Workflow {
@@ -1448,17 +1463,18 @@ func (m *Model) setMessage(text string, isError bool) {
 	m.messageError = isError
 }
 
-func (m *Model) reloadCurrent() {
+func (m *Model) reloadCurrent() tea.Cmd {
 	if m.screen == ScreenBoard && m.board != nil {
 		if err := m.rebuildBoard(m.board.path); err != nil {
 			m.setMessage("Board reload failed: "+err.Error(), true)
-			return
+			return nil
 		}
 		m.setMessage("Reloaded board from disk.", false)
-		return
+		return nil
 	}
 	m.refresh()
 	m.setMessage("Reloaded notes from disk.", false)
+	return m.inboxAttributionCmd()
 }
 
 func (m *Model) saveWorkspace() bool {
