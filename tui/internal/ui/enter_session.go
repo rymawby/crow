@@ -90,18 +90,20 @@ func (m *Model) selectedCardNotePath() (string, bool) {
 	}
 }
 
-// sessionSnapshotForEnter reads the current session state without starting a
-// host. When state cannot be checked it returns checked=false with an
-// actionable notice so Enter falls back to existing behavior and never claims
-// an unknown session is active.
+// sessionSnapshotForEnter queries the currently running session host without
+// starting one. Cached snapshots are never treated as proof of live sessions:
+// stale cache is used only to explain why state could not be verified when no
+// host is reachable. When state cannot be checked it returns checked=false
+// with an actionable notice so Enter falls back to existing behavior and
+// never claims an unknown session is active.
 func (m *Model) sessionSnapshotForEnter() (sessions.Snapshot, string, bool) {
 	client := m.sessionClient
 	if client == nil {
-		if m.sessionSnapshot != nil {
-			return *m.sessionSnapshot, "", true
-		}
 		attached, ok := sessions.AttachExisting(m.sessionRoot)
 		if !ok {
+			if m.sessionSnapshot != nil && len(m.sessionSnapshot.Sessions) > 0 {
+				return sessions.Snapshot{}, "Session host unavailable: live session state could not be verified; cached session state is not trusted. Press Space+A to reopen or recover the session.", false
+			}
 			return sessions.Snapshot{}, "", true
 		}
 		client = attached

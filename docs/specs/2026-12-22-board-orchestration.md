@@ -224,6 +224,15 @@ starting a duplicate session.
 - Added regression coverage for TERM-ignoring cleanup, unrelated paused process survival with reused persisted PIDs, stale-state resume after real completion, live-thread resume non-duplication, and repair of the concurrent-resume test's timing so it synchronizes on the actual adapter call rather than a sleep.
 - Final verification after these fixes from `tui/`: `go vet ./...` passed; `go build -o ../build/crow-terminal ./cmd/crow` succeeded; `go test ./... -count=1` passed for all 29 packages; `go test -race ./... -count=1` passed for all 29 packages; the separate-process orchestration tests passed repeatedly.
 
+### Final review fix: Enter queries live host instead of trusting cached snapshot (2026-12-22)
+
+- Final review found `sessionSnapshotForEnter` returned `m.sessionSnapshot` as current when `m.sessionClient` was nil, so a disconnected host could leave a stale `AgentLive: true` cache that Enter treated as a live session.
+- Red regression tests observed first:
+  - `TestEnterDoesNotTrustStaleCachedSnapshotWithoutLiveHost` failed because Enter attached/created a session host from the stale cache.
+  - `TestEnterQueriesExistingLiveHostInsteadOfCachedSnapshot` failed because Enter opened detail instead of querying an existing live host over its socket; it also verifies a stale live cache cannot override the reachable host's authoritative snapshot for a session-less card.
+- Fix: Enter now always queries the existing host (via current client or attach-existing socket) without starting one; when no host is reachable it never treats cache as liveness, shows an actionable unavailable notice if cached sessions suggest possible work, and otherwise preserves normal detail behavior. Interrupted/ambiguous matching rules are tested directly against snapshot input while host-unavailable UI fallback remains covered.
+- Final verification after this fix: `go vet ./...` passed; `go build -o ../build/crow-terminal ./cmd/crow` succeeded; `go test ./... -count=1` and `go test -race ./... -count=1` passed for all 29 packages.
+
 ### Remaining limitations and unverified items
 
 - No authenticated Codex/OpenCode/Pi model turn, credential probe or end-to-end multi-phase orchestration run was executed. Adapter flags were checked against local `--help` output; command vectors, durable detached worker lifecycle, separate CLI status/cancel/resume/output and concurrency are fake-harness tested. Codex run resume is not declared because a verified harness thread id capture was not established, and Claude orchestration remains unavailable.

@@ -1,9 +1,11 @@
 package ui
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -156,49 +158,146 @@ func TestEnterReconnectsLiveWorkspaceCardSession(t *testing.T) {
 	}
 }
 
+func TestEnterDoesNotTrustStaleCachedSnapshotWithoutLiveHost(t *testing.T) {
+	dir := t.TempDir()
+	board, alphaPath, _ := boardWithTwoLinkedCards(t, dir)
+	missingRoot := filepath.Join(dir, "missing-session-host")
+	m := newLegacyTestModel(t, Options{
+		Paths: []string{board}, SessionRoot: missingRoot,
+		AgentExecutable: func(string) bool { return false },
+	})
+	canonicalAlpha, _ := canonicalPath(alphaPath)
+	// Simulate a disconnected host leaving an old live snapshot in memory.
+	m.updateSessionSnapshot(sessions.Snapshot{Sessions: []sessions.SessionView{{
+		Key: sessions.NoteKey(canonicalAlpha), NotePath: canonicalAlpha, Title: "Launch",
+		AgentLive: true, EditorLive: true, Provider: "codex", CardKey: "board:stale#1",
+	}}})
+	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.mode == ModeSession {
+		t.Fatal("Enter treated a stale cached live snapshot as an active session")
+	}
+	if m.sessionClient != nil {
+		t.Fatal("Enter started or attached a session host from an unverified cached snapshot")
+	}
+	if m.mode != ModeDetail || m.detail == nil {
+		t.Fatalf("stale-snapshot Enter mode=%v detail=%#v message=%q, want existing card detail fallback", m.mode, m.detail, m.message)
+	}
+	if !strings.Contains(strings.ToLower(m.message), "unavailable") && !strings.Contains(strings.ToLower(m.message), "could not") {
+		t.Fatalf("stale-snapshot message = %q, want actionable unavailable indication", m.message)
+	}
+}
+
+func TestEnterQueriesExistingLiveHostInsteadOfCachedSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	board, alphaPath, betaPath := boardWithTwoLinkedCards(t, dir)
+	workspacePath := filepath.Join(dir, "workspace.json")
+	root := filepath.Join(dir, "sessions")
+	starter := &fakeAgentStarter{}
+	server := sessions.NewServer(sessions.Options{
+		Root: root, WorkspacePath: workspacePath, Starter: starter,
+		ExecutableExists: func(string) bool { return true },
+		Now:              time.Now,
+	})
+	t.Cleanup(server.Shutdown)
+	socket := sessions.HostSocketPath(root)
+	go func() { _ = server.Serve(socket) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(socket); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := os.Stat(socket); err != nil {
+		t.Fatalf("session host socket did not appear: %v", err)
+	}
+	client := sessions.LocalClient(server, root)
+	first := newLegacyTestModelAt(t, workspacePath, Options{
+		Paths: []string{board}, SessionHost: client,
+		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderCodex,
+	})
+	openAgentKey(t, first)
+	view, ok := first.currentSessionView()
+	if !ok || first.mode != ModeSession {
+		t.Fatalf("fixture session mode=%v view=%+v", first.mode, view)
+	}
+	if starter.StartCount() != 2 {
+		t.Fatalf("fixture starts = %d, want editor+agent", starter.StartCount())
+	}
+	canonicalAlpha, _ := canonicalPath(alphaPath)
+
+	// A fresh model has no injected client and a stale inactive cache, but the
+	// live host exists and owns the card's session.
+	second := newLegacyTestModelAt(t, workspacePath, Options{
+		Paths: []string{board}, SessionRoot: root,
+		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderCodex,
+	})
+	second.updateSessionSnapshot(sessions.Snapshot{Sessions: []sessions.SessionView{{
+		Key: sessions.NoteKey(canonicalAlpha), NotePath: canonicalAlpha, AgentLive: false, EditorLive: false,
+	}}})
+	press(second, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if second.mode != ModeSession {
+		t.Fatalf("Enter did not query existing live host: mode=%v message=%q", second.mode, second.message)
+	}
+	reconnected, ok := second.currentSessionView()
+	if !ok || reconnected.Key != view.Key || !reconnected.AgentLive || !reconnected.EditorLive {
+		t.Fatalf("reconnected = %+v ok=%v, want %s", reconnected, ok, view.Key)
+	}
+	if starter.StartCount() != 2 {
+		t.Fatalf("querying existing host started duplicate processes: %d", starter.StartCount())
+	}
+
+	// Even when the cached snapshot claims a live session, a reachable host's
+	// authoritative snapshot wins: Beta has no session and keeps detail behavior.
+	press(second, tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl})
+	press(second, tea.KeyPressMsg{Code: tea.KeyDown})
+	second.sessionClient = nil
+	canonicalBeta, _ := canonicalPath(betaPath)
+	second.updateSessionSnapshot(sessions.Snapshot{Sessions: []sessions.SessionView{{
+		Key: sessions.NoteKey(canonicalBeta), NotePath: canonicalBeta, AgentLive: true, EditorLive: true, CardKey: "board:stale-beta#9",
+	}}})
+	press(second, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if second.mode != ModeDetail || second.detail == nil {
+		t.Fatalf("stale cached Beta entered mode=%v message=%q, want detail from authoritative host snapshot", second.mode, second.message)
+	}
+	if !strings.Contains(second.detail.text, "[[Beta]]") {
+		t.Fatalf("Enter on Beta opened wrong detail: %q", second.detail.text)
+	}
+	if starter.StartCount() != 2 {
+		t.Fatalf("stale Beta cache started processes: %d", starter.StartCount())
+	}
+}
+
 func TestEnterDoesNotClaimInterruptedAmbiguousOrUnavailableSession(t *testing.T) {
-	t.Run("interrupted", func(t *testing.T) {
+	t.Run("interrupted snapshot", func(t *testing.T) {
 		dir := t.TempDir()
-		board, alphaPath, _ := boardWithTwoLinkedCards(t, dir)
-		m := newLegacyTestModel(t, Options{Paths: []string{board}})
+		_, alphaPath, _ := boardWithTwoLinkedCards(t, dir)
 		canonicalAlpha, _ := canonicalPath(alphaPath)
-		m.updateSessionSnapshot(sessions.Snapshot{Sessions: []sessions.SessionView{{
+		_, state, notice := matchEnterSession(sessions.Snapshot{Sessions: []sessions.SessionView{{
 			Key: sessions.NoteKey(canonicalAlpha), NotePath: canonicalAlpha, Title: "Launch",
 			AgentLive: true, EditorLive: true, Interrupted: true, Provider: "codex",
-		}}})
-		press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
-		if m.mode == ModeSession {
-			if view, ok := m.currentSessionView(); ok {
-				t.Fatalf("Enter attached interrupted session: %+v", view)
-			}
-			t.Fatal("Enter attached interrupted session")
+		}}}, canonicalAlpha)
+		if state != enterSessionNotice {
+			t.Fatalf("interrupted state = %v, want notice", state)
 		}
-		if m.mode != ModeDetail {
-			t.Fatalf("Enter fallback mode=%v, want existing detail behavior", m.mode)
-		}
-		if !strings.Contains(strings.ToLower(m.message), "interrupt") || !strings.Contains(strings.ToLower(m.message), "recover") {
-			t.Fatalf("interrupted message = %q", m.message)
+		if !strings.Contains(strings.ToLower(notice), "interrupt") || !strings.Contains(strings.ToLower(notice), "recover") {
+			t.Fatalf("interrupted notice = %q", notice)
 		}
 	})
 
-	t.Run("ambiguous", func(t *testing.T) {
+	t.Run("ambiguous snapshot", func(t *testing.T) {
 		dir := t.TempDir()
-		board, alphaPath, _ := boardWithTwoLinkedCards(t, dir)
-		m := newLegacyTestModel(t, Options{Paths: []string{board}})
+		_, alphaPath, _ := boardWithTwoLinkedCards(t, dir)
 		canonicalAlpha, _ := canonicalPath(alphaPath)
-		m.updateSessionSnapshot(sessions.Snapshot{Sessions: []sessions.SessionView{
+		_, state, notice := matchEnterSession(sessions.Snapshot{Sessions: []sessions.SessionView{
 			{Key: sessions.NoteKey(canonicalAlpha), NotePath: canonicalAlpha, AgentLive: true, EditorLive: true},
 			{Key: "note:" + filepath.Join(dir, "other.md"), NotePath: canonicalAlpha, AgentLive: true, EditorLive: true},
-		}})
-		press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
-		if m.mode == ModeSession {
-			t.Fatal("Enter attached ambiguous session")
+		}}, canonicalAlpha)
+		if state != enterSessionNotice {
+			t.Fatalf("ambiguous state = %v, want notice", state)
 		}
-		if m.mode != ModeDetail {
-			t.Fatalf("ambiguous fallback mode=%v", m.mode)
-		}
-		if !strings.Contains(strings.ToLower(m.message), "multiple") && !strings.Contains(strings.ToLower(m.message), "ambiguous") {
-			t.Fatalf("ambiguous message = %q", m.message)
+		if !strings.Contains(strings.ToLower(notice), "multiple") && !strings.Contains(strings.ToLower(notice), "ambiguous") {
+			t.Fatalf("ambiguous notice = %q", notice)
 		}
 	})
 
