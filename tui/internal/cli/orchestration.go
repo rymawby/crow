@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,9 +47,18 @@ func orchestrationAdaptersFor(env Env) (map[string]orchestration.Adapter, error)
 	if err != nil {
 		return nil, err
 	}
+	cancelGrace := time.Duration(0)
+	if raw := strings.TrimSpace(env.Getenv("CROW_ORCHESTRATION_CANCEL_GRACE_MS")); raw != "" {
+		milliseconds, parseErr := strconv.Atoi(raw)
+		if parseErr != nil || milliseconds <= 0 {
+			return nil, fmt.Errorf("CROW_ORCHESTRATION_CANCEL_GRACE_MS must be a positive integer, got %q", raw)
+		}
+		cancelGrace = time.Duration(milliseconds) * time.Millisecond
+	}
 	return orchestration.NewDurableAdapters(orchestration.DurableOptions{
 		StateDir:         filepath.Join(root, "orchestration", "adapters"),
 		ExecutableExists: env.OrchestrationExecutableExists,
+		CancelGrace:      cancelGrace,
 	})
 }
 

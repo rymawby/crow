@@ -70,6 +70,7 @@ func newOrchestrationProcessFixture(t *testing.T, scriptBody string) orchestrati
 		"CROW_SESSION_ROOT=" + filepath.Join(dir, "sessions"),
 		"CROW_TEST_ORCH_LOG=" + logPath,
 		"CROW_TEST_ORCH_PID=" + pidFile,
+		"CROW_ORCHESTRATION_CANCEL_GRACE_MS=200",
 	}
 	fixture := orchestrationProcessFixture{dir: dir, note: note, board: board, log: logPath, pidFile: pidFile, env: env}
 	t.Cleanup(func() {
@@ -291,6 +292,296 @@ exit 0
 	if strings.Count(string(logData), "FAKE_ORCH_START") != 2 {
 		t.Fatalf("resume start count = %q, want 2", logData)
 	}
+}
+
+func (f orchestrationProcessFixture) threadStatePath(threadID string) string {
+	return filepath.Join(f.dir, "sessions", "orchestration", "adapters", "threads", threadID+".json")
+}
+
+func readJSONMap(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var value map[string]any
+	if err := json.Unmarshal(data, &value); err != nil {
+		t.Fatalf("decode %s: %v\n%s", path, err, data)
+	}
+	return value
+}
+
+func TestOrchestrationCLISeparateProcessCancelConfirmsTermIgnoringProcessDied(t *testing.T) {
+	fixture := newOrchestrationProcessFixture(t, `echo "FAKE_ORCH_START pid=$$" >> "$CROW_TEST_ORCH_LOG"
+echo $$ > "$CROW_TEST_ORCH_PID"
+trap '' TERM
+printf 'IGNORING_TERM_READY\n'
+while :; do :; done
+`)
+	binary := buildCrowBinary(t)
+	fixture.createRun(t, binary, "process-ignore-term")
+	stdout, stderr, err := fixture.run(t, binary, "orchestration", "run", "start", "process-ignore-term", "implementer",
+		"--prompt", "Ignore TERM", "--workdir", fixture.dir, "--json")
+	if err != nil {
+		t.Fatalf("start: err=%v stdout=%s stderr=%s", err, stdout, stderr)
+	}
+	waitOrchestrationStatus(t, fixture, binary, "process-ignore-term", func(status orchestrationStatusJSON) bool {
+		return status.State == "running"
+	})
+	var pidData []byte
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		data, readErr := os.ReadFile(fixture.pidFile)
+		if readErr == nil && strings.TrimSpace(string(data)) != "" {
+			pidData = data
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if len(pidData) == 0 {
+		t.Fatalf("harness did not record pid file %s", fixture.pidFile)
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(pidData)))
+	if pid <= 0 {
+		t.Fatalf("harness pid = %q", pidData)
+	}
+	if _, stderr, err := fixture.run(t, binary, "orchestration", "run", "cancel", "process-ignore-term", "implementer", "--json"); err != nil {
+		t.Fatalf("cancel: %v stderr=%s", err, stderr)
+	}
+	// Cancel must not report success until the process group is actually gone.
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Fatalf("cancel returned success while TERM-ignoring harness pid %d is still alive", pid)
+	}
+	cancelled := waitOrchestrationStatus(t, fixture, binary, "process-ignore-term", func(status orchestrationStatusJSON) bool {
+		return status.State == "cancelled"
+	})
+	if cancelled.ThreadID == "" {
+		t.Fatalf("cancelled status = %+v", cancelled)
+	}
+}
+
+func TestOrchestrationCLISeparateProcessCancelNeverSignalsUnverifiedPersistedPID(t *testing.T) {
+	fixture := newOrchestrationProcessFixture(t, `echo "FAKE_ORCH_START pid=$$" >> "$CROW_TEST_ORCH_LOG"
+echo $$ > "$CROW_TEST_ORCH_PID"
+printf 'STALE_STATE_READY\n'
+/bin/sleep 30
+`)
+	binary := buildCrowBinary(t)
+	fixture.createRun(t, binary, "process-pid-reuse")
+	stdout, stderr, err := fixture.run(t, binary, "orchestration", "run", "start", "process-pid-reuse", "implementer",
+		"--prompt", "Long work", "--workdir", fixture.dir, "--json")
+	if err != nil {
+		t.Fatalf("start: err=%v stdout=%s stderr=%s", err, stdout, stderr)
+	}
+	var started struct {
+		ThreadID string `json:"threadId"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &started); err != nil || started.ThreadID == "" {
+		t.Fatalf("start JSON = %q err=%v", stdout, err)
+	}
+	running := waitOrchestrationStatus(t, fixture, binary, "process-pid-reuse", func(status orchestrationStatusJSON) bool {
+		return status.State == "running"
+	})
+	statePath := fixture.threadStatePath(running.ThreadID)
+	waitDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		if data, _ := os.ReadFile(fixture.log); strings.Contains(string(data), "FAKE_ORCH_START") {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	logBaseline, _ := os.ReadFile(fixture.log)
+	if strings.Count(string(logBaseline), "FAKE_ORCH_START") != 1 {
+		t.Fatalf("fake harness did not start once before pid-reuse simulation: %q", logBaseline)
+	}
+
+	// Simulate a worker crash followed by PID reuse: the persisted process ids
+	// now point at an unrelated live process while the worker itself is gone.
+	stateBefore := readJSONMap(t, statePath)
+	workerPID := int(stateBefore["workerPid"].(float64))
+	harnessPID := int(stateBefore["pid"].(float64))
+	if workerPID > 0 {
+		_ = syscall.Kill(workerPID, syscall.SIGKILL)
+	}
+	if harnessPID > 0 {
+		_ = syscall.Kill(harnessPID, syscall.SIGKILL)
+	}
+	unrelated := exec.Command("/bin/sleep", "30")
+	if err := unrelated.Start(); err != nil {
+		t.Fatal(err)
+	}
+	unrelatedPID := unrelated.Process.Pid
+	unrelatedExited := make(chan error, 1)
+	go func() { unrelatedExited <- unrelated.Wait() }()
+	t.Cleanup(func() {
+		_ = unrelated.Process.Kill()
+		select {
+		case <-unrelatedExited:
+		default:
+		}
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(workerPID, 0); err != nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stateAfter := readJSONMap(t, statePath)
+	stateAfter["state"] = "running"
+	stateAfter["launched"] = true
+	stateAfter["workerPid"] = unrelatedPID
+	stateAfter["pid"] = unrelatedPID
+	encoded, _ := json.MarshalIndent(stateAfter, "", "  ")
+	if err := os.WriteFile(statePath, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	statusStdout, statusStderr, statusErr := fixture.run(t, binary, "orchestration", "run", "status", "process-pid-reuse", "implementer", "--json")
+	var status orchestrationStatusJSON
+	if statusErr == nil {
+		_ = json.Unmarshal([]byte(statusStdout), &status)
+	}
+	if statusErr != nil || status.State != "uncertain" {
+		t.Errorf("status for dead worker with reused persisted pid: err=%v stdout=%s stderr=%s state=%q, want uncertain", statusErr, statusStdout, statusStderr, status.State)
+	}
+	if _, cancelStderr, cancelErr := fixture.run(t, binary, "orchestration", "run", "cancel", "process-pid-reuse", "implementer", "--json"); cancelErr == nil {
+		t.Errorf("cancel with unverified persisted pid unexpectedly succeeded: %s", cancelStderr)
+	}
+	select {
+	case <-unrelatedExited:
+		t.Fatalf("cancel signalled or terminated an unrelated process with a reused persisted pid")
+	case <-time.After(250 * time.Millisecond):
+	}
+	if err := syscall.Kill(unrelatedPID, 0); err != nil {
+		t.Fatalf("unrelated process with reused persisted pid disappeared: %v", err)
+	}
+	// Leave the state safely uncertain so a later resume cannot duplicate work.
+	afterState := readJSONMap(t, statePath)
+	if afterState["state"] != "uncertain" {
+		t.Errorf("state after unverified cancel = %v, want uncertain", afterState["state"])
+	}
+	if _, resumeStderr, resumeErr := fixture.run(t, binary, "orchestration", "run", "resume", "process-pid-reuse", "implementer",
+		"--prompt", "Must not duplicate", "--workdir", fixture.dir, "--json"); resumeErr == nil {
+		t.Errorf("resume after uncertain dead worker unexpectedly succeeded: %s", resumeStderr)
+	}
+	time.Sleep(250 * time.Millisecond)
+	logData, _ := os.ReadFile(fixture.log)
+	if strings.Count(string(logData), "FAKE_ORCH_START") != 1 {
+		t.Fatalf("resume after uncertain state launched duplicate work: %q", logData)
+	}
+}
+
+func TestOrchestrationCLISeparateProcessResumeRefreshesActualStatus(t *testing.T) {
+	fixture := newOrchestrationProcessFixture(t, `echo "FAKE_ORCH_START pid=$$" >> "$CROW_TEST_ORCH_LOG"
+echo $$ > "$CROW_TEST_ORCH_PID"
+COUNT_FILE="${CROW_TEST_ORCH_LOG}.count"
+if [ -f "$COUNT_FILE" ]; then
+  printf 'SECOND_RUN_OUTPUT\n'
+  exit 0
+fi
+echo first > "$COUNT_FILE"
+printf 'FIRST_RUN_OUTPUT\n'
+/bin/sleep 0.2
+exit 0
+`)
+	binary := buildCrowBinary(t)
+	fixture.createRun(t, binary, "process-stale-resume")
+	stdout, stderr, err := fixture.run(t, binary, "orchestration", "run", "start", "process-stale-resume", "implementer",
+		"--prompt", "First run", "--workdir", fixture.dir, "--json")
+	if err != nil {
+		t.Fatalf("start: err=%v stdout=%s stderr=%s", err, stdout, stderr)
+	}
+	var started struct {
+		ThreadID string `json:"threadId"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &started); err != nil || started.ThreadID == "" {
+		t.Fatalf("start JSON = %q err=%v", stdout, err)
+	}
+	// Wait for the durable adapter state to become completed WITHOUT polling
+	// crow status, so the run record still says started.
+	statePath := fixture.threadStatePath(started.ThreadID)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(statePath); err == nil && strings.Contains(string(data), `"state": "completed"`) {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if data, _ := os.ReadFile(statePath); !strings.Contains(string(data), `"state": "completed"`) {
+		t.Fatalf("harness did not complete before resume: %s", data)
+	}
+	stdout, stderr, err = fixture.run(t, binary, "orchestration", "run", "resume", "process-stale-resume", "implementer",
+		"--prompt", "Second run", "--workdir", fixture.dir, "--json")
+	if err != nil {
+		t.Fatalf("resume: err=%v stdout=%s stderr=%s", err, stdout, stderr)
+	}
+	var resumed struct {
+		ThreadID string `json:"threadId"`
+		Started  bool   `json:"started"`
+		Existing bool   `json:"existing"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &resumed); err != nil {
+		t.Fatalf("resume JSON = %q err=%v", stdout, err)
+	}
+	if !resumed.Started || resumed.Existing || resumed.ThreadID != started.ThreadID {
+		t.Fatalf("resume relied on stale started state instead of refreshing completed status: %+v", resumed)
+	}
+	waitOrchestrationStatus(t, fixture, binary, "process-stale-resume", func(status orchestrationStatusJSON) bool {
+		return status.State == "completed"
+	})
+	logData, _ := os.ReadFile(fixture.log)
+	if strings.Count(string(logData), "FAKE_ORCH_START") != 2 {
+		t.Fatalf("resume after completion start count = %q, want 2", logData)
+	}
+}
+
+func TestOrchestrationCLISeparateProcessResumeDoesNotDuplicateStillLiveThread(t *testing.T) {
+	fixture := newOrchestrationProcessFixture(t, `echo "FAKE_ORCH_START pid=$$" >> "$CROW_TEST_ORCH_LOG"
+echo $$ > "$CROW_TEST_ORCH_PID"
+printf 'LIVE_RUN_OUTPUT\n'
+/bin/sleep 30
+`)
+	binary := buildCrowBinary(t)
+	fixture.createRun(t, binary, "process-live-resume")
+	stdout, stderr, err := fixture.run(t, binary, "orchestration", "run", "start", "process-live-resume", "implementer",
+		"--prompt", "Live run", "--workdir", fixture.dir, "--json")
+	if err != nil {
+		t.Fatalf("start: err=%v stdout=%s stderr=%s", err, stdout, stderr)
+	}
+	var first struct {
+		ThreadID string `json:"threadId"`
+	}
+	_ = json.Unmarshal([]byte(stdout), &first)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, _ := os.ReadFile(fixture.log); strings.Contains(string(data), "FAKE_ORCH_START") {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	stdout, stderr, err = fixture.run(t, binary, "orchestration", "run", "resume", "process-live-resume", "implementer",
+		"--prompt", "Do not duplicate", "--workdir", fixture.dir, "--json")
+	if err != nil {
+		t.Fatalf("resume live: err=%v stdout=%s stderr=%s", err, stdout, stderr)
+	}
+	var again struct {
+		ThreadID string `json:"threadId"`
+		Started  bool   `json:"started"`
+		Existing bool   `json:"existing"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &again); err != nil {
+		t.Fatalf("resume live JSON = %q err=%v", stdout, err)
+	}
+	if !again.Existing || again.ThreadID != first.ThreadID {
+		t.Fatalf("resume did not preserve live thread: %+v want %s", again, first.ThreadID)
+	}
+	time.Sleep(400 * time.Millisecond)
+	logData, _ := os.ReadFile(fixture.log)
+	if strings.Count(string(logData), "FAKE_ORCH_START") != 1 {
+		t.Fatalf("resume duplicated a live thread: %q", logData)
+	}
+	_, _, _ = fixture.run(t, binary, "orchestration", "run", "cancel", "process-live-resume", "implementer", "--json")
 }
 
 func TestOrchestrationCLISeparateConcurrentProcessStartsDoNotDuplicate(t *testing.T) {

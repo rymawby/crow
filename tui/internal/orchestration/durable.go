@@ -16,8 +16,11 @@ import (
 const (
 	durableStateVersion     = 1
 	defaultDurableStartWait = 10 * time.Second
+	defaultCancelGrace      = 2 * time.Second
+	killConfirmTimeout      = 5 * time.Second
 	defaultOutputReadBytes  = 256 << 10
 	maxOutputReadBytes      = 4 << 20
+	cancelWaitSlack         = 8 * time.Second
 )
 
 type harnessThreadState struct {
@@ -25,24 +28,30 @@ type harnessThreadState struct {
 	ThreadID   string      `json:"threadId"`
 	Harness    string      `json:"harness"`
 	Identity   Identity    `json:"identity"`
+	Generation string      `json:"generation,omitempty"`
 	State      ThreadState `json:"state"`
 	Detail     string      `json:"detail,omitempty"`
 	Launched   bool        `json:"launched,omitempty"`
-	PID        int         `json:"pid,omitempty"`
-	WorkerPID  int         `json:"workerPid,omitempty"`
-	OutputPath string      `json:"outputPath,omitempty"`
-	ExitCode   *int        `json:"exitCode,omitempty"`
-	StartedAt  time.Time   `json:"startedAt,omitempty"`
-	UpdatedAt  time.Time   `json:"updatedAt,omitempty"`
-	FinishedAt *time.Time  `json:"finishedAt,omitempty"`
+	// PID and WorkerPID are informational snapshots only. Cancellation and
+	// liveness never trust them; they use a generation-scoped marker, the
+	// worker lifetime lock, and only the worker's own unreaped child process.
+	PID        int        `json:"pid,omitempty"`
+	WorkerPID  int        `json:"workerPid,omitempty"`
+	OutputPath string     `json:"outputPath,omitempty"`
+	ExitCode   *int       `json:"exitCode,omitempty"`
+	StartedAt  time.Time  `json:"startedAt,omitempty"`
+	UpdatedAt  time.Time  `json:"updatedAt,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 }
 
 type harnessJob struct {
-	Version    int        `json:"version"`
-	ThreadID   string     `json:"threadId"`
-	Harness    string     `json:"harness"`
-	Spec       LaunchSpec `json:"spec"`
-	OutputPath string     `json:"outputPath"`
+	Version       int        `json:"version"`
+	ThreadID      string     `json:"threadId"`
+	Harness       string     `json:"harness"`
+	Generation    string     `json:"generation"`
+	Spec          LaunchSpec `json:"spec"`
+	OutputPath    string     `json:"outputPath"`
+	CancelGraceMS int64      `json:"cancelGraceMs,omitempty"`
 }
 
 type DurableOptions struct {
@@ -51,6 +60,7 @@ type DurableOptions struct {
 	ExecutableExists func(string) bool
 	GenerateID       func() string
 	StartTimeout     time.Duration
+	CancelGrace      time.Duration
 	Now              func() time.Time
 }
 
@@ -59,6 +69,7 @@ type durableBackend struct {
 	workerCommand func(threadStatePath, jobPath string) (string, []string)
 	generateID    func() string
 	startTimeout  time.Duration
+	cancelGrace   time.Duration
 	now           func() time.Time
 }
 
@@ -69,9 +80,9 @@ type durableAdapter struct {
 }
 
 // NewDurableAdapters builds CLI adapters backed by private durable thread
-// state, captured output files and a detached worker process. Each CLI
-// invocation can reconstruct the same adapters from StateDir, so status,
-// cancellation, resumption and output retrieval work across OS processes.
+// state, captured output files and a detached worker process. Cancellation is
+// requested through a generation-scoped marker and confirmed by the worker's
+// own child-process lifecycle; persisted process ids are never signalled.
 func NewDurableAdapters(opts DurableOptions) (map[string]Adapter, error) {
 	stateDir := strings.TrimSpace(opts.StateDir)
 	if stateDir == "" {
@@ -93,6 +104,10 @@ func NewDurableAdapters(opts DurableOptions) (map[string]Adapter, error) {
 	if timeout <= 0 {
 		timeout = defaultDurableStartWait
 	}
+	grace := opts.CancelGrace
+	if grace <= 0 {
+		grace = defaultCancelGrace
+	}
 	executableExists := opts.ExecutableExists
 	if executableExists == nil {
 		executableExists = func(name string) bool {
@@ -102,7 +117,7 @@ func NewDurableAdapters(opts DurableOptions) (map[string]Adapter, error) {
 	}
 	backend := &durableBackend{
 		stateDir: filepath.Clean(absolute), workerCommand: opts.WorkerCommand,
-		generateID: generateID, startTimeout: timeout, now: now,
+		generateID: generateID, startTimeout: timeout, cancelGrace: grace, now: now,
 	}
 	adapterFor := func(harness string) *durableAdapter {
 		commands := &CLIAdapter{
@@ -294,6 +309,99 @@ func withThreadStateLock(statePath string, fn func() error) error {
 	return fn()
 }
 
+// workerLockHeld answers whether a detached harness worker currently owns the
+// thread lifetime lock. The kernel releases this advisory lock on any worker
+// exit (including crashes), so liveness never depends on reusable pids.
+func workerLockHeld(statePath string) (bool, error) {
+	lockPath := statePath + ".worker.lock"
+	file, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	for {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		break
+	}
+	if err == nil {
+		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+		return false, nil
+	}
+	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		return true, nil
+	}
+	return false, err
+}
+
+func acquireWorkerLifetimeLock(statePath string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(statePath+".worker.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, errors.New("another harness worker already owns this thread")
+		}
+		return nil, err
+	}
+	return file, nil
+}
+
+func waitWorkerGone(statePath string, timeout time.Duration) (bool, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		held, err := workerLockHeld(statePath)
+		if err != nil {
+			return false, err
+		}
+		if !held {
+			return true, nil
+		}
+		if time.Now().After(deadline) {
+			return false, nil
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+}
+
+func cancelMarkerPath(statePath, generation string) string {
+	return statePath + ".cancel-" + sanitizeFileComponent(generation)
+}
+
+func cancelMarkerExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+func writeCancelMarker(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.WriteString("cancel\n"); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
 func (b *durableBackend) updateStateLocked(statePath string, update func(*harnessThreadState) error) error {
 	return withThreadStateLock(statePath, func() error {
 		state, err := readThreadState(statePath)
@@ -318,17 +426,31 @@ func (b *durableBackend) prepareJob(threadID, harness string, identity Identity,
 		existing, err := readThreadState(statePath)
 		if replacing {
 			if err != nil {
-				return fmt.Errorf("harness thread %s is not tracked: %w", threadID, err)
+				if errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("harness thread %s is not tracked", threadID)
+				}
+				return err
 			}
-			if existing.State == ThreadRunning || existing.State == ThreadStarting || existing.State == ThreadStarted {
+			switch existing.State {
+			case ThreadRunning, ThreadStarting, ThreadStarted:
 				return fmt.Errorf("harness thread %s is already active (state %s); refusing a duplicate", threadID, existing.State)
+			case ThreadUncertain:
+				return fmt.Errorf("harness thread %s is uncertain; reconcile actual state before resuming to avoid duplicate work", threadID)
+			}
+			held, err := workerLockHeld(statePath)
+			if err != nil {
+				return fmt.Errorf("previous harness worker state could not be verified: %w", err)
+			}
+			if held {
+				gone, err := waitWorkerGone(statePath, time.Second)
+				if err != nil {
+					return err
+				}
+				if !gone {
+					return fmt.Errorf("the previous harness worker for %s is still shutting down; retry after it exits", threadID)
+				}
 			}
 			initial = existing
-			initial.WorkerPID = 0
-			initial.PID = 0
-			initial.Launched = false
-			initial.ExitCode = nil
-			initial.FinishedAt = nil
 		} else {
 			if err == nil {
 				return fmt.Errorf("harness thread %s already exists; refusing a duplicate start", threadID)
@@ -341,11 +463,24 @@ func (b *durableBackend) prepareJob(threadID, harness string, identity Identity,
 				Identity: identity, StartedAt: now,
 			}
 		}
+		initial.Generation = nonce
+		initial.Harness = harness
+		initial.Identity = identity
+		initial.Launched = false
+		initial.PID = 0
+		initial.WorkerPID = 0
+		initial.ExitCode = nil
+		initial.FinishedAt = nil
 		initial.State = ThreadStarting
 		initial.Detail = "launch intent recorded before starting the harness"
 		initial.OutputPath = outputPath
 		initial.UpdatedAt = now
-		job := harnessJob{Version: durableStateVersion, ThreadID: threadID, Harness: harness, Spec: spec, OutputPath: outputPath}
+		_ = os.Remove(cancelMarkerPath(statePath, nonce))
+		graceMS := b.cancelGrace.Milliseconds()
+		job := harnessJob{
+			Version: durableStateVersion, ThreadID: threadID, Harness: harness,
+			Generation: nonce, Spec: spec, OutputPath: outputPath, CancelGraceMS: graceMS,
+		}
 		if err := writeJSONAtomic(jobPath, job); err != nil {
 			return err
 		}
@@ -488,15 +623,38 @@ func (b *durableBackend) waitForStart(threadID, statePath, harness string) (Thre
 	}
 }
 
-func processAlive(pid int) bool {
-	if pid <= 0 {
+func processGroupAlive(pgid int) bool {
+	if pgid <= 0 {
 		return false
 	}
-	err := syscall.Kill(pid, 0)
-	if err == nil || errors.Is(err, syscall.EPERM) {
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func ensureProcessGroupGone(pgid int, grace, killTimeout time.Duration) bool {
+	if !processGroupAlive(pgid) {
 		return true
 	}
-	return false
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
+	deadline := time.Now().Add(grace)
+	for processGroupAlive(pgid) {
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !processGroupAlive(pgid) {
+		return true
+	}
+	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	deadline = time.Now().Add(killTimeout)
+	for processGroupAlive(pgid) {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	return true
 }
 
 func (b *durableBackend) status(threadID string) (ThreadStatus, error) {
@@ -516,12 +674,18 @@ func (b *durableBackend) status(threadID string) (ThreadStatus, error) {
 		if err != nil {
 			return err
 		}
-		if state.State == ThreadRunning && state.Launched && !processAlive(state.WorkerPID) {
-			state.State = ThreadUncertain
-			state.Detail = "the harness worker process exited without recording a result; reconcile actual state before retrying"
-			state.UpdatedAt = b.now().UTC()
-			if err := writeJSONAtomic(statePath, state); err != nil {
-				return err
+		if state.State == ThreadRunning && state.Launched {
+			held, checkErr := workerLockHeld(statePath)
+			if checkErr != nil || !held {
+				state.State = ThreadUncertain
+				state.Detail = "the harness worker is no longer running; ignore persisted process ids and reconcile actual harness state before retrying"
+				if checkErr != nil {
+					state.Detail += ": " + checkErr.Error()
+				}
+				state.UpdatedAt = b.now().UTC()
+				if err := writeJSONAtomic(statePath, state); err != nil {
+					return err
+				}
 			}
 		}
 		var exitCode *int
@@ -538,62 +702,121 @@ func (b *durableBackend) status(threadID string) (ThreadStatus, error) {
 	return status, err
 }
 
+func (b *durableBackend) markCancelUncertain(statePath, detail string) {
+	_ = b.updateStateLocked(statePath, func(state *harnessThreadState) error {
+		switch state.State {
+		case ThreadCancelled, ThreadCompleted, ThreadFailed:
+			return errNoRunStateChange
+		}
+		state.State = ThreadUncertain
+		state.Detail = detail
+		if state.FinishedAt == nil {
+			now := b.now().UTC()
+			state.FinishedAt = &now
+		}
+		return nil
+	})
+}
+
 func (b *durableBackend) cancel(threadID string) error {
 	statePath, err := b.threadStatePath(threadID)
 	if err != nil {
 		return err
 	}
-	var workerPID, harnessPID int
+	if _, err := os.Stat(statePath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("harness thread %s is not tracked", threadID)
+		}
+		return err
+	}
+	var markerPath string
 	err = withThreadStateLock(statePath, func() error {
 		state, err := readThreadState(statePath)
 		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("harness thread %s is not tracked", threadID)
-			}
 			return err
 		}
 		if state.State != ThreadRunning && state.State != ThreadStarting {
 			return fmt.Errorf("harness thread %s is not running (state %s)", threadID, state.State)
 		}
-		workerPID, harnessPID = state.WorkerPID, state.PID
-		now := b.now().UTC()
-		state.State = ThreadCancelled
-		state.Detail = "cancellation requested"
-		state.UpdatedAt = now
-		state.FinishedAt = &now
-		return writeJSONAtomic(statePath, state)
+		if strings.TrimSpace(state.Generation) == "" {
+			state.State = ThreadUncertain
+			state.Detail = "cancellation cannot be verified because the thread has no generation; reconcile actual state"
+			state.UpdatedAt = b.now().UTC()
+			if writeErr := writeJSONAtomic(statePath, state); writeErr != nil {
+				return writeErr
+			}
+			return fmt.Errorf("thread %s has no generation; marked uncertain without signalling any process", threadID)
+		}
+		markerPath = cancelMarkerPath(statePath, state.Generation)
+		if cancelMarkerExists(markerPath) {
+			return fmt.Errorf("cancellation for harness thread %s is already in progress; wait for confirmation or reconcile", threadID)
+		}
+		if err := writeCancelMarker(markerPath); err != nil {
+			return err
+		}
+		state.Detail = "cancellation requested; awaiting confirmed process-group termination"
+		state.UpdatedAt = b.now().UTC()
+		if err := writeJSONAtomic(statePath, state); err != nil {
+			_ = os.Remove(markerPath)
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	signalErr := error(nil)
-	if workerPID > 0 && processAlive(workerPID) {
-		signalErr = syscall.Kill(-workerPID, syscall.SIGTERM)
-		if signalErr != nil && !errors.Is(signalErr, syscall.ESRCH) {
-			signalErr = syscall.Kill(workerPID, syscall.SIGTERM)
+	deadline := time.Now().Add(b.cancelGrace + killConfirmTimeout + cancelWaitSlack)
+	for {
+		state, err := readThreadState(statePath)
+		if err != nil {
+			return fmt.Errorf("cancellation outcome could not be read: %w", err)
 		}
-	}
-	if harnessPID > 0 && processAlive(harnessPID) {
-		if err := syscall.Kill(harnessPID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
-			if signalErr == nil {
-				signalErr = err
+		switch state.State {
+		case ThreadCancelled:
+			gone, waitErr := waitWorkerGone(statePath, 2*time.Second)
+			if waitErr != nil || !gone {
+				b.markCancelUncertain(statePath, "cancellation was recorded but the worker lifecycle lock did not release; reconcile")
+				if waitErr != nil {
+					return fmt.Errorf("cancellation confirmation failed: %w", waitErr)
+				}
+				return errors.New("cancellation was recorded but the worker is still attached; reconcile before resuming")
 			}
+			_ = os.Remove(markerPath)
+			return nil
+		case ThreadUncertain:
+			return fmt.Errorf("harness thread %s cancellation is uncertain: %s", threadID, state.Detail)
+		case ThreadCompleted, ThreadFailed:
+			return fmt.Errorf("harness thread %s finished (state %s) before cancellation could be confirmed; inspect the recorded result", threadID, state.State)
 		}
-	}
-	if signalErr != nil && !errors.Is(signalErr, syscall.ESRCH) {
-		_ = withThreadStateLock(statePath, func() error {
-			state, err := readThreadState(statePath)
-			if err != nil {
-				return err
+		held, lockErr := workerLockHeld(statePath)
+		if lockErr != nil {
+			b.markCancelUncertain(statePath, "worker lifecycle could not be checked during cancellation: "+lockErr.Error()+"; reconcile actual state")
+			return fmt.Errorf("cancellation could not be confirmed: %w", lockErr)
+		}
+		if !held {
+			// Re-read once to avoid racing a worker that has just recorded a
+			// terminal state before releasing its lifetime lock.
+			latest, readErr := readThreadState(statePath)
+			if readErr == nil {
+				switch latest.State {
+				case ThreadCancelled:
+					_ = os.Remove(markerPath)
+					return nil
+				case ThreadUncertain:
+					return fmt.Errorf("harness thread %s cancellation is uncertain: %s", threadID, latest.Detail)
+				case ThreadCompleted, ThreadFailed:
+					return fmt.Errorf("harness thread %s finished (state %s) before cancellation could be confirmed", threadID, latest.State)
+				}
 			}
-			state.State = ThreadUncertain
-			state.Detail = "cancellation signal failed: " + signalErr.Error() + "; reconcile actual state"
-			state.UpdatedAt = b.now().UTC()
-			return writeJSONAtomic(statePath, state)
-		})
-		return fmt.Errorf("could not signal harness process: %w", signalErr)
+			b.markCancelUncertain(statePath, "the harness worker is not running; cancellation could not be confirmed and no persisted process id was signalled; reconcile actual state")
+			return fmt.Errorf("cancellation could not be confirmed: the harness worker is not running; thread marked uncertain and no process was signalled")
+		}
+		if time.Now().After(deadline) {
+			b.markCancelUncertain(statePath, "cancellation did not confirm process-group termination in time; reconcile actual state before retrying or resuming")
+			return fmt.Errorf("cancellation could not confirm process-group termination; thread marked uncertain")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	return nil
 }
 
 func (b *durableBackend) output(threadID string, maxBytes int64) (ThreadOutput, error) {
@@ -633,15 +856,41 @@ func (b *durableBackend) output(threadID string, maxBytes int64) (ThreadOutput, 
 	}, nil
 }
 
-// RunWorker is the detached worker entry point. It reads one private job
-// request, starts the harness command as an argument vector, records process
-// identity and finally records the exit result. It never uses a shell.
+func recordWorkerUncertain(threadStatePath, detail string, exitCode *int, finished time.Time) {
+	_ = withThreadStateLock(threadStatePath, func() error {
+		state, err := readThreadState(threadStatePath)
+		if err != nil {
+			return err
+		}
+		if exitCode != nil {
+			code := *exitCode
+			state.ExitCode = &code
+		}
+		state.FinishedAt = &finished
+		state.UpdatedAt = finished
+		if state.State != ThreadUncertain && state.State != ThreadCancelled && state.State != ThreadCompleted && state.State != ThreadFailed {
+			state.State = ThreadUncertain
+			state.Detail = detail
+		}
+		return writeJSONAtomic(threadStatePath, state)
+	})
+}
+
+// RunWorker is the detached worker entry point. It owns the child process from
+// creation through confirmed termination, acquires the worker lifetime lock so
+// liveness never depends on reusable pids, and honours cancellation only
+// through a generation-scoped marker written by the backend.
 func RunWorker(threadStatePath, jobPath string) error {
 	threadStatePath = filepath.Clean(strings.TrimSpace(threadStatePath))
 	jobPath = filepath.Clean(strings.TrimSpace(jobPath))
 	if threadStatePath == "." || jobPath == "." || !filepath.IsAbs(threadStatePath) || !filepath.IsAbs(jobPath) {
 		return errors.New("worker requires absolute thread-state and job paths")
 	}
+	lifetimeLock, err := acquireWorkerLifetimeLock(threadStatePath)
+	if err != nil {
+		return err
+	}
+	defer lifetimeLock.Close()
 	data, err := os.ReadFile(jobPath)
 	if err != nil {
 		return fmt.Errorf("read harness job: %w", err)
@@ -686,44 +935,107 @@ func RunWorker(threadStatePath, jobPath string) error {
 	command.Stdin = nil
 	command.Stdout = output
 	command.Stderr = output
+	// Put the harness command in its own process group led by the unreaped
+	// child so the worker can terminate and verify the whole group without
+	// ever signalling a persisted/reusable pid from another process.
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := command.Start(); err != nil {
 		_ = output.Close()
 		return failBeforeLaunch("harness process could not start: " + err.Error())
 	}
-	workerPID := os.Getpid()
-	harnessPID := command.Process.Pid
-	cancelledBeforeRunning := false
+	childPID := command.Process.Pid
+	abortedBeforeRunning := false
 	stateErr := withThreadStateLock(threadStatePath, func() error {
 		state, err := readThreadState(threadStatePath)
 		if err != nil {
 			return err
 		}
-		if state.State == ThreadCancelled {
-			cancelledBeforeRunning = true
+		if state.State != ThreadStarting {
+			abortedBeforeRunning = true
 			return nil
 		}
 		state.State = ThreadRunning
 		state.Launched = true
-		state.PID = harnessPID
-		state.WorkerPID = workerPID
+		state.PID = childPID
+		state.WorkerPID = os.Getpid()
+		state.Generation = job.Generation
 		state.OutputPath = job.OutputPath
 		state.Detail = "running"
 		state.UpdatedAt = now()
 		return writeJSONAtomic(threadStatePath, state)
 	})
 	if stateErr != nil {
-		_ = command.Process.Kill()
-		_, _ = command.Process.Wait()
+		_ = syscall.Kill(-childPID, syscall.SIGKILL)
+		_ = command.Wait()
 		_ = output.Close()
 		return fmt.Errorf("record running harness state: %w", stateErr)
 	}
-	if cancelledBeforeRunning {
-		_ = command.Process.Kill()
-		_, _ = command.Process.Wait()
+	if abortedBeforeRunning {
+		_ = syscall.Kill(-childPID, syscall.SIGKILL)
+		_ = command.Wait()
 		_ = output.Close()
 		return nil
 	}
-	waitErr := command.Wait()
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- command.Wait() }()
+	grace := time.Duration(job.CancelGraceMS) * time.Millisecond
+	if grace <= 0 {
+		grace = defaultCancelGrace
+	}
+	markerPath := cancelMarkerPath(threadStatePath, job.Generation)
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	var waitErr error
+	waitReceived := false
+	cancelStarted := false
+	for !waitReceived {
+		select {
+		case waitErr = <-waitCh:
+			waitReceived = true
+		case <-ticker.C:
+			if cancelStarted || !cancelMarkerExists(markerPath) {
+				continue
+			}
+			cancelStarted = true
+			_ = withThreadStateLock(threadStatePath, func() error {
+				state, err := readThreadState(threadStatePath)
+				if err != nil {
+					return err
+				}
+				if state.State == ThreadRunning {
+					state.Detail = "cancellation requested; terminating harness process group"
+					state.UpdatedAt = now()
+					return writeJSONAtomic(threadStatePath, state)
+				}
+				return nil
+			})
+			_ = syscall.Kill(-childPID, syscall.SIGTERM)
+			select {
+			case waitErr = <-waitCh:
+				waitReceived = true
+			case <-time.After(grace):
+				_ = syscall.Kill(-childPID, syscall.SIGKILL)
+				select {
+				case waitErr = <-waitCh:
+					waitReceived = true
+				case <-time.After(killConfirmTimeout):
+					finished := now()
+					recordWorkerUncertain(threadStatePath, "cancellation could not confirm harness process termination after SIGKILL; reconcile before retrying", nil, finished)
+					_ = os.Remove(markerPath)
+					_ = output.Close()
+					return errors.New("cancellation could not confirm harness process termination after SIGKILL")
+				}
+			}
+		}
+	}
+	cancelRequested := cancelStarted || cancelMarkerExists(markerPath)
+	if !ensureProcessGroupGone(childPID, grace, killConfirmTimeout) {
+		finished := now()
+		recordWorkerUncertain(threadStatePath, "harness process exited but its process group could not be confirmed terminated; reconcile before retrying or resuming", nil, finished)
+		_ = os.Remove(markerPath)
+		_ = output.Close()
+		return errors.New("harness process group termination could not be confirmed")
+	}
 	_ = output.Close()
 	exitCode := 0
 	if command.ProcessState != nil {
@@ -745,8 +1057,13 @@ func RunWorker(threadStatePath, jobPath string) error {
 		state.ExitCode = &code
 		state.FinishedAt = &finished
 		state.UpdatedAt = finished
-		if state.State == ThreadCancelled {
-			state.Detail = "cancelled"
+		if state.State == ThreadUncertain {
+			state.Detail = state.Detail + "; harness process group terminated (exit " + fmt.Sprintf("%d", exitCode) + ")"
+			return writeJSONAtomic(threadStatePath, state)
+		}
+		if cancelRequested || state.State == ThreadCancelled {
+			state.State = ThreadCancelled
+			state.Detail = fmt.Sprintf("cancelled after confirmed process-group termination (exit %d)", exitCode)
 			return writeJSONAtomic(threadStatePath, state)
 		}
 		if waitErr != nil || exitCode != 0 {
@@ -762,6 +1079,7 @@ func RunWorker(threadStatePath, jobPath string) error {
 		}
 		return writeJSONAtomic(threadStatePath, state)
 	})
+	_ = os.Remove(markerPath)
 	if finalErr != nil {
 		return fmt.Errorf("record harness result: %w", finalErr)
 	}

@@ -447,12 +447,6 @@ func (c *Coordinator) ResumeRoleIn(runID string, role Role, prompt, workingDir s
 	if !ok || thread.ThreadID == "" {
 		return ThreadStartResult{}, fmt.Errorf("run %s %s role has no thread to resume", runID, role)
 	}
-	if thread.State == ThreadStarted || thread.State == ThreadRunning {
-		return ThreadStartResult{ThreadID: thread.ThreadID, Started: true, Existing: true, Message: "thread is already active; not launching a duplicate"}, nil
-	}
-	if thread.State == ThreadStarting || thread.State == ThreadUncertain {
-		return ThreadStartResult{ThreadID: thread.ThreadID, Uncertain: true}, fmt.Errorf("the %s thread state is uncertain; reconcile before resuming", role)
-	}
 	resolved, ok := run.Roles[role]
 	if !ok {
 		return ThreadStartResult{}, fmt.Errorf("run %s has no %s role snapshot", runID, role)
@@ -464,6 +458,61 @@ func (c *Coordinator) ResumeRoleIn(runID string, role Role, prompt, workingDir s
 	capability := adapter.Capability()
 	if !capability.Available {
 		return ThreadStartResult{}, errors.New(capability.UnavailableReason)
+	}
+	if !capability.SupportsStatus {
+		return ThreadStartResult{}, fmt.Errorf("%s adapter cannot verify existing thread status; refusing to resume from stale run state", resolved.Identity.Harness)
+	}
+	// Always refresh the actual adapter status instead of trusting a possibly
+	// stale run-record ThreadStarted value.
+	fresh, err := adapter.Status(thread.ThreadID)
+	if err != nil {
+		return ThreadStartResult{}, fmt.Errorf("could not verify %s role thread status before resuming: %w; reconcile instead of starting a duplicate", role, err)
+	}
+	_, refreshErr := c.Store.Update(runID, func(run *Run) error {
+		current, ok := run.Threads[role]
+		if !ok || current.ThreadID != thread.ThreadID {
+			return errNoRunStateChange
+		}
+		changed := current.State != fresh.State || current.Detail != fresh.Detail ||
+			(fresh.OutputPath != "" && current.OutputPath != fresh.OutputPath) ||
+			!sameExitCode(current.ExitCode, fresh.ExitCode)
+		if !changed {
+			return errNoRunStateChange
+		}
+		current.State = fresh.State
+		if fresh.Detail != "" {
+			current.Detail = fresh.Detail
+		}
+		if fresh.OutputPath != "" {
+			current.OutputPath = fresh.OutputPath
+		}
+		if fresh.ExitCode != nil {
+			code := *fresh.ExitCode
+			current.ExitCode = &code
+		}
+		current.UpdatedAt = c.now()
+		run.Threads[role] = current
+		run.UpdatedAt = c.now()
+		return nil
+	})
+	if refreshErr != nil && !errors.Is(refreshErr, errNoRunStateChange) {
+		return ThreadStartResult{}, fmt.Errorf("could not record refreshed %s thread status: %w; not resuming", role, refreshErr)
+	}
+	switch fresh.State {
+	case ThreadRunning, ThreadStarted:
+		return ThreadStartResult{
+			ThreadID: thread.ThreadID, Started: true, Existing: true,
+			Message: "thread is already active; not launching a duplicate", OutputPath: fresh.OutputPath,
+		}, nil
+	case ThreadStarting:
+		return ThreadStartResult{ThreadID: thread.ThreadID, Uncertain: true}, fmt.Errorf("the %s thread is still starting; reconcile before resuming", role)
+	case ThreadUncertain:
+		return ThreadStartResult{ThreadID: thread.ThreadID, Uncertain: true}, fmt.Errorf("the %s thread state is uncertain; reconcile before resuming", role)
+	case ThreadUnknown:
+		return ThreadStartResult{}, fmt.Errorf("the %s thread state is unknown; reconcile actual harness state before resuming", role)
+	case ThreadCompleted, ThreadFailed, ThreadCancelled:
+	default:
+		return ThreadStartResult{}, fmt.Errorf("cannot resume %s thread in unexpected state %q; reconcile", role, fresh.State)
 	}
 	if !capability.SupportsResume {
 		return ThreadStartResult{}, fmt.Errorf("%s adapter does not support resuming threads", resolved.Identity.Harness)
@@ -485,11 +534,11 @@ func (c *Coordinator) ResumeRoleIn(runID string, role Role, prompt, workingDir s
 		}
 		switch current.State {
 		case ThreadStarted, ThreadRunning:
-			existingResult = ThreadStartResult{ThreadID: current.ThreadID, Started: true, Existing: true, Message: "thread is already active; not launching a duplicate"}
+			existingResult = ThreadStartResult{ThreadID: current.ThreadID, Started: true, Existing: true, Message: "thread is already active; not launching a duplicate", OutputPath: current.OutputPath}
 			return errNoRunStateChange
 		case ThreadStarting, ThreadUncertain:
 			existingResult = ThreadStartResult{ThreadID: current.ThreadID, Uncertain: true}
-			transitionErr = fmt.Errorf("the %s thread state is uncertain; reconcile before resuming", role)
+			transitionErr = fmt.Errorf("the %s thread state is changing or uncertain; reconcile before resuming", role)
 			return errNoRunStateChange
 		}
 		current.State = ThreadStarting

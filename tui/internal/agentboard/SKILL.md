@@ -249,7 +249,10 @@ unclear. A spec-only request is not permission to implement.
    (or pass `--commit` at create) before verification/merge; the run repository, branch and
    commit cannot be changed afterward. If a start outcome is uncertain, stop and reconcile
    actual harness state with `crow orchestration run reconcile`; never retry into a duplicate.
-   Cancellation/resumption are available only where the adapter advertises them.
+   Cancellation succeeds only after confirmed process-group termination; an uncertain cancel or
+   dead worker blocks resume until reconciled. Resume refreshes the actual adapter status before
+   deciding whether a live thread already exists. Cancellation/resumption are available only
+   where the adapter advertises them.
 5. **Independent verification.** Dispatch an independent verifier role separate from the
    implementation thread (a separate thread using the same model is acceptable; model diversity is not assumed).
    Ask it to review the actual diff and spec acceptance criteria, run or check appropriate

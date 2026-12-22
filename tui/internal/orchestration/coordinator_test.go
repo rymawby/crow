@@ -461,8 +461,11 @@ func TestCoordinatorConcurrentResumeLaunchesExactlyOneThread(t *testing.T) {
 		hookMu.Unlock()
 		<-release
 	}
+	resumeEntered := make(chan struct{})
+	releaseResume := make(chan struct{})
 	adapter.resumeFn = func(req ThreadRequest) (ThreadStartResult, error) {
-		time.Sleep(100 * time.Millisecond)
+		close(resumeEntered)
+		<-releaseResume
 		return ThreadStartResult{ThreadID: req.ThreadID, Started: true}, nil
 	}
 	results := make(chan error, 2)
@@ -472,17 +475,31 @@ func TestCoordinatorConcurrentResumeLaunchesExactlyOneThread(t *testing.T) {
 			results <- err
 		}()
 	}
-	var success, failed int
-	for range 2 {
-		err := <-results
-		if err == nil {
-			success++
-		} else {
-			failed++
-		}
+	select {
+	case <-resumeEntered:
+	case err := <-results:
+		t.Fatalf("resume finished before entering adapter: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("resume never entered adapter")
 	}
-	if success != 1 || failed != 1 {
-		t.Fatalf("concurrent resume results: success=%d failed=%d, want one each", success, failed)
+	var conflictErr error
+	select {
+	case conflictErr = <-results:
+	case <-time.After(3 * time.Second):
+		close(releaseResume)
+		t.Fatal("concurrent resume did not reject the duplicate promptly")
+	}
+	if conflictErr == nil {
+		close(releaseResume)
+		t.Fatal("concurrent resume unexpectedly succeeded instead of rejecting a duplicate")
+	}
+	if !strings.Contains(strings.ToLower(conflictErr.Error()), "uncertain") && !strings.Contains(strings.ToLower(conflictErr.Error()), "changing") && !strings.Contains(strings.ToLower(conflictErr.Error()), "reconcile") {
+		close(releaseResume)
+		t.Fatalf("unexpected concurrent resume error: %v", conflictErr)
+	}
+	close(releaseResume)
+	if err := <-results; err != nil {
+		t.Fatalf("winning resume failed: %v", err)
 	}
 	adapter.mu.Lock()
 	resumeCount := len(adapter.resumes)

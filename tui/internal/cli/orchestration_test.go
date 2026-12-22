@@ -66,6 +66,9 @@ func (a *cliFakeAdapter) Resume(req orchestration.ThreadRequest) (orchestration.
 	if fn != nil {
 		return fn(req)
 	}
+	a.mu.Lock()
+	a.status = orchestration.ThreadStatus{ThreadID: req.ThreadID, State: orchestration.ThreadRunning, Detail: "resumed"}
+	a.mu.Unlock()
 	return orchestration.ThreadStartResult{ThreadID: req.ThreadID, Started: true, Message: "resumed"}, nil
 }
 func (a *cliFakeAdapter) Status(threadID string) (orchestration.ThreadStatus, error) {
@@ -79,6 +82,7 @@ func (a *cliFakeAdapter) Cancel(threadID string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.cancels = append(a.cancels, threadID)
+	a.status = orchestration.ThreadStatus{ThreadID: threadID, State: orchestration.ThreadCancelled, Detail: "cancelled"}
 	return nil
 }
 
