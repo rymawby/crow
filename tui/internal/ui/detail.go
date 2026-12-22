@@ -397,7 +397,7 @@ func (m *Model) detailBodyHeight() int {
 	if height <= 0 {
 		height = 30
 	}
-	return max(3, height-3)
+	return max(3, height-4)
 }
 
 func (m *Model) clampDetailScroll() {

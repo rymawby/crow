@@ -504,8 +504,27 @@ func (m *Model) inboxBoardCardTile(boardPath, boardTitle string, selected bool, 
 		title = titleFor(boardPath)
 	}
 	location := truncateInboxPathSuffix(display.SanitizeLine(filepath.Dir(boardPath)), max(1, contentWidth-5))
+	titleLine := inboxCardMarker(selected) + display.SanitizeLine(title)
+	if width < 68 && location != "" {
+		// Narrow single-column walls can be vertically clipped by the mandatory
+		// Active strip row; keep the location's final component discoverable with
+		// the title instead of truncating it away behind the title.
+		marker := inboxCardMarker(selected)
+		folder := display.SanitizeLine(filepath.Base(filepath.Dir(boardPath)))
+		if folder == "" || folder == "." {
+			folder = location
+		}
+		suffix := " · " + folder
+		suffixWidth := runewidth.StringWidth(suffix)
+		titleBudget := contentWidth - runewidth.StringWidth(marker) - suffixWidth
+		if titleBudget >= 4 {
+			titleLine = marker + truncatePlain(display.SanitizeLine(title), titleBudget) + suffix
+		} else {
+			titleLine += suffix
+		}
+	}
 	lines := []string{
-		truncatePlain(inboxCardMarker(selected)+display.SanitizeLine(title), contentWidth),
+		truncatePlain(titleLine, contentWidth),
 		truncatePlain("   ▤ "+location, contentWidth),
 		"",
 		"",

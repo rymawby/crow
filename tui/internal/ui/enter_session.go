@@ -119,7 +119,7 @@ func (m *Model) sessionSnapshotForEnter() (sessions.Snapshot, string, bool) {
 		m.sessionClient = client
 	}
 	m.sessionSnapshotVersion++
-	m.updateSessionSnapshot(response.Snapshot)
+	m.applySessionHostSnapshot(response.Snapshot)
 	return response.Snapshot, "", true
 }
 

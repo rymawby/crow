@@ -440,6 +440,7 @@ func (m *Model) submitBoardAgent(raw string) (sessionTarget, error) {
 	}
 	m.board.snapshot = result.BoardSnapshot
 	m.board.board = markdown.ParseBoard(result.BoardSnapshot.Text)
+	m.syncActiveBoardSourceFromCurrentBoard()
 	m.clampSelection()
 	column, boardColumn, found := m.sessionBoardColumn(result.ItemID)
 	if !found {

@@ -509,7 +509,10 @@ func (m *Model) renderRules() string {
 	case len(catalog.Pending) > 0:
 		stateText = "changes need acknowledgment"
 	}
-	body.WriteString("✦ Configured automations\n\n")
+	body.WriteString("✦ Configured automations\n")
+	if m.bodyHeight() >= 14 {
+		body.WriteString("\n")
+	}
 	body.WriteString("Rules: " + display.SanitizeLine(catalog.RulesPath) + "\n")
 	stateMarker := "✓ "
 	if stateText != "enabled" {
@@ -529,7 +532,9 @@ func (m *Model) renderRules() string {
 	if catalog.RulesError != "" {
 		body.WriteString("! Rules error: " + display.SanitizeLine(catalog.RulesError) + "\n")
 	}
-	body.WriteString("\n")
+	if m.bodyHeight() >= 14 {
+		body.WriteString("\n")
+	}
 	if len(catalog.Rules) == 0 {
 		body.WriteString("✦ No rules configured\n")
 		body.WriteString("Press e to edit the plaintext rules document.\n")

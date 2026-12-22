@@ -260,8 +260,8 @@ func TestRealNeovimFullScreenSessionFidelityInARealPTY(t *testing.T) {
 	// Resize reaches Neovim's PTY with exact frame pane dimensions and keeps
 	// styles/background/cursor intact.
 	h.resize(100, 26)
-	waitForPTYFile(t, sizePath, "100:18", 10*time.Second)
-	waitForPTYText(h, "RZ100x18", 10*time.Second)
+	waitForPTYFile(t, sizePath, "100:17", 10*time.Second)
+	waitForPTYText(h, "RZ100x17", 10*time.Second)
 	x, y = waitForPTYText(h, "UNIQUE_BODY_LINE", 5*time.Second)
 	requirePTYCellColors(t, h, x, y, 208, 224, 240, 16, 32, 48)
 	requirePTYBackground(t, h, 99, y, 16, 32, 48)
@@ -509,8 +509,8 @@ done
 
 	h.resize(100, 24)
 	// The board status message occupies one header row in this launched split.
-	waitForPTYFile(t, sizePath, "50:16", 10*time.Second)
-	waitForPTYText(h, "RZ50x16", 10*time.Second)
+	waitForPTYFile(t, sizePath, "50:15", 10*time.Second)
+	waitForPTYText(h, "RZ50x15", 10*time.Second)
 	ax, ay = waitForPTYTextAt(h, "AGENT_COLOURED", 53, 10*time.Second)
 	requirePTYCellColors(t, h, ax, ay, 30, 200, 60, 5, 15, 25)
 	requirePTYBackground(t, h, ax+30, ay, 5, 15, 25)

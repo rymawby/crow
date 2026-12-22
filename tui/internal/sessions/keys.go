@@ -23,6 +23,12 @@ type Keybindings struct {
 	ResetAgent  string `json:"resetAgent"`
 	ResetBoth   string `json:"resetBoth"`
 	History     string `json:"history"`
+	// Active-tab navigation alternatives work in every Crow screen. They do
+	// not replace the unambiguous Super+Shift shortcuts; they make every tab
+	// reachable on terminals that cannot transmit Command/Super chords.
+	PreviousTab string `json:"previousTab"`
+	NextTab     string `json:"nextTab"`
+	TabList     string `json:"tabList"`
 }
 
 func DefaultKeybindings() Keybindings {
@@ -37,6 +43,9 @@ func DefaultKeybindings() Keybindings {
 		ResetAgent:  "ctrl+n",
 		ResetBoth:   "ctrl+shift+r",
 		History:     "ctrl+t",
+		PreviousTab: "ctrl+alt+p",
+		NextTab:     "ctrl+alt+n",
+		TabList:     "ctrl+alt+a",
 	}
 }
 
@@ -71,6 +80,12 @@ func LoadKeybindings(path string) (Keybindings, error) {
 		"returnBoard": &bindings.ReturnBoard, "returnSplit": &bindings.ReturnSplit,
 		"resetEditor": &bindings.ResetEditor, "resetAgent": &bindings.ResetAgent,
 		"resetBoth": &bindings.ResetBoth, "history": &bindings.History,
+		"previousTab": &bindings.PreviousTab, "prevTab": &bindings.PreviousTab,
+		"previousActiveTab": &bindings.PreviousTab, "activePrevious": &bindings.PreviousTab,
+		"nextTab": &bindings.NextTab, "activeNext": &bindings.NextTab,
+		"nextActiveTab": &bindings.NextTab, "activeNextTab": &bindings.NextTab,
+		"tabList": &bindings.TabList, "activeTabList": &bindings.TabList,
+		"activeTabs": &bindings.TabList, "activeList": &bindings.TabList,
 	}
 	for name, target := range known {
 		rawValue, ok := raw[name]

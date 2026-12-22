@@ -40,3 +40,4 @@ These records document current decisions and their consequences; they do not est
 
 - [031 — Pi as the terminal agent default](031-pi-terminal-agent.md)
 - [032 — Identify automation columns by board and unique heading](032-name-based-automation-bindings.md)
+- [036 — Active agent session tabs as a board/host projection](036-active-agent-session-tabs.md)

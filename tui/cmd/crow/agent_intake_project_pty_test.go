@@ -400,7 +400,7 @@ done
 	h.expect("Focus: AGENT", 5*time.Second)
 	h.expect("FAKE_CREATED:", 5*time.Second)
 	h.expect("FAKE_ASSOCIATED:", 5*time.Second)
-	h.expect("FAKE_WORKING", 5*time.Second)
+	h.expect("FAKE_INTAKE_WORKING", 5*time.Second)
 
 	// The fake provider used the authenticated intake commands with synthetic
 	// fixture data, parsed their JSON with Python, selected the Spec column,
@@ -545,11 +545,11 @@ done
 	waitScreen("narrow live intake session", 8*time.Second, func(screen string) bool {
 		return strings.Contains(screen, "Crow · Session") &&
 			strings.Contains(screen, "Focus: AGENT") &&
-			strings.Contains(screen, "FAKE_WORKING")
+			strings.Contains(screen, "FAKE_INTAKE_WORKING")
 	})
 	h.resize(100, 30)
 	h.expect("Crow · Session", 8*time.Second)
-	h.expect("FAKE_WORKING", 8*time.Second)
+	h.expect("FAKE_INTAKE_WORKING", 8*time.Second)
 
 	// Return to the board and observe the created card, then exit cleanly.
 	h.send("\x02")

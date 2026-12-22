@@ -30,6 +30,7 @@ type sessionPollMsg struct {
 	snapshot        sessions.Snapshot
 	snapshotVersion int
 	client          *sessions.Client
+	activeBoard     *activeBoardRead
 	noHost          bool
 	err             error
 }
@@ -144,6 +145,9 @@ func (m *Model) sessionPollNeeded() bool {
 	if m.screen == ScreenInbox && m.inboxTab == 0 {
 		return true
 	}
+	if m.activeBoardPath != "" {
+		return true
+	}
 	return m.sessionSnapshot != nil && len(m.sessionSnapshot.Sessions) > 0
 }
 
@@ -170,22 +174,36 @@ func (m *Model) sessionPollCmd() tea.Cmd {
 	client := m.sessionClient
 	version := m.sessionSnapshotVersion
 	root := m.sessionRoot
+	activeBoardPath := m.activeBoardPath
 	return func() tea.Msg {
+		var boardRead *activeBoardRead
+		if activeBoardPath != "" {
+			boardRead = &activeBoardRead{path: activeBoardPath}
+			snapshot, err := safeio.Read(activeBoardPath)
+			if err != nil {
+				boardRead.err = err
+			} else if !markdown.IsKanbanBoard(snapshot.Text) {
+				boardRead.err = errors.New("the selected board no longer contains the Obsidian Kanban marker")
+			} else {
+				boardRead.snapshot = snapshot
+				boardRead.board = markdown.ParseBoard(snapshot.Text)
+			}
+		}
 		if client == nil {
 			attached, ok := sessions.AttachExisting(root)
 			if !ok {
-				return sessionPollMsg{snapshotVersion: version, noHost: true}
+				return sessionPollMsg{snapshotVersion: version, activeBoard: boardRead, noHost: true}
 			}
 			client = attached
 		}
 		resp, err := client.Do(sessions.Request{Op: "snapshot"})
 		if err != nil {
-			return sessionPollMsg{snapshotVersion: version, client: client, err: err}
+			return sessionPollMsg{snapshotVersion: version, client: client, activeBoard: boardRead, err: err}
 		}
 		if resp.Error != "" {
-			return sessionPollMsg{snapshotVersion: version, client: client, err: errors.New(resp.Error)}
+			return sessionPollMsg{snapshotVersion: version, client: client, activeBoard: boardRead, err: errors.New(resp.Error)}
 		}
-		return sessionPollMsg{snapshot: resp.Snapshot, snapshotVersion: version, client: client}
+		return sessionPollMsg{snapshot: resp.Snapshot, snapshotVersion: version, client: client, activeBoard: boardRead}
 	}
 }
 
@@ -196,12 +214,20 @@ func (m *Model) finishSessionPoll(msg sessionPollMsg) tea.Cmd {
 		// this poll was in flight; never let the older snapshot overwrite it.
 		return m.scheduleSessionPoll()
 	}
+	if msg.activeBoard != nil {
+		m.applyActiveBoardRead(msg.activeBoard)
+	}
 	if msg.noHost || msg.err != nil {
 		// A missing or vanished host must not leave stale working rows behind.
 		// Keep idle discovery alive while the Active Inbox remains open so a
 		// host started by another Crow client is picked up without launching
 		// anything passively.
 		hadSessions := m.sessionSnapshot != nil && len(m.sessionSnapshot.Sessions) > 0
+		if msg.err != nil {
+			m.markActiveTabsHostUnavailable("session host unavailable: " + msg.err.Error())
+		} else if hadSessions || m.activeTabsHostSeen {
+			m.markActiveTabsHostUnavailable("no running session host")
+		}
 		if msg.err != nil && m.mode == ModeSession {
 			return m.scheduleSessionPoll()
 		}
@@ -219,7 +245,7 @@ func (m *Model) finishSessionPoll(msg sessionPollMsg) tea.Cmd {
 	if msg.client != nil && m.sessionClient == nil {
 		m.sessionClient = msg.client
 	}
-	m.updateSessionSnapshot(msg.snapshot)
+	m.applySessionHostSnapshot(msg.snapshot)
 	// The host is reachable again; drop only the stale connection error.
 	// Leave unrelated messages (reloads, board notices) untouched.
 	if m.messageError && strings.HasPrefix(m.message, "Session host unavailable:") {
@@ -260,8 +286,12 @@ func (m *Model) sessionRequest(req sessions.Request) sessions.Response {
 		m.setMessage("Session host error: "+err.Error(), true)
 		return sessions.Response{Error: err.Error()}
 	}
-	m.updateSessionSnapshot(resp.Snapshot)
 	m.sessionSnapshotVersion++
+	if resp.Error == "" {
+		m.applySessionHostSnapshot(resp.Snapshot)
+	} else {
+		m.updateSessionSnapshot(resp.Snapshot)
+	}
 	if resp.Error != "" {
 		m.setMessage(resp.Error, true)
 	} else if resp.Message != "" {
@@ -295,6 +325,7 @@ func (m *Model) updateSessionSnapshot(snapshot sessions.Snapshot) {
 		m.restoreInboxFocus(focused)
 	}
 	m.ensureInboxAttribution()
+	m.recomputeActiveTabs()
 }
 
 // sessionAliasMatches reports whether an associated provisional session
@@ -365,6 +396,16 @@ func (m *Model) hostSessionForNote(notePath string) *sessions.SessionView {
 // --- Target resolution and conversion --------------------------------------
 
 func (m *Model) boardTaskLinkedNote(item markdown.Item) (path string, linked bool, err error) {
+	if m.board == nil {
+		if refs := vaults.ParseReferences(item.Text); len(refs) > 0 {
+			return "", true, errors.New("no board is open")
+		}
+		return "", false, nil
+	}
+	return m.boardTaskLinkedNoteFor(m.board.path, item)
+}
+
+func (m *Model) boardTaskLinkedNoteFor(boardPath string, item markdown.Item) (path string, linked bool, err error) {
 	refs := vaults.ParseReferences(item.Text)
 	if len(refs) == 0 {
 		return "", false, nil
@@ -376,11 +417,11 @@ func (m *Model) boardTaskLinkedNote(item markdown.Item) (path string, linked boo
 	if strings.TrimSpace(reference.Target) == "" {
 		return "", true, errors.New("this board card links to a local heading rather than a note; it cannot be opened as a card note")
 	}
-	if m.board == nil {
+	if strings.TrimSpace(boardPath) == "" {
 		return "", true, errors.New("no board is open")
 	}
 	if m.vaultIndex != nil {
-		resolution := m.vaultIndex.Resolve(reference, m.board.path)
+		resolution := m.vaultIndex.Resolve(reference, boardPath)
 		switch resolution.Status {
 		case vaults.Ambiguous:
 			return "", true, errors.New("the linked note is ambiguous in the authorized vaults; qualify the wiki link with a path")
@@ -398,7 +439,7 @@ func (m *Model) boardTaskLinkedNote(item markdown.Item) (path string, linked boo
 	if target == "" || strings.HasPrefix(target, "/") {
 		return "", true, errors.New("the linked note is missing or outside the board folder")
 	}
-	candidate := filepath.Join(filepath.Dir(m.board.path), filepath.FromSlash(target))
+	candidate := filepath.Join(filepath.Dir(boardPath), filepath.FromSlash(target))
 	if !strings.EqualFold(filepath.Ext(candidate), ".md") {
 		candidate += ".md"
 	}
@@ -670,11 +711,12 @@ func (m *Model) persistentDefaultProvider() agents.ProviderID {
 
 func (m *Model) sessionBindingMatches(binding string, msg tea.KeyPressMsg) bool {
 	value := strings.ToLower(strings.TrimSpace(binding))
-	if value == "" || strings.ContainsAny(value, " ") || value == "leader" {
+	if value == "" || strings.ContainsAny(value, " \t") || value == "leader" {
 		return false
 	}
 	parts := strings.Split(value, "+")
 	needCtrl, needShift, needAlt := false, false, false
+	needSuper, needMeta, needHyper := false, false, false
 	key := ""
 	for _, part := range parts {
 		switch part {
@@ -682,8 +724,14 @@ func (m *Model) sessionBindingMatches(binding string, msg tea.KeyPressMsg) bool 
 			needCtrl = true
 		case "shift":
 			needShift = true
-		case "alt", "meta":
+		case "alt":
 			needAlt = true
+		case "meta":
+			needMeta = true
+		case "super", "cmd", "command":
+			needSuper = true
+		case "hyper":
+			needHyper = true
 		default:
 			if key != "" {
 				return false
@@ -691,11 +739,15 @@ func (m *Model) sessionBindingMatches(binding string, msg tea.KeyPressMsg) bool 
 			key = part
 		}
 	}
-	mod := msg.Mod
+	mod := msg.Mod &^ (tea.ModCapsLock | tea.ModNumLock | tea.ModScrollLock)
 	hasCtrl := mod&tea.ModCtrl != 0
 	hasShift := mod&tea.ModShift != 0
 	hasAlt := mod&tea.ModAlt != 0
-	if needCtrl != hasCtrl || needShift != hasShift || needAlt != hasAlt {
+	hasSuper := mod&tea.ModSuper != 0
+	hasMeta := mod&tea.ModMeta != 0
+	hasHyper := mod&tea.ModHyper != 0
+	if needCtrl != hasCtrl || needShift != hasShift || needAlt != hasAlt ||
+		needSuper != hasSuper || needMeta != hasMeta || needHyper != hasHyper {
 		return false
 	}
 	switch key {
@@ -703,12 +755,30 @@ func (m *Model) sessionBindingMatches(binding string, msg tea.KeyPressMsg) bool 
 		return msg.Code == tea.KeySpace || msg.Text == " "
 	case "tab":
 		return msg.Code == tea.KeyTab
-	case "enter":
+	case "enter", "return":
 		return msg.Code == tea.KeyEnter
 	case "esc", "escape":
 		return msg.Code == tea.KeyEscape
 	case "backspace":
 		return msg.Code == tea.KeyBackspace
+	case "delete":
+		return msg.Code == tea.KeyDelete
+	case "left":
+		return msg.Code == tea.KeyLeft
+	case "right":
+		return msg.Code == tea.KeyRight
+	case "up":
+		return msg.Code == tea.KeyUp
+	case "down":
+		return msg.Code == tea.KeyDown
+	case "home":
+		return msg.Code == tea.KeyHome
+	case "end":
+		return msg.Code == tea.KeyEnd
+	case "pgup", "pageup":
+		return msg.Code == tea.KeyPgUp
+	case "pgdown", "pagedown":
+		return msg.Code == tea.KeyPgDown
 	}
 	if len(key) == 1 {
 		code := rune(key[0])
@@ -719,8 +789,13 @@ func (m *Model) sessionBindingMatches(binding string, msg tea.KeyPressMsg) bool 
 		if msgCode == code || strings.EqualFold(msg.Text, key) {
 			return true
 		}
+		// With Shift held, a shifted bracket/digit variant may arrive as the
+		// shifted rune while Code reports the unshifted key.
+		if msg.ShiftedCode != 0 && strings.EqualFold(string(msg.ShiftedCode), key) {
+			return true
+		}
 	}
-	return strings.EqualFold(msg.Text, key) || strings.ToLower(msg.String()) == value
+	return strings.EqualFold(msg.Text, key) || strings.EqualFold(msg.String(), value)
 }
 
 func (m *Model) handleSessionKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -901,13 +976,14 @@ func (m *Model) sessionLayout(view sessions.SessionView) sessionPaneLayout {
 	if frameHeight <= 0 {
 		frameHeight = 30
 	}
-	bodyHeight := max(1, frameHeight-3)
+	bodyHeight := max(1, frameHeight-4)
 	headerRows := m.sessionHeaderRows(view)
 	if view.Conflict != nil || view.Interrupted {
 		return sessionPaneLayout{width: width, headerRows: headerRows}
 	}
 	remaining := max(1, bodyHeight-headerRows)
-	bodyTop := 2 + headerRows
+	// Frame rows: title, Active strip, status, then body headerRows.
+	bodyTop := 3 + headerRows
 	paneTop := bodyTop + 1 // the focused pane band occupies one row
 	if view.Mode == sessions.ModeEditorFull {
 		rows := max(1, remaining-1)

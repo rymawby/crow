@@ -23,8 +23,9 @@ func TestFlightDeckBoardAndJumpToBoardInRealPTY(t *testing.T) {
 
 	h.expect("✦ Crow · Board · Guitar Kanban", 5*time.Second)
 	h.expect("Choose a pedal", 2*time.Second)
-	lane := h.cell(2, 2)
-	card := h.cell(2, 4)
+	// Frame rows: title 0, Active strip 1, status 2, lane heading 3, blank 4, card 5.
+	lane := h.cell(2, 3)
+	card := h.cell(2, 5)
 	if lane == nil || card == nil {
 		t.Fatalf("missing lane/card cells:\n%s", h.screen())
 	}

@@ -102,6 +102,11 @@ func (m *Model) View() tea.View {
 			}
 		}
 	}
+	// The Active strip is clickable on every screen when tabs/overflow exist,
+	// including session views whose child has not requested mouse reporting.
+	if len(m.activeTabs) > 0 || m.activeTabsStale {
+		view.MouseMode = tea.MouseModeCellMotion
+	}
 	return view
 }
 
@@ -137,6 +142,8 @@ func (m *Model) render() string {
 		return m.renderSession()
 	case ModeNoteCollision:
 		return m.renderNoteCollision()
+	case ModeActiveTabs:
+		return m.renderActiveTabs()
 	case ModeDetail:
 		return m.renderDetail()
 	}
@@ -157,7 +164,7 @@ func (m *Model) bodyHeight() int {
 	if height <= 0 {
 		height = 30
 	}
-	return max(3, height-3)
+	return max(3, height-4)
 }
 
 func (m *Model) ensureVisible() {
@@ -220,7 +227,7 @@ func (m *Model) frame(title, status, body, footer string) string {
 	if height <= 0 {
 		height = 30
 	}
-	bodyHeight := max(1, height-3)
+	bodyHeight := max(1, height-4)
 	body = strings.TrimSuffix(body, "\n")
 	bodyLines := strings.Split(body, "\n")
 	if len(bodyLines) == 1 && bodyLines[0] == "" {
@@ -229,6 +236,7 @@ func (m *Model) frame(title, status, body, footer string) string {
 	lines := make([]string, 0, height)
 	title = strings.TrimPrefix(title, "✦ ")
 	lines = append(lines, m.band(prismTitle, " ✦ "+title, width))
+	lines = append(lines, m.activeStripLine(width))
 	statusText := truncatePlain(display.SanitizeLine(status), width)
 	if m.messageError && status != "" {
 		statusText = m.paint(prismWarning, statusText)

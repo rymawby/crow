@@ -157,8 +157,8 @@ func TestSessionFullScreenPreservesTerminalStyledCellsBackgroundAndLayout(t *tes
 	_ = m.View()
 	// The status message adds a header line; the editor pane should still use
 	// the full frame width and every body row left below the pane band.
-	if got := latestResize(starter.ProcessAt(0)); got != [2]int{120, 22} {
-		t.Fatalf("full-screen editor PTY size = %v, want [120 22] with status header", got)
+	if got := latestResize(starter.ProcessAt(0)); got != [2]int{120, 21} {
+		t.Fatalf("full-screen editor PTY size = %v, want [120 21] with Active strip and status header", got)
 	}
 	proc := starter.ProcessAt(0)
 	proc.Feed("\x1b[1;1H\x1b[38;2;18;52;86;48;2;240;230;210;1mEDITOR_COLOUR\x1b[0m" +
@@ -229,32 +229,32 @@ func TestSessionSplitPreservesIndependentStylesAlignedBandsAndCursor(t *testing.
 	waitForSessionContent(t, m, "EDITOR_SPLIT", "AGENT_SPLIT")
 	view := m.View()
 	buf := drawStyledFrame(t, view.Content, m.width, m.height)
-	// Header rows use 2 frame rows plus 3 body header rows; the pane band is
-	// row 5 and pane content starts at row 6.
+	// Frame rows: title, Active strip, status, then 3 body header rows; the
+	// pane band is row 6 and pane content starts at row 7.
 	ex, ey, ok := findScreenText(buf, "EDITOR_SPLIT")
-	if !ok || ex != 0 || ey != 6 {
-		t.Fatalf("editor text at %d,%d ok=%v, want 0,6", ex, ey, ok)
+	if !ok || ex != 0 || ey != 7 {
+		t.Fatalf("editor text at %d,%d ok=%v, want 0,7", ex, ey, ok)
 	}
 	requireCellColors(t, buf.CellAt(ex, ey), 200, 10, 20, 20, 30, 40)
 	requireBackground(t, buf.CellAt(30, ey+1), 20, 30, 40)
 	ax, ay, ok := findScreenText(buf, "AGENT_SPLIT")
-	if !ok || ax != 63 || ay != 6 {
-		t.Fatalf("agent text at %d,%d ok=%v, want 63,6", ax, ay, ok)
+	if !ok || ax != 63 || ay != 7 {
+		t.Fatalf("agent text at %d,%d ok=%v, want 63,7", ax, ay, ok)
 	}
 	requireCellColors(t, buf.CellAt(ax, ay), 20, 220, 40, 50, 60, 70)
 	requireBackground(t, buf.CellAt(80, ay+1), 50, 60, 70)
-	if got := buf.CellAt(61, 5).Content; got != "│" {
+	if got := buf.CellAt(61, 6).Content; got != "│" {
 		t.Errorf("split band separator at x=61 = %q, want │ aligned with pane separator", got)
 	}
-	if got := buf.CellAt(64, 5).Content; got != "A" {
+	if got := buf.CellAt(64, 6).Content; got != "A" {
 		t.Errorf("agent pane band label starts at x=%q, want x=64 aligned with pane", got)
 	}
 	// Focus starts on the agent pane; its cursor is at local (6,0).
 	if view.Cursor == nil {
 		t.Fatal("focused agent pane shows no cursor")
 	}
-	if view.Cursor.X != 63+6 || view.Cursor.Y != 6 {
-		t.Fatalf("agent cursor = %dx%d, want %dx%d", view.Cursor.X, view.Cursor.Y, 63+6, 6)
+	if view.Cursor.X != 63+6 || view.Cursor.Y != 7 {
+		t.Fatalf("agent cursor = %dx%d, want %dx%d", view.Cursor.X, view.Cursor.Y, 63+6, 7)
 	}
 	// Switch focus to Neovim; cursor follows with its bar shape and position.
 	press(m, tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
@@ -263,8 +263,8 @@ func TestSessionSplitPreservesIndependentStylesAlignedBandsAndCursor(t *testing.
 	if view.Cursor == nil {
 		t.Fatal("focused editor pane shows no cursor")
 	}
-	if view.Cursor.X != 4 || view.Cursor.Y != 7 {
-		t.Fatalf("editor cursor = %dx%d, want 4x7", view.Cursor.X, view.Cursor.Y)
+	if view.Cursor.X != 4 || view.Cursor.Y != 8 {
+		t.Fatalf("editor cursor = %dx%d, want 4x8", view.Cursor.X, view.Cursor.Y)
 	}
 	if view.Cursor.Shape != tea.CursorBar || view.Cursor.Blink {
 		t.Fatalf("editor cursor shape = %+v, want steady bar", view.Cursor)
@@ -302,7 +302,7 @@ func TestSessionSplitMouseForwardingFocusesPaneAndEncodesEvents(t *testing.T) {
 	}
 	// Initial focus is the agent pane. A click in the editor pane must focus
 	// it and forward pane-local coordinates (x=5,y=2 -> SGR 6;3).
-	m.Update(tea.MouseClickMsg{X: 5, Y: 8, Button: tea.MouseLeft})
+	m.Update(tea.MouseClickMsg{X: 5, Y: 9, Button: tea.MouseLeft})
 	eventuallyUI(t, func() bool { return strings.Contains(editor.Written(), "\x1b[<0;6;3M") }, "editor never received mouse press")
 	eventuallyUI(t, func() bool {
 		m.sessionRequest(sessions.Request{Op: "snapshot"})
@@ -310,9 +310,9 @@ func TestSessionSplitMouseForwardingFocusesPaneAndEncodesEvents(t *testing.T) {
 		return ok && v.Focus == sessions.PaneEditor
 	}, "clicking the editor pane did not move focus")
 	// Drag motion and release stay captured to the pressed pane.
-	m.Update(tea.MouseMotionMsg{X: 7, Y: 8, Button: tea.MouseLeft})
-	m.Update(tea.MouseReleaseMsg{X: 9, Y: 8, Button: tea.MouseLeft})
-	m.Update(tea.MouseWheelMsg{X: 6, Y: 8, Button: tea.MouseWheelUp})
+	m.Update(tea.MouseMotionMsg{X: 7, Y: 9, Button: tea.MouseLeft})
+	m.Update(tea.MouseReleaseMsg{X: 9, Y: 9, Button: tea.MouseLeft})
+	m.Update(tea.MouseWheelMsg{X: 6, Y: 9, Button: tea.MouseWheelUp})
 	for _, want := range []string{"\x1b[<32;8;3M", "\x1b[<0;10;3m", "\x1b[<64;7;3M"} {
 		eventuallyUI(t, func() bool { return strings.Contains(editor.Written(), want) }, "editor never received mouse event "+want)
 	}
@@ -402,30 +402,30 @@ func TestSessionLayoutResizesBothPanesToExactFrameCells(t *testing.T) {
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
 	m, _ := openSplitSessionModel(t, dir, starter, client)
 	_ = m.View()
-	if got := latestResize(starter.ProcessAt(0)); got != [2]int{60, 23} {
-		t.Fatalf("wide editor PTY size = %v, want [60 23]", got)
+	if got := latestResize(starter.ProcessAt(0)); got != [2]int{60, 22} {
+		t.Fatalf("wide editor PTY size = %v, want [60 22]", got)
 	}
-	if got := latestResize(starter.ProcessAt(1)); got != [2]int{57, 23} {
-		t.Fatalf("wide agent PTY size = %v, want [57 23]", got)
+	if got := latestResize(starter.ProcessAt(1)); got != [2]int{57, 22} {
+		t.Fatalf("wide agent PTY size = %v, want [57 22]", got)
 	}
 	if lines := strings.Count(m.View().Content, "\n") + 1; lines != m.height {
 		t.Fatalf("wide frame lines = %d, want %d", lines, m.height)
 	}
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
 	_ = m.View()
-	if got := latestResize(starter.ProcessAt(0)); got != [2]int{50, 17} {
-		t.Fatalf("resized editor PTY size = %v, want [50 17]", got)
+	if got := latestResize(starter.ProcessAt(0)); got != [2]int{50, 16} {
+		t.Fatalf("resized editor PTY size = %v, want [50 16]", got)
 	}
-	if got := latestResize(starter.ProcessAt(1)); got != [2]int{47, 17} {
-		t.Fatalf("resized agent PTY size = %v, want [47 17]", got)
+	if got := latestResize(starter.ProcessAt(1)); got != [2]int{47, 16} {
+		t.Fatalf("resized agent PTY size = %v, want [47 16]", got)
 	}
 	if lines := strings.Count(m.View().Content, "\n") + 1; lines != m.height {
 		t.Fatalf("resized frame lines = %d, want %d", lines, m.height)
 	}
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 24})
 	_ = m.View()
-	if got := latestResize(starter.ProcessAt(0)); got != [2]int{60, 8} {
-		t.Fatalf("narrow editor PTY size = %v, want [60 8]", got)
+	if got := latestResize(starter.ProcessAt(0)); got != [2]int{60, 7} {
+		t.Fatalf("narrow editor PTY size = %v, want [60 7]", got)
 	}
 	if got := latestResize(starter.ProcessAt(1)); got != [2]int{60, 8} {
 		t.Fatalf("narrow agent PTY size = %v, want [60 8]", got)

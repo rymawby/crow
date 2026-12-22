@@ -65,6 +65,7 @@ const (
 	ModeScriptSplit
 	ModeSession
 	ModeNoteCollision
+	ModeActiveTabs
 )
 
 type Options struct {
@@ -429,6 +430,24 @@ type Model struct {
 	mergeResolve           *mergeChoiceState
 	pendingInboxLink       string
 
+	// Selected standalone-board source and committed active-session tabs.
+	activeBoardPath               string
+	activeBoardSnapshot           safeio.Snapshot
+	activeBoard                   markdown.Board
+	activeBoardLoaded             bool
+	activeBoardErr                string
+	activeTabs                    []activeTab
+	activeTabsIssues              []string
+	activeTabsGeneration          int
+	activeTabsStale               bool
+	activeTabsStaleReason         string
+	activeTabsHostStale           bool
+	activeTabsHostError           string
+	activeTabsHostSeen            bool
+	activeTabListCursor           int
+	activeTabActivationGeneration int
+	activeStripHits               []activeStripHit
+
 	observer                 *observation.Coordinator
 	observationTicking       bool
 	observationScanning      bool
@@ -717,6 +736,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ensureVisible()
 		return m, cmd
 	case tea.MouseMsg:
+		if m.handleActiveStripMouse(msg) {
+			return m, nil
+		}
 		if m.mode == ModeSession {
 			m.handleSessionMouse(msg)
 		}
@@ -765,7 +787,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Escape from a board can land on the Active Inbox without any session
 		// tick scheduled. Use the slower observation tick as a fallback kick
 		// so discovery never depends on the entry route.
-		if m.screen == ScreenInbox && m.inboxTab == 0 && !m.sessionTickPending && !m.sessionTicking {
+		if (m.screen == ScreenInbox && m.inboxTab == 0 || m.activeBoardPath != "") && !m.sessionTickPending && !m.sessionTicking {
 			if cmd := m.sessionPollCmd(); cmd != nil {
 				commands = append(commands, cmd)
 			}
@@ -857,6 +879,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.quitModel()
 	}
+	if cmd, handled := m.handleActiveTabShortcut(msg); handled {
+		return cmd
+	}
 	switch m.mode {
 	case ModeHelp:
 		switch {
@@ -896,6 +921,8 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.handleSessionKey(msg)
 	case ModeNoteCollision:
 		return m.handleNoteCollisionKey(msg)
+	case ModeActiveTabs:
+		return m.handleActiveTabListKey(msg)
 	case ModeDetail:
 		return m.handleDetailKey(msg)
 	default:

@@ -471,6 +471,8 @@ func (s *Server) handleLocked(req Request) Response {
 		return s.lookupSessionLocked(req)
 	case "reconcile-intake":
 		return s.reconcileIntakeLocked(req)
+	case "attach-agent":
+		return s.attachAgentLocked(req)
 	case "open-editor", "open-agent", "set-mode", "focus", "input", "mouse", "paste", "resize", "reset-editor",
 		"reset-agent", "restart-agent-provider", "reset-both", "fresh-start", "resume-history", "resolve-conflict":
 	default:
@@ -589,6 +591,48 @@ func (s *Server) handleLocked(req Request) Response {
 		return Response{Message: "Conflict resolved."}
 	}
 	return Response{Error: "unsupported request"}
+}
+
+// attachAgentLocked re-attaches to an already-existing live agent session
+// without creating a session or starting/restarting any editor or provider.
+// It is the safe navigation boundary for active session tabs.
+func (s *Server) attachAgentLocked(req Request) Response {
+	key := strings.TrimSpace(req.Key)
+	if key == "" {
+		return Response{Error: "attach-agent requires the session key"}
+	}
+	// handleLocked is called while Server.Handle holds s.mu.
+	sess := s.sessions[key]
+	if sess == nil {
+		return Response{Error: "the live agent session no longer exists; no replacement was started"}
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.Interrupted {
+		return Response{Error: "the agent session is interrupted; not attaching automatically"}
+	}
+	agentLive := false
+	if sess.agent != nil {
+		agentLive = sess.agent.Check(s.now()).Live()
+	}
+	if !agentLive {
+		return Response{Error: "the agent session is no longer live; not attaching or starting a replacement"}
+	}
+	editorLive := false
+	if sess.editor != nil {
+		editorLive = sess.editor.Check(s.now()).Live()
+	}
+	if editorLive {
+		sess.Mode = ModeSplit
+	} else {
+		sess.Mode = ModeAgent
+		sess.Focus = PaneAgent
+	}
+	if sess.Focus != PaneEditor && sess.Focus != PaneAgent {
+		sess.Focus = PaneAgent
+	}
+	sess.UpdatedAt = s.now()
+	return Response{}
 }
 
 func (s *Server) freshStart(sess *session, req Request) Response {

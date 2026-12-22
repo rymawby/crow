@@ -62,13 +62,15 @@ func (m *Model) openBoard(path string, record bool) error {
 	if m.screen != ScreenBoard {
 		m.boardReturn = m.screen
 	}
+	parsed := markdown.ParseBoard(snapshot.Text)
 	m.board = &boardState{
 		path:         path,
 		title:        titleFor(path),
 		snapshot:     snapshot,
-		board:        markdown.ParseBoard(snapshot.Text),
+		board:        parsed,
 		activeColumn: -1,
 	}
+	m.setActiveBoardSource(path, snapshot, parsed)
 	m.screen = ScreenBoard
 	m.mode = ModeNormal
 	m.detail = nil
@@ -104,6 +106,7 @@ func (m *Model) closeOpenBoard(path string) {
 			}
 		}
 		m.returnFromBoard()
+		m.clearActiveBoardSource()
 		m.setMessage("Closed the board. Returned to "+m.boardReturnLabel()+"; its file was kept.", false)
 		return
 	}
@@ -221,10 +224,14 @@ func (m *Model) reloadBoardSnapshot(path string) error {
 	if m.board == nil {
 		m.board = &boardState{activeColumn: -1}
 	}
+	parsed := markdown.ParseBoard(snapshot.Text)
 	m.board.path = path
 	m.board.title = titleFor(path)
 	m.board.snapshot = snapshot
-	m.board.board = markdown.ParseBoard(snapshot.Text)
+	m.board.board = parsed
+	if m.activeBoardPath == "" || samePathish(m.activeBoardPath, path) || m.screen == ScreenBoard {
+		m.setActiveBoardSource(path, snapshot, parsed)
+	}
 	m.clampSelection()
 	m.adjustBoardColumns()
 	return nil
@@ -575,6 +582,7 @@ func (m *Model) commitBoard(updated string) error {
 	}
 	m.board.snapshot = snapshot
 	m.board.board = markdown.ParseBoard(snapshot.Text)
+	m.syncActiveBoardSourceFromCurrentBoard()
 	m.clampSelection()
 	m.refresh()
 	m.recordObservedBoard()

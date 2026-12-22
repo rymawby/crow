@@ -94,6 +94,7 @@ func (m *Model) submitAgentIntake(value string) (tea.Cmd, error) {
 		if m.board != nil && samePathish(m.board.path, draft.boardPath) {
 			m.board.snapshot = snapshot
 			m.board.board = markdown.ParseBoard(snapshot.Text)
+			m.syncActiveBoardSourceFromCurrentBoard()
 			m.clampSelection()
 			m.adjustBoardColumns()
 		}

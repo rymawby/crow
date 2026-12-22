@@ -259,6 +259,13 @@ func (m *Model) refreshObservedPaths(paths []string) {
 	}
 	if boardChanged {
 		m.refreshObservedBoard()
+	} else if m.activeBoardPath != "" {
+		for _, path := range paths {
+			if samePathish(path, m.activeBoardPath) {
+				_ = m.reloadActiveBoardSourceFromDisk()
+				break
+			}
+		}
 	}
 	if detailKind != "" {
 		for _, path := range paths {

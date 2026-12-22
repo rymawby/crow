@@ -30,7 +30,7 @@ type LaunchContext struct {
 func LaunchPrompt(context LaunchContext) string {
 	var prompt strings.Builder
 	prompt.WriteString("# Crow agent launch context\n\n")
-	prompt.WriteString("You are working in a Crow-managed card session. Read and follow the embedded crow-board skill below.\n\n")
+	prompt.WriteString("You are working in a Crow-managed card session. The embedded crow-board skill below is a launch snapshot: read and follow it, and when a repository checkout is available also read the full canonical skill at .agents/skills/crow-board/SKILL.md and account for project instructions outside the repository such as AGENTS.md, reporting conflicts instead of silently letting the embedded copy override newer instructions. Spec requests must put a substantive draft in CROW_CARD_NOTE using guarded `crow card body`, identify and link the authoritative repository spec, and verify the guarded write succeeded before reporting the spec complete. harness and provider/model are distinct role fields; explicit per-run role overrides may select harness \"pi\" with provider `openai-codex` and model `gpt-6.1-terra` (`openai-codex/gpt-6.1-terra`) while preserving all role checks and fail-closed behavior.\n\n")
 	fmt.Fprintf(&prompt, "- CROW_CARD_NOTE=%s\n", context.NotePath)
 	fmt.Fprintf(&prompt, "- CROW_CARD_KEY=%s\n", context.CardKey)
 	fmt.Fprintf(&prompt, "- CROW_BOARD_PATH=%s\n", context.BoardPath)
@@ -53,7 +53,7 @@ func LaunchPrompt(context LaunchContext) string {
 func ProvisionalLaunchPrompt(context LaunchContext) string {
 	var prompt strings.Builder
 	prompt.WriteString("# Crow provisional intake launch context\n\n")
-	prompt.WriteString("You are starting in a provisional Crow agent-only intake session. No card note exists or is associated yet. Read and follow the embedded crow-board skill below.\n\n")
+	prompt.WriteString("You are starting in a provisional Crow agent-only intake session. No card note exists or is associated yet. The embedded crow-board skill below is a launch snapshot: read and follow it, and when a repository checkout is available also read the full canonical skill at .agents/skills/crow-board/SKILL.md and account for project instructions outside the repository such as AGENTS.md, reporting conflicts instead of silently letting the embedded copy override newer instructions. After association, spec requests must put a substantive draft in the attached CROW_CARD_NOTE using guarded `crow card body`, identify and link the authoritative repository spec, and verify the guarded write succeeded before reporting the spec complete. harness and provider/model are distinct role fields; explicit per-run role overrides may select harness \"pi\" with provider `openai-codex` and model `gpt-6.1-terra` (`openai-codex/gpt-6.1-terra`) while preserving all role checks and fail-closed behavior.\n\n")
 	prompt.WriteString("Initial launch environment:\n")
 	fmt.Fprintf(&prompt, "- CROW_SESSION_KEY=%s\n", context.SessionKey)
 	fmt.Fprintf(&prompt, "- CROW_BOARD_PATH=%s\n", context.BoardPath)

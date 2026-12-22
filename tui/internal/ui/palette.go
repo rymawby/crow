@@ -405,6 +405,8 @@ func (m *Model) buildPaletteItems() []paletteItem {
 		}
 	}
 	command("cmd:agent-sessions", "Switch agent session…", "Provider-scoped history", sessionEnabled, sessionReason)
+	activeDetail := fmt.Sprintf("%d live in Do/In Progress · %s or %s/%s", len(m.activeTabs), m.keybindings.PreviousTab, m.keybindings.NextTab, m.keybindings.TabList)
+	command("cmd:active-tabs", "Active tabs…", activeDetail, true, "")
 	command("cmd:agent-default-provider", "Set default agent provider…", m.agentDefaultProvider.Title(), true, "")
 	command("cmd:new-markdown", "New Markdown card", "Empty note referenced by a card", true, "")
 	command("cmd:add-vault", "Add vault folder", "Authorized discovery", true, "")
@@ -932,6 +934,8 @@ func (m *Model) dispatchPalette(id string) tea.Cmd {
 			m.openPrompt("agent-prompts-folder", "Agent prompt folder", m.promptFolder(), "Markdown prompt files are listed in filename order. The built-in prompt always remains.")
 		case "cmd:agent-sessions":
 			m.openAgentSessionPicker()
+		case "cmd:active-tabs":
+			m.openActiveTabList()
 		case "cmd:agent-default-provider":
 			spec := agentSpec{}
 			if resolved, err := m.agentSpecForSelection(); err == nil {
