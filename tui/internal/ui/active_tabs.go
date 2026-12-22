@@ -39,10 +39,11 @@ type activeTab struct {
 }
 
 type activeBoardRead struct {
-	path     string
-	snapshot safeio.Snapshot
-	board    markdown.Board
-	err      error
+	path       string
+	generation int
+	snapshot   safeio.Snapshot
+	board      markdown.Board
+	err        error
 }
 
 type activeStripHit struct {
@@ -52,6 +53,7 @@ type activeStripHit struct {
 }
 
 func (m *Model) setActiveBoardSource(path string, snapshot safeio.Snapshot, board markdown.Board) {
+	m.activeBoardGeneration++
 	m.activeBoardPath = path
 	m.activeBoardSnapshot = snapshot
 	m.activeBoard = board
@@ -71,6 +73,7 @@ func (m *Model) syncActiveBoardSourceFromCurrentBoard() {
 }
 
 func (m *Model) clearActiveBoardSource() {
+	m.activeBoardGeneration++
 	m.activeBoardPath = ""
 	m.activeBoardSnapshot = safeio.Snapshot{}
 	m.activeBoard = markdown.Board{}
@@ -87,6 +90,7 @@ func (m *Model) reloadActiveBoardSourceFromDisk() error {
 		m.recomputeActiveTabs()
 		return nil
 	}
+	m.activeBoardGeneration++
 	snapshot, err := safeio.Read(path)
 	if err == nil && !markdown.IsKanbanBoard(snapshot.Text) {
 		err = errors.New("the selected board no longer contains the Obsidian Kanban marker")
@@ -106,7 +110,10 @@ func (m *Model) reloadActiveBoardSourceFromDisk() error {
 }
 
 func (m *Model) applyActiveBoardRead(read *activeBoardRead) {
-	if read == nil || read.path != m.activeBoardPath {
+	if read == nil || read.path != m.activeBoardPath || read.generation != m.activeBoardGeneration {
+		// A board edit, source switch or explicit reload happened after this
+		// async read started; never let the older board restore an obsolete
+		// tab projection/order/numbering.
 		return
 	}
 	if read.err != nil {

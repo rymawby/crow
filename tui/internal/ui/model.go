@@ -431,6 +431,7 @@ type Model struct {
 	pendingInboxLink       string
 
 	// Selected standalone-board source and committed active-session tabs.
+	activeBoardGeneration         int
 	activeBoardPath               string
 	activeBoardSnapshot           safeio.Snapshot
 	activeBoard                   markdown.Board

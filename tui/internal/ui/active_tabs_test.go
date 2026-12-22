@@ -557,6 +557,139 @@ func TestActiveTabsHostStaleRecoveryAndBoardMoveRefresh(t *testing.T) {
 	}
 }
 
+func TestActiveTabsStaleBoardPollCannotRestoreOlderProjection(t *testing.T) {
+	dir := t.TempDir()
+	board := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Do\n- [ ] [[Alpha]]\n- [ ] [[Beta]]\n")
+	alpha := writeNote(t, dir, "Alpha.md", "# Alpha\n")
+	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
+	starter := &fakeAgentStarter{}
+	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
+	alphaView := startFixtureAgent(t, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
+	m := newLegacyTestModel(t, Options{
+		Paths: []string{board}, SessionHost: client,
+		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
+	})
+	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	if len(m.activeTabs) != 2 || m.activeTabs[0].Key != alphaView.Key || m.activeTabs[1].Key != betaView.Key ||
+		m.activeTabs[0].Number != 1 || m.activeTabs[1].Number != 2 {
+		t.Fatalf("initial tabs = %#v", m.activeTabs)
+	}
+
+	// Start a poll and let it read the old board before the board edit is applied.
+	poll := m.sessionPollCmd()
+	if poll == nil {
+		t.Fatal("expected an in-flight session poll command")
+	}
+	rawMsg := poll()
+	staleMsg, ok := rawMsg.(sessionPollMsg)
+	if !ok {
+		t.Fatalf("poll returned %T, want sessionPollMsg", rawMsg)
+	}
+	if staleMsg.activeBoard == nil || staleMsg.activeBoard.err != nil {
+		t.Fatalf("poll did not capture the old board read: %#v", staleMsg.activeBoard)
+	}
+	if staleMsg.snapshotVersion != m.sessionSnapshotVersion {
+		t.Fatalf("poll snapshot version = %d, want %d", staleMsg.snapshotVersion, m.sessionSnapshotVersion)
+	}
+
+	// Edit the board while the poll is in flight. This changes the active board
+	// projection without changing the session snapshot version.
+	updated := "---\nkanban-plugin: board\n---\n## Do\n- [ ] [[Beta]]\n- [ ] [[Alpha]]\n"
+	if err := m.commitBoard(updated); err != nil {
+		t.Fatalf("commitBoard: %v", err)
+	}
+	if len(m.activeTabs) != 2 || m.activeTabs[0].Key != betaView.Key || m.activeTabs[1].Key != alphaView.Key ||
+		m.activeTabs[0].Number != 1 || m.activeTabs[1].Number != 2 {
+		t.Fatalf("tabs after board edit = %#v, want Beta#1 Alpha#2", m.activeTabs)
+	}
+	if staleMsg.snapshotVersion != m.sessionSnapshotVersion {
+		t.Fatalf("board edit unexpectedly changed session snapshot version: poll=%d current=%d", staleMsg.snapshotVersion, m.sessionSnapshotVersion)
+	}
+
+	// Applying the older in-flight poll must not restore the previous board
+	// projection or its obsolete order/numbers.
+	m.finishSessionPoll(staleMsg)
+	if len(m.activeTabs) != 2 || m.activeTabs[0].Key != betaView.Key || m.activeTabs[1].Key != alphaView.Key ||
+		m.activeTabs[0].Number != 1 || m.activeTabs[1].Number != 2 {
+		t.Fatalf("stale poll restored older tabs = %#v, want Beta#1 Alpha#2", m.activeTabs)
+	}
+	strip := m.View().Content
+	if !strings.Contains(strip, "Active: 1:Beta  2:Alpha") {
+		t.Fatalf("stale poll restored older strip projection:\n%s", strip)
+	}
+}
+
+func TestActiveTabsMetaAlternativeBindingsMatchOrdinaryAltEvents(t *testing.T) {
+	dir := t.TempDir()
+	board := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Do\n- [ ] [[Alpha]]\n- [ ] [[Beta]]\n")
+	alpha := writeNote(t, dir, "Alpha.md", "# Alpha\n")
+	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
+	starter := &fakeAgentStarter{}
+	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
+	alphaView := startFixtureAgent(t, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
+	bindingsPath := filepath.Join(dir, "keybindings.json")
+	if err := os.WriteFile(bindingsPath, []byte(`{"previousTab":"meta+p","nextTab":"meta+n","tabList":"meta+a"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newLegacyTestModel(t, Options{
+		Paths: []string{board}, SessionHost: client, KeybindingsPath: bindingsPath,
+		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
+	})
+	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	if len(m.activeTabs) != 2 {
+		t.Fatalf("tabs = %#v", m.activeTabs)
+	}
+	// Existing meta+... bindings must still work for ordinary Alt events.
+	press(m, tea.KeyPressMsg{Code: 'a', Mod: tea.ModAlt})
+	if m.mode != ModeActiveTabs {
+		t.Fatalf("meta+alt ordinary Alt tab list binding did not open list: mode=%v message=%q", m.mode, m.message)
+	}
+	press(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	press(m, tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
+	if m.mode != ModeSession || m.sessionKey != alphaView.Key {
+		t.Fatalf("ordinary Alt meta+n result mode=%v key=%q message=%q", m.mode, m.sessionKey, m.message)
+	}
+	press(m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModAlt})
+	if m.sessionKey != betaView.Key {
+		t.Fatalf("ordinary Alt meta+p key=%q, want Beta", m.sessionKey)
+	}
+}
+
+func TestActiveTabsMetaAltCompatibilityAndDistinctModifiers(t *testing.T) {
+	m := &Model{}
+	cases := []struct {
+		name    string
+		binding string
+		msg     tea.KeyPressMsg
+		want    bool
+	}{
+		{"meta legacy ordinary alt", "meta+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModAlt}, true},
+		{"meta explicit ModMeta", "meta+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModMeta}, true},
+		{"meta plain rejected", "meta+p", tea.KeyPressMsg{Code: 'p', Text: "p"}, false},
+		{"alt ordinary alt", "alt+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModAlt}, true},
+		{"alt not ModMeta", "alt+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModMeta}, false},
+		{"ctrl meta legacy ordinary alt", "ctrl+meta+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl | tea.ModAlt}, true},
+		{"ctrl meta explicit ModMeta", "ctrl+meta+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl | tea.ModMeta}, true},
+		{"ctrl alt not ModMeta", "ctrl+alt+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl | tea.ModMeta}, false},
+		{"super distinct", "super+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModSuper}, true},
+		{"super not alt", "super+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModAlt}, false},
+		{"cmd alias distinct", "cmd+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModSuper}, true},
+		{"command alias not meta", "command+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModMeta}, false},
+		{"hyper distinct", "hyper+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModHyper}, true},
+		{"hyper not meta", "hyper+p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModMeta}, false},
+		{"unmodified not alt", "p", tea.KeyPressMsg{Code: 'p', Mod: tea.ModAlt}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := m.sessionBindingMatches(tc.binding, tc.msg); got != tc.want {
+				t.Fatalf("sessionBindingMatches(%q, %+v) = %v, want %v", tc.binding, tc.msg, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestActiveTabsBoardScopeNavigationMouseAndConflictGuard(t *testing.T) {
 	dir := t.TempDir()
 	board := writeNote(t, dir, "Board.md", "---\nkanban-plugin: board\n---\n## Do\n- [ ] [[Alpha]]\n- [ ] [[Beta]]\n")

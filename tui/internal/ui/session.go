@@ -175,10 +175,11 @@ func (m *Model) sessionPollCmd() tea.Cmd {
 	version := m.sessionSnapshotVersion
 	root := m.sessionRoot
 	activeBoardPath := m.activeBoardPath
+	activeBoardGeneration := m.activeBoardGeneration
 	return func() tea.Msg {
 		var boardRead *activeBoardRead
 		if activeBoardPath != "" {
-			boardRead = &activeBoardRead{path: activeBoardPath}
+			boardRead = &activeBoardRead{path: activeBoardPath, generation: activeBoardGeneration}
 			snapshot, err := safeio.Read(activeBoardPath)
 			if err != nil {
 				boardRead.err = err
@@ -746,9 +747,30 @@ func (m *Model) sessionBindingMatches(binding string, msg tea.KeyPressMsg) bool 
 	hasSuper := mod&tea.ModSuper != 0
 	hasMeta := mod&tea.ModMeta != 0
 	hasHyper := mod&tea.ModHyper != 0
-	if needCtrl != hasCtrl || needShift != hasShift || needAlt != hasAlt ||
-		needSuper != hasSuper || needMeta != hasMeta || needHyper != hasHyper {
+	if needCtrl != hasCtrl || needShift != hasShift ||
+		needSuper != hasSuper || needHyper != hasHyper {
 		return false
+	}
+	switch {
+	case needAlt && needMeta:
+		if !hasAlt || !hasMeta {
+			return false
+		}
+	case needAlt:
+		if !hasAlt || hasMeta {
+			return false
+		}
+	case needMeta:
+		// "meta" was historically an alias for Alt in keybindings.json.
+		// Keep accepting ordinary Alt events while also accepting the
+		// distinct Meta modifier for explicit new bindings.
+		if !hasAlt && !hasMeta {
+			return false
+		}
+	default:
+		if hasAlt || hasMeta {
+			return false
+		}
 	}
 	switch key {
 	case "space":
