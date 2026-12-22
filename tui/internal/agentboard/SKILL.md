@@ -186,6 +186,20 @@ agent_updated: "2026-12-18T12:30:00Z"
 `agent_session` is omitted when a headless command creates a card that has no session yet. Paths in
 real metadata are literal filesystem paths, not URL-encoded examples.
 
+## Work in a git worktree by default
+
+When a task changes a git repository, do the work in a dedicated git worktree on its own branch,
+not in the primary checkout and not directly on the default branch. Create it with
+`git worktree add -b <branch> <path> <base>` from the repository, using a descriptive branch name
+and a sibling path. Do all edits, tests, and commits there.
+
+Skip the worktree only when the user explicitly says to work in place or on a named existing
+branch, or when the task does not touch a repository. If the primary checkout has uncommitted
+changes that are not yours, leave them untouched and continue in the worktree.
+
+Record the worktree path and branch in the supporting note's Activity section. Do not remove the
+worktree or delete the branch unless the user asks.
+
 ## Complete implementation and move the card to Done
 
 Only after the requested implementation or bug fix and available verification are complete, explicitly
