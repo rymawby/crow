@@ -753,3 +753,40 @@ func TestBoardIntakePaletteDisabledOutsideBoard(t *testing.T) {
 		t.Fatal("non-board screen opened the intake composer")
 	}
 }
+
+func TestBoardIntakeComposerKeepsBoardFileNameWholeAtNarrowWidth(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	boardPath := ""
+	for count := 0; count < 80; count++ {
+		parts := []string{dir}
+		for i := 0; i < count; i++ {
+			parts = append(parts, "pad")
+		}
+		parts = append(parts, "Board.md")
+		candidate := filepath.Join(parts...)
+		if remainder := len("Board: "+candidate) % 44; remainder >= 1 && remainder <= 7 {
+			boardPath = candidate
+			break
+		}
+	}
+	if boardPath == "" {
+		t.Fatal("could not construct a path that hard-wraps through Board.md at 48 columns")
+	}
+	if err := os.MkdirAll(filepath.Dir(boardPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(boardPath, []byte("---\nkanban-plugin: board\n---\n## Doing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newTestModel(t, Options{Paths: []string{boardPath}})
+	m.Update(tea.WindowSizeMsg{Width: 48, Height: 20})
+	m.dispatchPalette("cmd:agent-intake")
+	expectPromptKind(t, m, "agent-intake")
+	view := m.View().Content
+	if !strings.Contains(view, "Board:") || !strings.Contains(view, "Board.md") {
+		t.Fatalf("narrow composer split or hid the board target:\n%s", view)
+	}
+}

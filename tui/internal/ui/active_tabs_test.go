@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -14,12 +15,13 @@ import (
 	"crow/tui/internal/sessions"
 )
 
-func startFixtureAgent(t *testing.T, client *sessions.Client, dir, notePath, title string) sessions.SessionView {
+func startFixtureAgent(t *testing.T, starter *fakeAgentStarter, client *sessions.Client, dir, notePath, title string) sessions.SessionView {
 	t.Helper()
 	canonical, err := canonicalPath(notePath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	startsBefore := starter.StartCount()
 	resp, err := client.Do(sessions.Request{
 		Op: "open-agent", Key: sessions.NoteKey(canonical), CardKey: "board:test#" + title,
 		Title: title, NotePath: canonical, WorkingFolder: dir, Provider: agents.ProviderPi,
@@ -32,6 +34,14 @@ func startFixtureAgent(t *testing.T, client *sessions.Client, dir, notePath, tit
 	}
 	for _, view := range resp.Snapshot.Sessions {
 		if view.Key == sessions.NoteKey(canonical) {
+			// Fixture providers must declare bracketed-paste readiness like real
+			// providers do, so long-running tests do not expire them at the host
+			// readiness timeout.
+			for index := startsBefore; index < starter.StartCount(); index++ {
+				if starter.StartAt(index).Executable != agents.NvimExecutableName {
+					starter.ProcessAt(index).FeedAndWaitRead("\x1b[?2004h")
+				}
+			}
 			return view
 		}
 	}
@@ -58,7 +68,7 @@ func fixtureBoardWithActiveSessions(t *testing.T, dir string) (boardPath string,
 	_, client = uiSessionHost(t, dir, starter, sessions.Options{})
 	titles := map[string]string{"Alpha": "Launch", "Waiting": "Waiting for you", "Beta": "Launch", "Gamma": "Excluded", "Delta": "Excluded", "Tenth": "Tenth"}
 	for _, name := range []string{"Alpha", "Waiting", "Beta", "Gamma", "Delta", "Tenth"} {
-		startFixtureAgent(t, client, dir, notes[name], titles[name])
+		startFixtureAgent(t, starter, client, dir, notes[name], titles[name])
 	}
 	// Waiting for input is still an eligible live agent session.
 	starter.ProcessAt(1).Feed("\x1b]7501;state=waiting\x07")
@@ -342,7 +352,7 @@ func TestActiveTabsShortcutsCycleNumbersRevalidateAndPreserveSessionState(t *tes
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
 	sessionsByNote := map[string]sessions.SessionView{}
 	for _, name := range []string{"Alpha", "Beta", "Gamma"} {
-		sessionsByNote[name] = startFixtureAgent(t, client, dir, notes[name], name)
+		sessionsByNote[name] = startFixtureAgent(t, starter, client, dir, notes[name], name)
 	}
 	m := newLegacyTestModel(t, Options{
 		Paths: []string{board}, SessionHost: client,
@@ -451,8 +461,8 @@ func TestActiveTabsConfigurableAlternativeBindingsListAndZeroTabs(t *testing.T) 
 	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
 	starter := &fakeAgentStarter{}
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
-	alphaView := startFixtureAgent(t, client, dir, alpha, "Alpha")
-	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
+	alphaView := startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, starter, client, dir, beta, "Beta")
 	bindingsPath := filepath.Join(dir, "keybindings.json")
 	if err := os.WriteFile(bindingsPath, []byte(`{"previousTab":"ctrl+alt+p","nextTab":"ctrl+alt+n","tabList":"ctrl+alt+a"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -506,8 +516,8 @@ func TestActiveTabsHostStaleRecoveryAndBoardMoveRefresh(t *testing.T) {
 	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
 	starter := &fakeAgentStarter{}
 	server, client := uiSessionHost(t, dir, starter, sessions.Options{})
-	startFixtureAgent(t, client, dir, alpha, "Alpha")
-	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
+	startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, starter, client, dir, beta, "Beta")
 	m := newLegacyTestModel(t, Options{
 		Paths: []string{board}, SessionHost: client,
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
@@ -568,8 +578,8 @@ func TestActiveTabsStaleBoardPollCannotRestoreOlderProjection(t *testing.T) {
 	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
 	starter := &fakeAgentStarter{}
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
-	alphaView := startFixtureAgent(t, client, dir, alpha, "Alpha")
-	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
+	alphaView := startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, starter, client, dir, beta, "Beta")
 	m := newLegacyTestModel(t, Options{
 		Paths: []string{board}, SessionHost: client,
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
@@ -634,8 +644,8 @@ func TestActiveTabsMetaAlternativeBindingsMatchOrdinaryAltEvents(t *testing.T) {
 	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
 	starter := &fakeAgentStarter{}
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
-	alphaView := startFixtureAgent(t, client, dir, alpha, "Alpha")
-	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
+	alphaView := startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, starter, client, dir, beta, "Beta")
 	bindingsPath := filepath.Join(dir, "keybindings.json")
 	if err := os.WriteFile(bindingsPath, []byte(`{"previousTab":"meta+p","nextTab":"meta+n","tabList":"meta+a"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -707,9 +717,9 @@ func TestActiveTabsBoardScopeNavigationMouseAndConflictGuard(t *testing.T) {
 	gamma := writeNote(t, dir, "Gamma.md", "# Gamma\n")
 	starter := &fakeAgentStarter{}
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
-	alphaView := startFixtureAgent(t, client, dir, alpha, "Alpha")
-	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
-	gammaView := startFixtureAgent(t, client, dir, gamma, "Gamma")
+	alphaView := startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, starter, client, dir, beta, "Beta")
+	gammaView := startFixtureAgent(t, starter, client, dir, gamma, "Gamma")
 	m := newLegacyTestModel(t, Options{
 		Paths: []string{board}, SessionHost: client,
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
@@ -792,7 +802,7 @@ func TestActiveTabsFollowBoardMovesAndExternalEditsWithoutStoppingSessions(t *te
 	alpha := writeNote(t, dir, "Alpha.md", "# Alpha\n")
 	starter := &fakeAgentStarter{}
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
-	alphaView := startFixtureAgent(t, client, dir, alpha, "Alpha")
+	alphaView := startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
 	m := newLegacyTestModel(t, Options{
 		Paths: []string{board}, SessionHost: client,
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
@@ -832,8 +842,8 @@ func TestActiveTabsRevalidatesTargetBeforeAttaching(t *testing.T) {
 	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
 	starter := &fakeAgentStarter{}
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
-	startFixtureAgent(t, client, dir, alpha, "Alpha")
-	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
+	startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, starter, client, dir, beta, "Beta")
 	m := newLegacyTestModel(t, Options{
 		Paths: []string{board}, SessionHost: client,
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
@@ -859,5 +869,26 @@ func TestActiveTabsRevalidatesTargetBeforeAttaching(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(m.message), "no longer") && !strings.Contains(strings.ToLower(m.message), "unavailable") && !strings.Contains(strings.ToLower(m.message), "exit") {
 		t.Fatalf("failed activation message not actionable: %q", m.message)
+	}
+}
+
+func TestActiveTabsFixtureAgentsDeclareReadiness(t *testing.T) {
+	dir := t.TempDir()
+	alpha := writeNote(t, dir, "Alpha.md", "# Alpha\n")
+	starter := &fakeAgentStarter{}
+	now := time.Unix(1000, 0)
+	_, client := uiSessionHost(t, dir, starter, sessions.Options{Now: func() time.Time { return now }})
+	startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
+	now = now.Add(9 * time.Second)
+	resp, err := client.Do(sessions.Request{Op: "snapshot"})
+	if err != nil || resp.Error != "" {
+		t.Fatalf("snapshot: err=%v resp=%q", err, resp.Error)
+	}
+	if len(resp.Snapshot.Sessions) != 1 {
+		t.Fatalf("fixture sessions = %+v", resp.Snapshot.Sessions)
+	}
+	view := resp.Snapshot.Sessions[0]
+	if !view.AgentLive {
+		t.Fatalf("fixture provider never declared readiness; after 9s live=%v activity=%s detail=%q", view.AgentLive, view.Activity, view.ActivityDetail)
 	}
 }

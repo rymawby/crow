@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/mattn/go-runewidth"
 
 	"crow/tui/internal/agentboard"
 	"crow/tui/internal/agents"
@@ -170,6 +171,23 @@ func (m *Model) submitAgentIntake(value string) (tea.Cmd, error) {
 	return m.sessionPollCmd(), nil
 }
 
+func intakeTargetLine(target string, width int) string {
+	label := "Board: " + display.SanitizeLine(target)
+	if runewidth.StringWidth(label) <= width {
+		return label
+	}
+	compact := display.SanitizeLine(homePath(target))
+	label = "Board: " + compact
+	if runewidth.StringWidth(label) <= width {
+		return label
+	}
+	budget := width - runewidth.StringWidth("Board: ")
+	if budget > 0 {
+		return "Board: " + truncateInboxPathSuffix(compact, budget)
+	}
+	return label
+}
+
 func (m *Model) renderIntakePrompt() string {
 	if m.prompt == nil {
 		return m.frame("Crow", "No prompt is open.", "", "esc cancel")
@@ -187,7 +205,8 @@ func (m *Model) renderIntakePrompt() string {
 	if target == "" && m.board != nil {
 		target = m.board.path
 	}
-	for _, line := range wrapLine("Board: "+display.SanitizeLine(target), width) {
+	targetLine := intakeTargetLine(target, width)
+	for _, line := range wrapLine(targetLine, width) {
 		body.WriteString(line + "\n")
 	}
 	body.WriteString("\n")

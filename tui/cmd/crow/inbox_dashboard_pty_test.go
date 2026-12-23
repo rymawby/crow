@@ -26,6 +26,7 @@ func TestInboxDashboardReattachesBackgroundAgentAndOpensRecentBoardInPTY(t *test
 		"Draft plan.md": "# Draft plan\n",
 		"bin/pi": `#!/bin/sh
 echo launched >> "$DASHBOARD_LAUNCHES"
+printf '\033[?2004h'
 printf '\033]7501;state=waiting\007'
 echo DASHBOARD_READY
 while IFS= read -r command; do
@@ -154,6 +155,7 @@ func TestInboxDashboardDiscoversSecondClientAgentAndRecoversAfterHostLossInPTY(t
 		"Recovery plan.md": "# Recovery plan\n",
 		"bin/pi": `#!/bin/sh
 echo launched >> "$DASHBOARD_LAUNCHES"
+printf '\033[?2004h'
 printf '\033]7501;state=waiting\007'
 echo DASHBOARD_READY
 while IFS= read -r command; do

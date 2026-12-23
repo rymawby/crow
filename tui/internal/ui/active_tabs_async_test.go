@@ -176,7 +176,7 @@ func fixtureManyActiveTabs(t *testing.T, count int) (dir, boardPath string, note
 	starter = &fakeAgentStarter{}
 	_, client = uiSessionHost(t, dir, starter, sessions.Options{})
 	for _, name := range names {
-		startFixtureAgent(t, client, dir, notes[name], name)
+		startFixtureAgent(t, starter, client, dir, notes[name], name)
 	}
 	return dir, boardPath, notes, starter, client
 }
@@ -199,8 +199,8 @@ func TestActiveTabsActivationHostIOIsNonBlockingAndLateResultDiscarded(t *testin
 	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
 	starter := &fakeAgentStarter{}
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
-	alphaView := startFixtureAgent(t, client, dir, alpha, "Alpha")
-	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
+	alphaView := startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, starter, client, dir, beta, "Beta")
 	m := newLegacyTestModel(t, Options{
 		Paths: []string{board}, SessionHost: client,
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
@@ -567,8 +567,8 @@ func newTwoSessionActivationFixture(t *testing.T) (*Model, string, map[string]st
 	beta := writeNote(t, dir, "Beta.md", "# Beta\n")
 	starter := &fakeAgentStarter{}
 	_, client := uiSessionHost(t, dir, starter, sessions.Options{})
-	alphaView := startFixtureAgent(t, client, dir, alpha, "Alpha")
-	betaView := startFixtureAgent(t, client, dir, beta, "Beta")
+	alphaView := startFixtureAgent(t, starter, client, dir, alpha, "Alpha")
+	betaView := startFixtureAgent(t, starter, client, dir, beta, "Beta")
 	m := newLegacyTestModel(t, Options{
 		Paths: []string{board}, SessionHost: client,
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,

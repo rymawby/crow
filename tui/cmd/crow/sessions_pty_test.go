@@ -370,6 +370,7 @@ func TestPersistentSplitAgentActivityHistoryAndConflictInARealPTY(t *testing.T) 
 	agentLog := filepath.Join(dir, "agent.log")
 	fakeCodex := `#!/bin/sh
 echo "FAKE_START pid=$$ dir=$PWD args=$* note=$CROW_CARD_NOTE" >> "$CROW_TEST_AGENT_LOG"
+printf '\033[?2004h'
 printf '\033]7501;state=waiting\007'
 printf 'FAKE_READY\n'
 while IFS= read -r line; do

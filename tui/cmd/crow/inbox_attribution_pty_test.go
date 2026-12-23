@@ -281,6 +281,7 @@ func TestInboxSessionBoardAttributionInRealPTY(t *testing.T) {
 	finish := filepath.Join(dir, "finish")
 	fakePi := `#!/bin/sh
 echo launched >> "$DASHBOARD_LAUNCHES"
+printf '\033[?2004h'
 printf '\033]7501;state=waiting\007'
 echo DASHBOARD_READY
 while IFS= read -r command; do

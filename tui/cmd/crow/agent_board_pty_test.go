@@ -36,6 +36,7 @@ func TestBoardLevelAgentCreationAndStatusInARealPTY(t *testing.T) {
   echo "session=$CROW_SESSION_KEY"
   echo "skill=$CROW_AGENT_SKILL"
 } >> "$CROW_TEST_AGENT_LOG"
+printf '\033[?2004h'
 if "$CROW_CLI_PATH" card status --status input_required --detail "Ready for a task" >> "$CROW_TEST_AGENT_LOG" 2>&1; then
   echo STATUS_OK >> "$CROW_TEST_AGENT_LOG"
 else

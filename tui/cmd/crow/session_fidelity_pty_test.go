@@ -455,6 +455,7 @@ func TestRealNeovimAgentSplitFidelityInARealPTY(t *testing.T) {
 	agentLog := filepath.Join(dir, "agent.log")
 	fakeCodex := `#!/bin/sh
 echo "SPLIT_START" >> "$CROW_TEST_AGENT_LOG"
+printf '\033[?2004h'
 printf '\033]7501;state=waiting\007'
 printf '\033[38;2;30;200;60;48;2;5;15;25mAGENT_COLOURED                                        \033[0m\n'
 while IFS= read -r line; do

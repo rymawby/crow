@@ -21,15 +21,17 @@ import (
 // --- Fixtures ---------------------------------------------------------------
 
 type fakeAgentProcess struct {
-	mu       sync.Mutex
-	out      bytes.Buffer
-	notify   chan struct{}
-	writes   bytes.Buffer
-	resizes  [][2]int
-	done     chan struct{}
-	closed   bool
-	exitCode int32
-	onWrite  func([]byte)
+	mu          sync.Mutex
+	out         bytes.Buffer
+	notify      chan struct{}
+	writes      bytes.Buffer
+	resizes     [][2]int
+	done        chan struct{}
+	closed      bool
+	exitCode    int32
+	onWrite     func([]byte)
+	readEntries int
+	waiting     int
 }
 
 func newFakeAgentProcess() *fakeAgentProcess {
@@ -37,8 +39,9 @@ func newFakeAgentProcess() *fakeAgentProcess {
 }
 
 func (p *fakeAgentProcess) Read(buffer []byte) (int, error) {
+	p.mu.Lock()
+	p.readEntries++
 	for {
-		p.mu.Lock()
 		if p.out.Len() > 0 {
 			n, _ := p.out.Read(buffer)
 			p.mu.Unlock()
@@ -49,8 +52,11 @@ func (p *fakeAgentProcess) Read(buffer []byte) (int, error) {
 			return 0, io.EOF
 		}
 		notify := p.notify
+		p.waiting++
 		p.mu.Unlock()
 		<-notify
+		p.mu.Lock()
+		p.waiting--
 	}
 }
 
@@ -101,6 +107,34 @@ func (p *fakeAgentProcess) Feed(text string) {
 	p.out.WriteString(text)
 	close(p.notify)
 	p.notify = make(chan struct{})
+}
+
+// FeedAndWaitRead feeds provider output and waits until the terminal's read
+// loop has consumed it and re-entered Read, which proves the mode/readiness
+// sequence in the chunk has been processed (including MarkReady).
+func (p *fakeAgentProcess) FeedAndWaitRead(text string) {
+	p.mu.Lock()
+	waiting := p.waiting > 0
+	target := p.readEntries + 1
+	if !waiting {
+		target = p.readEntries + 2
+	}
+	if !p.closed {
+		p.out.WriteString(text)
+		close(p.notify)
+		p.notify = make(chan struct{})
+	}
+	p.mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		p.mu.Lock()
+		done := p.closed || p.readEntries >= target
+		p.mu.Unlock()
+		if done || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func (p *fakeAgentProcess) Exit(code int32) {
