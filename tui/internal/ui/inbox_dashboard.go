@@ -2,7 +2,9 @@ package ui
 
 import (
 	"cmp"
+	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"crow/tui/internal/display"
+	"crow/tui/internal/markdown"
 	"crow/tui/internal/sessions"
 )
 
@@ -79,8 +82,13 @@ func (m *Model) inboxSections() []inboxSection {
 	boards := inboxSection{title: "Recent boards", empty: "No recent boards"}
 	if m.sessionSnapshot != nil {
 		cutoff := m.opts.Now().Add(-recentCompletionWindow)
+		doneNotes := inboxDoneNoteNames(m.sessionSnapshot.Sessions)
 		for i := range m.sessionSnapshot.Sessions {
 			view := &m.sessionSnapshot.Sessions[i]
+			// Work whose board card sits in Done is finished and stays off the dashboard.
+			if doneNotes[noteBaseName(view.NotePath)] {
+				continue
+			}
 			row := inboxRow{session: view}
 			switch {
 			case view.Conflict != nil,
@@ -106,6 +114,54 @@ func (m *Model) inboxSections() []inboxSection {
 		boards.rows = append(boards.rows, inboxRow{board: &m.ws.RecentBoards[i]})
 	}
 	return []inboxSection{captures, working, attention, boards}
+}
+
+var wikiLinkTarget = regexp.MustCompile(`\[\[([^\]|#]+)`)
+
+// inboxDoneNoteNames returns the note names linked from any card in a Done
+// column of the boards that launched the given sessions. Boards are read once
+// per call; an unreadable board simply contributes nothing.
+func inboxDoneNoteNames(views []sessions.SessionView) map[string]bool {
+	done := map[string]bool{}
+	seen := map[string]bool{}
+	for i := range views {
+		boardPath, ok := boardPathFromCardKey(views[i].CardKey)
+		if !ok || seen[boardPath] {
+			continue
+		}
+		seen[boardPath] = true
+		data, err := os.ReadFile(boardPath)
+		if err != nil {
+			continue
+		}
+		for _, column := range markdown.ParseBoard(string(data)).Columns {
+			if !strings.EqualFold(strings.TrimSpace(column.Title), "done") {
+				continue
+			}
+			for _, card := range column.Cards {
+				for _, match := range wikiLinkTarget.FindAllStringSubmatch(card.Text, -1) {
+					done[strings.TrimSpace(match[1])] = true
+				}
+			}
+		}
+	}
+	return done
+}
+
+// boardPathFromCardKey parses "board:<path>#<line id>" into the board path.
+func boardPathFromCardKey(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, "board:")
+	if !ok {
+		return "", false
+	}
+	if i := strings.LastIndex(rest, "#"); i >= 0 {
+		rest = rest[:i]
+	}
+	return rest, rest != ""
+}
+
+func noteBaseName(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), ".md")
 }
 
 func inboxActivityTime(view *sessions.SessionView) time.Time {
