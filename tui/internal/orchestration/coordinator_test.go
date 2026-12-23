@@ -463,8 +463,9 @@ func TestCoordinatorConcurrentResumeLaunchesExactlyOneThread(t *testing.T) {
 	}
 	resumeEntered := make(chan struct{})
 	releaseResume := make(chan struct{})
+	var resumeEnteredOnce sync.Once
 	adapter.resumeFn = func(req ThreadRequest) (ThreadStartResult, error) {
-		close(resumeEntered)
+		resumeEnteredOnce.Do(func() { close(resumeEntered) })
 		<-releaseResume
 		return ThreadStartResult{ThreadID: req.ThreadID, Started: true}, nil
 	}
@@ -475,27 +476,29 @@ func TestCoordinatorConcurrentResumeLaunchesExactlyOneThread(t *testing.T) {
 			results <- err
 		}()
 	}
-	select {
-	case <-resumeEntered:
-	case err := <-results:
-		t.Fatalf("resume finished before entering adapter: %v", err)
-	case <-time.After(3 * time.Second):
-		t.Fatal("resume never entered adapter")
-	}
-	var conflictErr error
-	select {
-	case conflictErr = <-results:
-	case <-time.After(3 * time.Second):
-		close(releaseResume)
-		t.Fatal("concurrent resume did not reject the duplicate promptly")
-	}
-	if conflictErr == nil {
-		close(releaseResume)
-		t.Fatal("concurrent resume unexpectedly succeeded instead of rejecting a duplicate")
-	}
-	if !strings.Contains(strings.ToLower(conflictErr.Error()), "uncertain") && !strings.Contains(strings.ToLower(conflictErr.Error()), "changing") && !strings.Contains(strings.ToLower(conflictErr.Error()), "reconcile") {
-		close(releaseResume)
-		t.Fatalf("unexpected concurrent resume error: %v", conflictErr)
+	deadline := time.After(3 * time.Second)
+	entered := false
+	conflicts := 0
+	resumeCh := resumeEntered
+	for !entered || conflicts == 0 {
+		select {
+		case <-resumeCh:
+			resumeCh = nil
+			entered = true
+		case err := <-results:
+			if err == nil {
+				close(releaseResume)
+				t.Fatal("resume completed before the winning adapter call was released")
+			}
+			if !strings.Contains(strings.ToLower(err.Error()), "uncertain") && !strings.Contains(strings.ToLower(err.Error()), "changing") && !strings.Contains(strings.ToLower(err.Error()), "reconcile") {
+				close(releaseResume)
+				t.Fatalf("unexpected concurrent resume error: %v", err)
+			}
+			conflicts++
+		case <-deadline:
+			close(releaseResume)
+			t.Fatalf("concurrent resume did not enter adapter and reject duplicate promptly: entered=%v conflicts=%d", entered, conflicts)
+		}
 	}
 	close(releaseResume)
 	if err := <-results; err != nil {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"time"
 
@@ -313,9 +312,6 @@ func (m *Model) updateSessionSnapshotFields(snapshot sessions.Snapshot) {
 	var focused string
 	if onDashboard {
 		focused = m.selectedInboxRow().identity()
-	}
-	if m.sessionSnapshot == nil || !reflect.DeepEqual(*m.sessionSnapshot, snapshot) {
-		m.sessionSnapshotChangeGen++
 	}
 	m.sessionSnapshot = &snapshot
 	if m.sessionKey != "" {

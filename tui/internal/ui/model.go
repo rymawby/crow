@@ -408,31 +408,31 @@ type Model struct {
 	agentEditorExec      func(string) bool
 	spinnerFrame         int
 
-	sessionsEnabled          bool
-	sessionClient            *sessions.Client
-	sessionRoot              string
-	sessionSnapshot          *sessions.Snapshot
-	sessionSnapshotVersion   int
-	sessionSnapshotChangeGen int
-	sessionKey               string
-	sessionTicking           bool
-	sessionTickPending       bool
-	sessionHistoryOpen       bool
-	sessionLastResize        string
-	sessionMousePane         string
-	sessionMouseKey          string
-	sessionWasEditorLive     bool
-	sessionWasKey            string
-	sessionHistoryPos        int
-	keybindings              sessions.Keybindings
-	projectsPath             string
-	pendingProjectOpen       *sessionTarget
-	noteCollision            *noteCollisionState
-	mergeResolve             *mergeChoiceState
-	pendingInboxLink         string
+	sessionsEnabled        bool
+	sessionClient          *sessions.Client
+	sessionRoot            string
+	sessionSnapshot        *sessions.Snapshot
+	sessionSnapshotVersion int
+	sessionKey             string
+	sessionTicking         bool
+	sessionTickPending     bool
+	sessionHistoryOpen     bool
+	sessionLastResize      string
+	sessionMousePane       string
+	sessionMouseKey        string
+	sessionWasEditorLive   bool
+	sessionWasKey          string
+	sessionHistoryPos      int
+	keybindings            sessions.Keybindings
+	projectsPath           string
+	pendingProjectOpen     *sessionTarget
+	noteCollision          *noteCollisionState
+	mergeResolve           *mergeChoiceState
+	pendingInboxLink       string
 
 	// Selected standalone-board source and committed active-session tabs.
 	activeBoardGeneration         int
+	activeBoardSourceRevision     int
 	activeBoardPath               string
 	activeBoardSnapshot           safeio.Snapshot
 	activeBoard                   markdown.Board

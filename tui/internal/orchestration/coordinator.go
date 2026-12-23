@@ -470,7 +470,10 @@ func (c *Coordinator) ResumeRoleIn(runID string, role Role, prompt, workingDir s
 	}
 	_, refreshErr := c.Store.Update(runID, func(run *Run) error {
 		current, ok := run.Threads[role]
-		if !ok || current.ThreadID != thread.ThreadID {
+		if !ok || current.ThreadID != thread.ThreadID || current.State != thread.State {
+			// Another start/resume/cancel transition changed the record after
+			// this status check began. Never let a stale status observation
+			// overwrite (and reopen) a starting/started transition.
 			return errNoRunStateChange
 		}
 		changed := current.State != fresh.State || current.Detail != fresh.Detail ||

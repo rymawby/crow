@@ -78,8 +78,8 @@ type activeTabPreparedMsg struct {
 	generation        int
 	boardPath         string
 	boardGeneration   int
+	baseBoardRevision int
 	baseSession       int
-	baseSessionChange int
 	vaultIndex        *vaults.Index
 	target            activeTab
 	boardRead         *activeBoardRead
@@ -97,8 +97,8 @@ type activeTabAttachMsg struct {
 	generation        int
 	boardPath         string
 	boardGeneration   int
+	baseBoardRevision int
 	baseSession       int
-	baseSessionChange int
 	vaultIndex        *vaults.Index
 	target            activeTab
 	attach            sessions.Response
@@ -113,6 +113,19 @@ type activeStripHit struct {
 	tabIndex int // -1 means open the active tab list / overflow
 }
 
+func (m *Model) commitActiveBoardSource(path string, snapshot safeio.Snapshot, board markdown.Board, loaded bool, errText string) {
+	changed := m.activeBoardPath != path || m.activeBoardLoaded != loaded || m.activeBoardErr != errText ||
+		m.activeBoardSnapshot.Text != snapshot.Text || m.activeBoardSnapshot.Revision != snapshot.Revision
+	m.activeBoardPath = path
+	m.activeBoardSnapshot = snapshot
+	m.activeBoard = board
+	m.activeBoardLoaded = loaded
+	m.activeBoardErr = errText
+	if changed {
+		m.activeBoardSourceRevision++
+	}
+}
+
 func (m *Model) setActiveBoardSource(path string, snapshot safeio.Snapshot, board markdown.Board) {
 	sourceChanged := m.activeBoardPath != "" && !samePathish(m.activeBoardPath, path)
 	if sourceChanged {
@@ -122,11 +135,7 @@ func (m *Model) setActiveBoardSource(path string, snapshot safeio.Snapshot, boar
 		m.cancelActiveTabProjection()
 	}
 	m.activeBoardGeneration++
-	m.activeBoardPath = path
-	m.activeBoardSnapshot = snapshot
-	m.activeBoard = board
-	m.activeBoardLoaded = true
-	m.activeBoardErr = ""
+	m.commitActiveBoardSource(path, snapshot, board, true, "")
 	m.recomputeActiveTabs()
 }
 
@@ -142,11 +151,7 @@ func (m *Model) syncActiveBoardSourceFromCurrentBoard() {
 
 func (m *Model) clearActiveBoardSource() {
 	m.activeBoardGeneration++
-	m.activeBoardPath = ""
-	m.activeBoardSnapshot = safeio.Snapshot{}
-	m.activeBoard = markdown.Board{}
-	m.activeBoardLoaded = false
-	m.activeBoardErr = ""
+	m.commitActiveBoardSource("", safeio.Snapshot{}, markdown.Board{}, false, "")
 	m.activeTabs = nil
 	m.activeTabsIssues = nil
 	m.cancelPendingActiveTabActivation()
@@ -195,13 +200,9 @@ func (m *Model) applyActiveBoardRead(read *activeBoardRead) {
 		return
 	}
 	if read.err != nil {
-		m.activeBoardLoaded = false
-		m.activeBoardErr = read.err.Error()
+		m.commitActiveBoardSource(m.activeBoardPath, m.activeBoardSnapshot, m.activeBoard, false, read.err.Error())
 	} else {
-		m.activeBoardSnapshot = read.snapshot
-		m.activeBoard = read.board
-		m.activeBoardLoaded = true
-		m.activeBoardErr = ""
+		m.commitActiveBoardSource(read.path, read.snapshot, read.board, true, "")
 	}
 	m.recomputeActiveTabs()
 }
@@ -359,6 +360,47 @@ func sessionMatchesNote(view sessions.SessionView, canonical string) bool {
 		return true
 	}
 	return strings.TrimSpace(view.NotePath) != "" && sessions.NoteKey(view.NotePath) == expected
+}
+
+// activeTabProblemInSnapshot validates only meaningful identity and live state
+// for a tab against one host snapshot. Ordinary terminal/editor line, cursor,
+// activity and timestamp changes intentionally do not make a target stale.
+func activeTabProblemInSnapshot(tab activeTab, snapshot *sessions.Snapshot) string {
+	if snapshot == nil {
+		return "the session host snapshot is unavailable"
+	}
+	var matches []sessions.SessionView
+	for _, view := range snapshot.Sessions {
+		if sessionMatchesNote(view, tab.NotePath) {
+			matches = append(matches, view)
+		}
+	}
+	if len(matches) == 0 {
+		return "the session exited or is no longer available"
+	}
+	if len(matches) > 1 {
+		return "the session identity became ambiguous"
+	}
+	view := matches[0]
+	if view.Key != tab.Key {
+		return "the session identity changed"
+	}
+	if strings.TrimSpace(view.NotePath) != "" && sessions.NoteKey(view.NotePath) != sessions.NoteKey(tab.NotePath) {
+		return "the session note identity changed"
+	}
+	if provisionalWithoutLinkedCard(view) {
+		return "the session has no associated linked note"
+	}
+	if strings.TrimSpace(view.Key) == "" {
+		return "the session has no usable stable identity"
+	}
+	if view.Interrupted {
+		return "the session is interrupted"
+	}
+	if !view.AgentLive {
+		return "the session exited or is no longer live"
+	}
+	return ""
 }
 
 type activeTabProjector struct {
@@ -682,9 +724,9 @@ func (m *Model) activateActiveTab(target activeTab) tea.Cmd {
 	m.activeTabActivationToken = token
 	m.activeBoardGeneration++
 	boardGeneration := m.activeBoardGeneration
+	baseBoardRevision := m.activeBoardSourceRevision
 	boardPath := m.activeBoardPath
 	baseSession := m.sessionSnapshotVersion
-	baseSessionChange := m.sessionSnapshotChangeGen
 	vaultIndex := m.vaultIndex
 	client := m.sessionClient
 	root := m.sessionRoot
@@ -692,7 +734,7 @@ func (m *Model) activateActiveTab(target activeTab) tea.Cmd {
 	return func() tea.Msg {
 		msg := activeTabPreparedMsg{
 			generation: generation, boardPath: boardPath, boardGeneration: boardGeneration,
-			baseSession: baseSession, baseSessionChange: baseSessionChange, vaultIndex: vaultIndex, target: target,
+			baseBoardRevision: baseBoardRevision, baseSession: baseSession, vaultIndex: vaultIndex, target: target,
 		}
 		if token.isCancelled() {
 			msg.cancelled = true
@@ -777,7 +819,7 @@ func (m *Model) finishActiveTabPrepared(msg activeTabPreparedMsg) tea.Cmd {
 		return nil
 	}
 	if msg.boardPath != m.activeBoardPath || msg.boardGeneration != m.activeBoardGeneration ||
-		msg.baseSession != m.sessionSnapshotVersion || msg.baseSessionChange != m.sessionSnapshotChangeGen || msg.vaultIndex != m.vaultIndex {
+		msg.baseSession != m.sessionSnapshotVersion || msg.vaultIndex != m.vaultIndex {
 		m.endActiveTabActivation()
 		m.setMessage("Active tab changed before attachment; staying on the current screen and not guessing.", true)
 		return nil
@@ -812,13 +854,37 @@ func (m *Model) finishActiveTabPrepared(msg activeTabPreparedMsg) tea.Cmd {
 		return nil
 	}
 
+	if msg.baseBoardRevision != m.activeBoardSourceRevision &&
+		(m.activeBoardPath != msg.boardPath || !m.activeBoardLoaded || m.activeBoardErr != "" ||
+			m.activeBoardSnapshot.Revision != msg.boardRead.snapshot.Revision || m.activeBoardSnapshot.Text != msg.boardRead.snapshot.Text) {
+		m.endActiveTabActivation()
+		m.setMessage("Active tab changed before attachment; staying on the current screen and not guessing.", true)
+		return nil
+	}
+	var preparedTab activeTab
+	preparedOK := false
+	for _, candidate := range msg.tabs {
+		if candidate.Key == msg.target.Key && candidate.NotePath == msg.target.NotePath {
+			preparedTab = candidate
+			preparedOK = true
+			break
+		}
+	}
+	if !preparedOK {
+		m.endActiveTabActivation()
+		m.setMessage("Active tab "+display.SanitizeLine(msg.target.Title)+" is no longer available (the card moved, the session exited or its identity became ambiguous). Staying on the current screen; no replacement was started.", true)
+		return nil
+	}
+	if problem := activeTabProblemInSnapshot(preparedTab, m.sessionSnapshot); problem != "" {
+		m.endActiveTabActivation()
+		m.setMessage("Active tab "+display.SanitizeLine(preparedTab.Title)+" is no longer available ("+problem+"). Staying on the current screen; no replacement was started.", true)
+		return nil
+	}
+
 	m.sessionSnapshotVersion++
 	m.applySessionHostSnapshotFields(msg.snapshot)
 	m.activeBoardGeneration++
-	m.activeBoardSnapshot = msg.boardRead.snapshot
-	m.activeBoard = msg.boardRead.board
-	m.activeBoardLoaded = true
-	m.activeBoardErr = ""
+	m.commitActiveBoardSource(msg.boardPath, msg.boardRead.snapshot, msg.boardRead.board, true, "")
 	m.commitPreparedActiveTabs(msg.tabs, msg.issues)
 	if msg.client != nil && m.sessionClient == nil {
 		m.sessionClient = msg.client
@@ -840,8 +906,8 @@ func (m *Model) finishActiveTabPrepared(msg activeTabPreparedMsg) tea.Cmd {
 		return nil
 	}
 	postBoardGeneration := m.activeBoardGeneration
+	postBoardRevision := m.activeBoardSourceRevision
 	postSession := m.sessionSnapshotVersion
-	postSessionChange := m.sessionSnapshotChangeGen
 	postVault := m.vaultIndex
 	activationToken := m.activeTabActivationToken
 	hooks := m.activeTabHooks()
@@ -858,7 +924,7 @@ func (m *Model) finishActiveTabPrepared(msg activeTabPreparedMsg) tea.Cmd {
 	return func() tea.Msg {
 		attachMsg := activeTabAttachMsg{
 			generation: msg.generation, boardPath: msg.boardPath, boardGeneration: postBoardGeneration,
-			baseSession: postSession, baseSessionChange: postSessionChange, vaultIndex: postVault, target: tab,
+			baseBoardRevision: postBoardRevision, baseSession: postSession, vaultIndex: postVault, target: tab,
 		}
 		if activationToken.isCancelled() {
 			attachMsg.cancelled = true
@@ -899,7 +965,8 @@ func (m *Model) finishActiveTabAttach(msg activeTabAttachMsg) tea.Cmd {
 		return nil
 	}
 	if msg.boardPath != m.activeBoardPath || msg.boardGeneration != m.activeBoardGeneration ||
-		msg.baseSession != m.sessionSnapshotVersion || msg.baseSessionChange != m.sessionSnapshotChangeGen || msg.vaultIndex != m.vaultIndex {
+		msg.baseBoardRevision != m.activeBoardSourceRevision ||
+		msg.baseSession != m.sessionSnapshotVersion || msg.vaultIndex != m.vaultIndex {
 		m.endActiveTabActivation()
 		m.setMessage("Active tab changed before attachment; staying on the current screen and not guessing.", true)
 		return nil
@@ -918,6 +985,11 @@ func (m *Model) finishActiveTabAttach(msg activeTabAttachMsg) tea.Cmd {
 	}
 	if m.mode == ModeSession && m.sessionKey == tab.Key {
 		m.endActiveTabActivation()
+		return nil
+	}
+	if problem := activeTabProblemInSnapshot(tab, m.sessionSnapshot); problem != "" {
+		m.endActiveTabActivation()
+		m.setMessage("Active tab "+display.SanitizeLine(tab.Title)+" is no longer available ("+problem+"). Staying on the current screen; no replacement was started.", true)
 		return nil
 	}
 	if msg.hostErr != nil {
@@ -940,9 +1012,8 @@ func (m *Model) finishActiveTabAttach(msg activeTabAttachMsg) tea.Cmd {
 	if msg.attach.Snapshot.Sessions != nil {
 		m.applySessionHostSnapshot(msg.attach.Snapshot)
 	}
-	view, ok := m.currentSessionViewForKey(tab.Key)
-	if !ok || view.Interrupted || !view.AgentLive {
-		m.setMessage("Active tab "+display.SanitizeLine(tab.Title)+" is no longer live; staying on the current screen and not starting a replacement.", true)
+	if problem := activeTabProblemInSnapshot(tab, m.sessionSnapshot); problem != "" {
+		m.setMessage("Active tab "+display.SanitizeLine(tab.Title)+" is no longer available ("+problem+"); staying on the current screen and not starting a replacement.", true)
 		return nil
 	}
 	m.sessionKey = tab.Key
