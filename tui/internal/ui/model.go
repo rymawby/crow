@@ -408,27 +408,28 @@ type Model struct {
 	agentEditorExec      func(string) bool
 	spinnerFrame         int
 
-	sessionsEnabled        bool
-	sessionClient          *sessions.Client
-	sessionRoot            string
-	sessionSnapshot        *sessions.Snapshot
-	sessionSnapshotVersion int
-	sessionKey             string
-	sessionTicking         bool
-	sessionTickPending     bool
-	sessionHistoryOpen     bool
-	sessionLastResize      string
-	sessionMousePane       string
-	sessionMouseKey        string
-	sessionWasEditorLive   bool
-	sessionWasKey          string
-	sessionHistoryPos      int
-	keybindings            sessions.Keybindings
-	projectsPath           string
-	pendingProjectOpen     *sessionTarget
-	noteCollision          *noteCollisionState
-	mergeResolve           *mergeChoiceState
-	pendingInboxLink       string
+	sessionsEnabled          bool
+	sessionClient            *sessions.Client
+	sessionRoot              string
+	sessionSnapshot          *sessions.Snapshot
+	sessionSnapshotVersion   int
+	sessionSnapshotChangeGen int
+	sessionKey               string
+	sessionTicking           bool
+	sessionTickPending       bool
+	sessionHistoryOpen       bool
+	sessionLastResize        string
+	sessionMousePane         string
+	sessionMouseKey          string
+	sessionWasEditorLive     bool
+	sessionWasKey            string
+	sessionHistoryPos        int
+	keybindings              sessions.Keybindings
+	projectsPath             string
+	pendingProjectOpen       *sessionTarget
+	noteCollision            *noteCollisionState
+	mergeResolve             *mergeChoiceState
+	pendingInboxLink         string
 
 	// Selected standalone-board source and committed active-session tabs.
 	activeBoardGeneration         int
@@ -437,9 +438,14 @@ type Model struct {
 	activeBoard                   markdown.Board
 	activeBoardLoaded             bool
 	activeBoardErr                string
+	activeTabIO                   activeTabIOHooks
 	activeTabs                    []activeTab
 	activeTabsIssues              []string
 	activeTabsGeneration          int
+	activeTabsProjectionPending   bool
+	activeTabsProjectionNextRun   int
+	activeTabsProjectionRunning   int
+	activeTabsProjectionToken     *activeTabCancelToken
 	activeTabsStale               bool
 	activeTabsStaleReason         string
 	activeTabsHostStale           bool
@@ -447,6 +453,7 @@ type Model struct {
 	activeTabsHostSeen            bool
 	activeTabListCursor           int
 	activeTabActivationGeneration int
+	activeTabActivationToken      *activeTabCancelToken
 	activeStripHits               []activeStripHit
 
 	observer                 *observation.Coordinator
@@ -721,10 +728,31 @@ func (m *Model) Init() tea.Cmd {
 	if cmd := m.startupSessionPollCmd(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
+	if cmd := m.takePendingActiveTabsCmd(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	return tea.Batch(cmds...)
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.MouseMsg, tea.PasteMsg:
+		// New user input supersedes an in-flight tab activation so a late host
+		// response cannot yank focus back or bypass a just-opened modal.
+		m.cancelPendingActiveTabActivation()
+	}
+	model, cmd := m.update(msg)
+	if pending := m.takePendingActiveTabsCmd(); pending != nil {
+		if cmd == nil {
+			cmd = pending
+		} else {
+			cmd = tea.Batch(cmd, pending)
+		}
+	}
+	return model, cmd
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
@@ -737,8 +765,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.ensureVisible()
 		return m, cmd
 	case tea.MouseMsg:
-		if m.handleActiveStripMouse(msg) {
-			return m, nil
+		if cmd, handled := m.handleActiveStripMouse(msg); handled {
+			return m, cmd
 		}
 		if m.mode == ModeSession {
 			m.handleSessionMouse(msg)
@@ -835,6 +863,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.finishPaletteDiscovery(msg)
 	case inboxAttributionMsg:
 		return m, m.finishInboxAttribution(msg)
+	case activeTabProjectionMsg:
+		// The only command returned for a projection message is the next
+		// pending projection, never a tick or child input command.
+		return m, m.finishActiveTabProjection(msg)
+	case activeBoardReloadMsg:
+		return m, m.finishActiveBoardReload(msg)
+	case activeTabPreparedMsg:
+		return m, m.finishActiveTabPrepared(msg)
+	case activeTabAttachMsg:
+		return m, m.finishActiveTabAttach(msg)
 	case sessionPollMsg:
 		return m, m.finishSessionPoll(msg)
 	case sessionTickMsg:
@@ -1391,6 +1429,9 @@ func (m *Model) rebuildVaultIndex() {
 	}
 	m.authorized = candidates
 	m.vaultIndex = vaults.NewIndex(candidates, roots)
+	if m.activeBoardPath != "" {
+		m.recomputeActiveTabs()
+	}
 }
 
 func (m *Model) clampSelection() {

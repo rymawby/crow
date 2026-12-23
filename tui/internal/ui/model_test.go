@@ -447,7 +447,8 @@ func newTestModelAt(t *testing.T, workspacePath string, opts Options) *Model {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	_, cmd := m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	finishActiveTabProjectionCmd(t, m, cmd)
 	return m
 }
 

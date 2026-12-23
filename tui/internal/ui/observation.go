@@ -86,7 +86,13 @@ func (m *Model) observationScanCmd() tea.Cmd {
 // first; automation dispatch is a separate command so a script cannot block
 // navigation.
 func (m *Model) applyObservation(scan observation.Scan) (cmd tea.Cmd) {
+	var activeReloadCmd tea.Cmd
 	defer func() {
+		if cmd != nil && activeReloadCmd != nil {
+			cmd = tea.Batch(cmd, activeReloadCmd)
+		} else if cmd == nil {
+			cmd = activeReloadCmd
+		}
 		if m.inboxAttrDirty && (m.screen == ScreenInbox || (m.detail != nil && m.detail.kind == "inbox")) {
 			cmd = tea.Batch(cmd, m.inboxAttributionCmd())
 		}
@@ -106,7 +112,7 @@ func (m *Model) applyObservation(scan observation.Scan) (cmd tea.Cmd) {
 	// the displayed revision to the scan's revision.
 	changes := m.ownedObservationChanges(outcome.Changes)
 	if len(outcome.ChangedPaths) > 0 {
-		m.refreshObservedPaths(outcome.ChangedPaths)
+		activeReloadCmd = m.refreshObservedPaths(outcome.ChangedPaths)
 	}
 	m.observationSuppressed = len(outcome.Suppressed)
 	if len(outcome.Suppressed) > 0 && len(changes) == 0 && m.canSetObservationMessage() {
@@ -232,9 +238,9 @@ func (m *Model) agentOwnsRevision(path, revision string) bool {
 // refreshObservedPaths reloads clean projections. It leaves an open editor
 // draft and any modal interaction untouched. The focused card and board task
 // are restored by identity where possible.
-func (m *Model) refreshObservedPaths(paths []string) {
+func (m *Model) refreshObservedPaths(paths []string) tea.Cmd {
 	if m.pending != nil {
-		return
+		return nil
 	}
 	focused := ""
 	if card := m.focusedCard(); card != nil && m.screen != ScreenBoard {
@@ -257,12 +263,13 @@ func (m *Model) refreshObservedPaths(paths []string) {
 	if focused != "" {
 		m.selectCardByMembership(focused)
 	}
+	var cmd tea.Cmd
 	if boardChanged {
 		m.refreshObservedBoard()
 	} else if m.activeBoardPath != "" {
 		for _, path := range paths {
 			if samePathish(path, m.activeBoardPath) {
-				_ = m.reloadActiveBoardSourceFromDisk()
+				cmd = m.reloadActiveBoardSourceCmd()
 				break
 			}
 		}
@@ -280,6 +287,7 @@ func (m *Model) refreshObservedPaths(paths []string) {
 			break
 		}
 	}
+	return cmd
 }
 
 // refreshObservedBoard reparses the open board without leaving the screen and

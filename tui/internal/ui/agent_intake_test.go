@@ -37,10 +37,24 @@ func submitIntake(t *testing.T, m *Model, request string) {
 	expectPromptKind(t, m, "agent-intake")
 	m.Update(tea.PasteMsg{Content: request})
 	cmd := press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if cmd != nil {
-		if msg, ok := cmd().(sessionPollMsg); ok {
-			m.finishSessionPoll(msg)
+	if cmd == nil {
+		return
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, nested := range batch {
+			nestedMsg := nested()
+			switch nestedMsg := nestedMsg.(type) {
+			case sessionPollMsg:
+				m.finishSessionPoll(nestedMsg)
+			case activeTabProjectionMsg:
+				_, _ = m.Update(nestedMsg)
+			}
 		}
+		return
+	}
+	if poll, ok := msg.(sessionPollMsg); ok {
+		m.finishSessionPoll(poll)
 	}
 }
 

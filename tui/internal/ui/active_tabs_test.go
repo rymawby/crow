@@ -86,6 +86,7 @@ func TestActiveTabsMatchEligibleColumnsOrderDedupIdentityAndNoSideEffects(t *tes
 		t.Fatal(err)
 	}
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	tabs := m.activeTabs
 	if len(tabs) != 4 {
 		t.Fatalf("active tabs = %#v, want Alpha, Waiting, Beta, Tenth", tabs)
@@ -194,6 +195,7 @@ func TestActiveTabsExcludeInterruptedExitedProvisionalAmbiguousAndExposeIssues(t
 		{Key: "provisional:abc", Kind: sessions.SessionKindProvisional, Title: "Provisional", AgentLive: true},
 	}
 	m.updateSessionSnapshot(sessions.Snapshot{Sessions: views})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 0 {
 		t.Fatalf("ineligible sessions became tabs: %#v", m.activeTabs)
 	}
@@ -235,6 +237,7 @@ func TestActiveTabsStripEveryScreenModalNarrowOverflowAndNoColor(t *testing.T) {
 		views = append(views, sessions.SessionView{Key: sessions.NoteKey(canonical), NotePath: canonical, Title: name, AgentLive: true, EditorLive: true, Provider: "pi"})
 	}
 	m.updateSessionSnapshot(sessions.Snapshot{Sessions: views})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 11 {
 		t.Fatalf("tabs = %d, want 11", len(m.activeTabs))
 	}
@@ -346,62 +349,63 @@ func TestActiveTabsShortcutsCycleNumbersRevalidateAndPreserveSessionState(t *tes
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
 	})
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 3 {
 		t.Fatalf("tabs = %#v, want 3", m.activeTabs)
 	}
 	startsAfterStart := starter.StartCount()
 
 	// From a non-tab screen, right selects first and left selects last.
-	press(m, tea.KeyPressMsg{Code: ']', Text: "]", Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: ']', Text: "]", Mod: tea.ModSuper | tea.ModShift})
 	if m.mode != ModeSession || m.sessionKey != sessionsByNote["Alpha"].Key {
 		t.Fatalf("right from board = mode=%v key=%q message=%q", m.mode, m.sessionKey, m.message)
 	}
 	// Activating the currently viewed tab is a no-op.
 	viewBefore, _ := m.currentSessionView()
-	press(m, tea.KeyPressMsg{Code: '1', Text: "!", Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '1', Text: "!", Mod: tea.ModSuper | tea.ModShift})
 	viewAfter, _ := m.currentSessionView()
 	if m.mode != ModeSession || m.sessionKey != viewBefore.Key || starter.StartCount() != startsAfterStart {
 		t.Fatalf("current-tab activation changed state: %+v -> %+v starts=%d", viewBefore, viewAfter, starter.StartCount())
 	}
 	// Right cycles Alpha -> Beta -> Gamma -> Alpha. Left wraps Alpha -> Gamma.
-	press(m, tea.KeyPressMsg{Code: ']', Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: ']', Mod: tea.ModSuper | tea.ModShift})
 	if m.sessionKey != sessionsByNote["Beta"].Key {
 		t.Fatalf("right from Alpha key=%q, want Beta", m.sessionKey)
 	}
-	press(m, tea.KeyPressMsg{Code: ']', Text: "}", Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: ']', Text: "}", Mod: tea.ModSuper | tea.ModShift})
 	if m.sessionKey != sessionsByNote["Gamma"].Key {
 		t.Fatalf("right (shifted bracket variant) from Beta key=%q, want Gamma", m.sessionKey)
 	}
-	press(m, tea.KeyPressMsg{Code: ']', Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: ']', Mod: tea.ModSuper | tea.ModShift})
 	if m.sessionKey != sessionsByNote["Alpha"].Key {
 		t.Fatalf("cycle wrap key=%q, want Alpha", m.sessionKey)
 	}
-	press(m, tea.KeyPressMsg{Code: '[', Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '[', Mod: tea.ModSuper | tea.ModShift})
 	if m.sessionKey != sessionsByNote["Gamma"].Key {
 		t.Fatalf("left wrap key=%q, want Gamma", m.sessionKey)
 	}
 	// Direct number selects exact target; unassigned number explains and stays.
-	press(m, tea.KeyPressMsg{Code: '2', Text: "@", Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '2', Text: "@", Mod: tea.ModSuper | tea.ModShift})
 	if m.sessionKey != sessionsByNote["Beta"].Key {
 		t.Fatalf("number 2 key=%q, want Beta", m.sessionKey)
 	}
-	press(m, tea.KeyPressMsg{Code: '9', Text: "(", Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '9', Text: "(", Mod: tea.ModSuper | tea.ModShift})
 	if m.sessionKey != sessionsByNote["Beta"].Key || !strings.Contains(strings.ToLower(m.message), "numbered") && !strings.Contains(strings.ToLower(m.message), "no active tab") {
 		t.Fatalf("unassigned number result key=%q message=%q", m.sessionKey, m.message)
 	}
 	// Type into Beta; switch to Alpha, focus editor and type; return to Beta; input stayed isolated.
 	typeText(m, "BETA_ONLY")
-	press(m, tea.KeyPressMsg{Code: '1', Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '1', Mod: tea.ModSuper | tea.ModShift})
 	if m.sessionKey != sessionsByNote["Alpha"].Key {
 		t.Fatalf("number 1 key=%q, want Alpha", m.sessionKey)
 	}
 	press(m, tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
 	typeText(m, "ALPHA_EDIT")
-	press(m, tea.KeyPressMsg{Code: '2', Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '2', Mod: tea.ModSuper | tea.ModShift})
 	if m.sessionKey != sessionsByNote["Beta"].Key {
 		t.Fatalf("number 2 key=%q, want Beta", m.sessionKey)
 	}
-	press(m, tea.KeyPressMsg{Code: '1', Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '1', Mod: tea.ModSuper | tea.ModShift})
 	view, _ := m.currentSessionView()
 	if view.Focus != sessions.PaneEditor || m.sessionKey != sessionsByNote["Alpha"].Key {
 		t.Fatalf("switching lost last focused pane: %+v", view)
@@ -458,6 +462,7 @@ func TestActiveTabsConfigurableAlternativeBindingsListAndZeroTabs(t *testing.T) 
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
 	})
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 2 {
 		t.Fatalf("tabs = %#v", m.activeTabs)
 	}
@@ -473,16 +478,16 @@ func TestActiveTabsConfigurableAlternativeBindingsListAndZeroTabs(t *testing.T) 
 		}
 	}
 	// Enter opens the selected tab; escape closes.
-	press(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.mode != ModeSession || m.sessionKey != alphaView.Key {
 		t.Fatalf("active list enter result mode=%v key=%q message=%q", m.mode, m.sessionKey, m.message)
 	}
 	// Configurable next/previous cycle the live sessions.
-	press(m, tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl | tea.ModAlt})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl | tea.ModAlt})
 	if m.sessionKey != betaView.Key {
 		t.Fatalf("configurable nextTab key=%q, want Beta", m.sessionKey)
 	}
-	press(m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl | tea.ModAlt})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl | tea.ModAlt})
 	if m.sessionKey != alphaView.Key {
 		t.Fatalf("configurable previousTab key=%q, want Alpha", m.sessionKey)
 	}
@@ -508,6 +513,7 @@ func TestActiveTabsHostStaleRecoveryAndBoardMoveRefresh(t *testing.T) {
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
 	})
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 2 {
 		t.Fatalf("initial tabs = %#v", m.activeTabs)
 	}
@@ -517,9 +523,7 @@ func TestActiveTabsHostStaleRecoveryAndBoardMoveRefresh(t *testing.T) {
 	if err := os.WriteFile(board, []byte("---\nkanban-plugin: board\n---\n## Do\n- [ ] [[Alpha]]\n## Done\n- [ ] [[Beta]]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.reloadActiveBoardSourceFromDisk(); err != nil {
-		t.Fatal(err)
-	}
+	reloadAndSettleActiveBoard(t, m)
 	if len(m.activeTabs) != 1 || m.activeTabs[0].Title != "Alpha" {
 		t.Fatalf("tabs after move = %#v", m.activeTabs)
 	}
@@ -530,25 +534,25 @@ func TestActiveTabsHostStaleRecoveryAndBoardMoveRefresh(t *testing.T) {
 	// Host disconnect marks strip stale/unavailable and disables activation.
 	server.Shutdown()
 	m.finishSessionPoll(sessionPollMsg{err: errors.New("connection refused"), snapshotVersion: m.sessionSnapshotVersion})
+	settleActiveTabs(t, m)
 	view := m.View().Content
 	if !strings.Contains(strings.ToLower(view), "unavailable") && !strings.Contains(strings.ToLower(view), "stale") {
 		t.Fatalf("disconnected host strip not marked unavailable/stale:\n%s", view)
 	}
-	press(m, tea.KeyPressMsg{Code: '1', Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '1', Mod: tea.ModSuper | tea.ModShift})
 	if m.mode == ModeSession || !strings.Contains(strings.ToLower(m.message), "unavailable") && !strings.Contains(strings.ToLower(m.message), "stale") {
 		t.Fatalf("stale activation result mode=%v message=%q", m.mode, m.message)
 	}
 	// A fresh authoritative snapshot plus board restore recovers automatically.
-	if err := os.WriteFile(board, []byte("---\nkanban-plugin: board\n---\n## Do\n- [ ] [[Alpha]]\n- [ ] [[Beta]]\n"), 0o600); err != nil {
+	if err := writeFileForReloadTest(t, board, "---\nkanban-plugin: board\n---\n## Do\n- [ ] [[Alpha]]\n- [ ] [[Beta]]\n"); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.reloadActiveBoardSourceFromDisk(); err != nil {
-		t.Fatal(err)
-	}
+	reloadAndSettleActiveBoard(t, m)
 	m.finishSessionPoll(sessionPollMsg{snapshot: sessions.Snapshot{Sessions: []sessions.SessionView{
 		{Key: sessions.NoteKey(func() string { p, _ := canonicalPath(alpha); return p }()), NotePath: func() string { p, _ := canonicalPath(alpha); return p }(), Title: "Alpha", AgentLive: true, EditorLive: true},
 		{Key: betaView.Key, NotePath: betaView.NotePath, Title: "Beta", AgentLive: true, EditorLive: true},
 	}}, snapshotVersion: m.sessionSnapshotVersion})
+	settleActiveTabs(t, m)
 	if m.activeTabsStale || len(m.activeTabs) != 2 {
 		t.Fatalf("host recovery did not clear stale tabs: stale=%v tabs=%#v msg=%q", m.activeTabsStale, m.activeTabs, m.activeTabsStaleReason)
 	}
@@ -571,6 +575,7 @@ func TestActiveTabsStaleBoardPollCannotRestoreOlderProjection(t *testing.T) {
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
 	})
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 2 || m.activeTabs[0].Key != alphaView.Key || m.activeTabs[1].Key != betaView.Key ||
 		m.activeTabs[0].Number != 1 || m.activeTabs[1].Number != 2 {
 		t.Fatalf("initial tabs = %#v", m.activeTabs)
@@ -599,6 +604,7 @@ func TestActiveTabsStaleBoardPollCannotRestoreOlderProjection(t *testing.T) {
 	if err := m.commitBoard(updated); err != nil {
 		t.Fatalf("commitBoard: %v", err)
 	}
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 2 || m.activeTabs[0].Key != betaView.Key || m.activeTabs[1].Key != alphaView.Key ||
 		m.activeTabs[0].Number != 1 || m.activeTabs[1].Number != 2 {
 		t.Fatalf("tabs after board edit = %#v, want Beta#1 Alpha#2", m.activeTabs)
@@ -610,6 +616,7 @@ func TestActiveTabsStaleBoardPollCannotRestoreOlderProjection(t *testing.T) {
 	// Applying the older in-flight poll must not restore the previous board
 	// projection or its obsolete order/numbers.
 	m.finishSessionPoll(staleMsg)
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 2 || m.activeTabs[0].Key != betaView.Key || m.activeTabs[1].Key != alphaView.Key ||
 		m.activeTabs[0].Number != 1 || m.activeTabs[1].Number != 2 {
 		t.Fatalf("stale poll restored older tabs = %#v, want Beta#1 Alpha#2", m.activeTabs)
@@ -638,6 +645,7 @@ func TestActiveTabsMetaAlternativeBindingsMatchOrdinaryAltEvents(t *testing.T) {
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
 	})
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 2 {
 		t.Fatalf("tabs = %#v", m.activeTabs)
 	}
@@ -647,11 +655,11 @@ func TestActiveTabsMetaAlternativeBindingsMatchOrdinaryAltEvents(t *testing.T) {
 		t.Fatalf("meta+alt ordinary Alt tab list binding did not open list: mode=%v message=%q", m.mode, m.message)
 	}
 	press(m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	press(m, tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: 'n', Mod: tea.ModAlt})
 	if m.mode != ModeSession || m.sessionKey != alphaView.Key {
 		t.Fatalf("ordinary Alt meta+n result mode=%v key=%q message=%q", m.mode, m.sessionKey, m.message)
 	}
-	press(m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModAlt})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModAlt})
 	if m.sessionKey != betaView.Key {
 		t.Fatalf("ordinary Alt meta+p key=%q, want Beta", m.sessionKey)
 	}
@@ -707,6 +715,7 @@ func TestActiveTabsBoardScopeNavigationMouseAndConflictGuard(t *testing.T) {
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
 	})
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 2 {
 		t.Fatalf("tabs = %#v, want Alpha/Beta", m.activeTabs)
 	}
@@ -727,7 +736,18 @@ func TestActiveTabsBoardScopeNavigationMouseAndConflictGuard(t *testing.T) {
 	if hitX < 0 {
 		t.Fatalf("Alpha tab not visible in strip: %q", lines[1])
 	}
-	m.Update(tea.MouseClickMsg{X: hitX + 1, Y: 1, Button: tea.MouseLeft})
+	hits := m.activeStripHits
+	var hit *activeStripHit
+	for index := range hits {
+		if hitX >= hits[index].start && hitX < hits[index].end {
+			hit = &hits[index]
+			break
+		}
+	}
+	if hit == nil {
+		t.Fatalf("Alpha strip hit region missing: hits=%+v line=%q", hits, lines[1])
+	}
+	clickActiveStrip(t, m, tea.MouseClickMsg{X: hit.start + 1, Y: 1, Button: tea.MouseLeft})
 	if m.mode != ModeSession || m.sessionKey != alphaView.Key {
 		t.Fatalf("mouse click did not open Alpha: mode=%v key=%q message=%q", m.mode, m.sessionKey, m.message)
 	}
@@ -738,22 +758,26 @@ func TestActiveTabsBoardScopeNavigationMouseAndConflictGuard(t *testing.T) {
 	viewAlpha, _ := m.currentSessionView()
 	viewAlpha.Conflict = &sessions.Conflict{Path: alpha, DiskText: "disk", LocalText: "local"}
 	m.updateSessionSnapshot(sessions.Snapshot{Sessions: []sessions.SessionView{viewAlpha}})
-	press(m, tea.KeyPressMsg{Code: '2', Mod: tea.ModSuper | tea.ModShift})
+	settleActiveTabs(t, m)
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '2', Mod: tea.ModSuper | tea.ModShift})
 	if m.mode != ModeSession || m.sessionKey != alphaView.Key || !strings.Contains(strings.ToLower(m.message), "conflict") {
 		t.Fatalf("conflict guard failed: mode=%v key=%q message=%q", m.mode, m.sessionKey, m.message)
 	}
 	// Restore clean snapshot, then open another board: selected source changes.
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if err := m.openBoard(other, true); err != nil {
 		t.Fatal(err)
 	}
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 1 || m.activeTabs[0].Key != gammaView.Key {
 		t.Fatalf("opening another board did not change tab source: %#v", m.activeTabs)
 	}
 	// Returning to Inbox retains the newly selected board.
 	press(m, tea.KeyPressMsg{Code: 'i', Text: "i"})
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 1 || m.activeTabs[0].Key != gammaView.Key {
 		t.Fatalf("navigating to Inbox lost selected board tabs: %#v", m.activeTabs)
 	}
@@ -774,11 +798,12 @@ func TestActiveTabsFollowBoardMovesAndExternalEditsWithoutStoppingSessions(t *te
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
 	})
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 1 {
 		t.Fatalf("initial tabs = %#v", m.activeTabs)
 	}
 	// UI move from Do to Done removes the tab but leaves the host process alive.
-	press(m, tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModShift})
+	pressAndSettleActiveTabs(t, m, tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModShift})
 	if len(m.activeTabs) != 0 {
 		t.Fatalf("moving card out left tabs: %#v", m.activeTabs)
 	}
@@ -791,7 +816,7 @@ func TestActiveTabsFollowBoardMovesAndExternalEditsWithoutStoppingSessions(t *te
 		t.Fatal(err)
 	}
 	starts := starter.StartCount()
-	m.refreshObservedPaths([]string{board})
+	refreshObservedPathsAndSettle(t, m, []string{board})
 	if len(m.activeTabs) != 1 || m.activeTabs[0].Key != alphaView.Key {
 		t.Fatalf("external move back did not restore tab: %#v", m.activeTabs)
 	}
@@ -814,6 +839,7 @@ func TestActiveTabsRevalidatesTargetBeforeAttaching(t *testing.T) {
 		AgentExecutable: func(string) bool { return true }, AgentDefaultProvider: agents.ProviderPi,
 	})
 	m.sessionRequest(sessions.Request{Op: "snapshot"})
+	settleActiveTabs(t, m)
 	if len(m.activeTabs) != 2 {
 		t.Fatalf("tabs = %#v", m.activeTabs)
 	}
@@ -821,7 +847,7 @@ func TestActiveTabsRevalidatesTargetBeforeAttaching(t *testing.T) {
 	starter.ProcessAt(3).Exit(0)
 	starts := starter.StartCount()
 	// Refresh host snapshot so revalidation sees Beta dead; pressing 2 stays put with notice.
-	press(m, tea.KeyPressMsg{Code: '2', Mod: tea.ModSuper | tea.ModShift})
+	pressActiveTabKey(t, m, tea.KeyPressMsg{Code: '2', Mod: tea.ModSuper | tea.ModShift})
 	if m.mode == ModeSession && m.sessionKey == betaView.Key {
 		t.Fatalf("attached to exited Beta session: mode=%v key=%q", m.mode, m.sessionKey)
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -176,11 +177,12 @@ func (m *Model) sessionPollCmd() tea.Cmd {
 	root := m.sessionRoot
 	activeBoardPath := m.activeBoardPath
 	activeBoardGeneration := m.activeBoardGeneration
+	hooks := m.activeTabHooks()
 	return func() tea.Msg {
 		var boardRead *activeBoardRead
 		if activeBoardPath != "" {
 			boardRead = &activeBoardRead{path: activeBoardPath, generation: activeBoardGeneration}
-			snapshot, err := safeio.Read(activeBoardPath)
+			snapshot, err := hooks.readBoard(activeBoardPath)
 			if err != nil {
 				boardRead.err = err
 			} else if !markdown.IsKanbanBoard(snapshot.Text) {
@@ -191,13 +193,13 @@ func (m *Model) sessionPollCmd() tea.Cmd {
 			}
 		}
 		if client == nil {
-			attached, ok := sessions.AttachExisting(root)
+			attached, ok := hooks.attachExisting(root)
 			if !ok {
 				return sessionPollMsg{snapshotVersion: version, activeBoard: boardRead, noHost: true}
 			}
 			client = attached
 		}
-		resp, err := client.Do(sessions.Request{Op: "snapshot"})
+		resp, err := hooks.sessionDo(client, sessions.Request{Op: "snapshot"})
 		if err != nil {
 			return sessionPollMsg{snapshotVersion: version, client: client, activeBoard: boardRead, err: err}
 		}
@@ -302,10 +304,18 @@ func (m *Model) sessionRequest(req sessions.Request) sessions.Response {
 }
 
 func (m *Model) updateSessionSnapshot(snapshot sessions.Snapshot) {
+	m.updateSessionSnapshotFields(snapshot)
+	m.recomputeActiveTabs()
+}
+
+func (m *Model) updateSessionSnapshotFields(snapshot sessions.Snapshot) {
 	onDashboard := m.screen == ScreenInbox && m.inboxTab == 0
 	var focused string
 	if onDashboard {
 		focused = m.selectedInboxRow().identity()
+	}
+	if m.sessionSnapshot == nil || !reflect.DeepEqual(*m.sessionSnapshot, snapshot) {
+		m.sessionSnapshotChangeGen++
 	}
 	m.sessionSnapshot = &snapshot
 	if m.sessionKey != "" {
@@ -326,7 +336,6 @@ func (m *Model) updateSessionSnapshot(snapshot sessions.Snapshot) {
 		m.restoreInboxFocus(focused)
 	}
 	m.ensureInboxAttribution()
-	m.recomputeActiveTabs()
 }
 
 // sessionAliasMatches reports whether an associated provisional session
